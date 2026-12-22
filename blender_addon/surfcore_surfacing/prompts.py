@@ -92,9 +92,9 @@ NEEDS = {
                                      "pick the curve(s) on surface"),
     "surfcore.fillet_flange": (1, 0, False, "a fillet leaving a curve on a surface, turning over the sweep angle, "
                                             "then a straight flange (two surfaces)",
-                               "pick the curve(s) on surface"),
+                               "pick the curve(s) on surface, or surface edges with Pick > Edge"),
     "surfcore.tube_flange": (1, 1, True, "a circular section around a curve on a surface, then a flange",
-                             "pick the curve on the surface, then the surface"),
+                             "pick the curve on the surface, then the surface (or surface edges with Pick > Edge)"),
     "surfcore.tube": (1, 0, False, "a tube (or groove) along a curve on a surface, with offset curves on the surface "
                                    "or the gap trimmed out", "pick the curve(s) on surface (and the surface)"),
     "surfcore.stitch_seam": (1, 0, False, "seams rolling into a curve on a surface, with bulges, grooves and "
@@ -313,7 +313,8 @@ def need_of(op):
 
 
 EDGE_TOOLS = {"surfcore.draft", "surfcore.multi_blend", "surfcore.rail", "surfcore.curve_duplicate", "surfcore.square",
-              "surfcore.mesh_project_curve", "surfcore.mesh_project_normal", "surfcore.skin", "surfcore.angular_deviation"}          # tools that also take picked surface edges as curves
+              "surfcore.mesh_project_curve", "surfcore.mesh_project_normal", "surfcore.skin", "surfcore.angular_deviation",
+              "surfcore.fillet_flange", "surfcore.tube_flange"}          # tools that also take picked surface edges as curves
 EDGE_SIDES = {"surfcore.blend_surface", "surfcore.profile_blend"}       # tools that take a picked edge for its surface
 
 
@@ -323,6 +324,8 @@ def input_counts(op, context):
     if op in EDGE_TOOLS or op in EDGE_SIDES and s < 2:
         from .edges import picked
         n = len(picked(context.scene))
+        if op == "surfcore.tube_flange":        # (an edge brings its surface)
+            return c + n, s + n
         return (c + n, s) if op in EDGE_TOOLS else (c, s + n)
     return c, s
 
@@ -781,6 +784,18 @@ def _repick(context, obs):
     remember_selection(context.view_layer)
 
 
+def not_finite(op):
+    """The names of a tool's number options that hold nan or inf (from a script or an expression typed into the field): they would make
+    the geometry nan and its CVs would be lost."""
+    out = []
+    for p in op.properties.bl_rna.properties:
+        if p.type == 'FLOAT':
+            v = getattr(op, p.identifier)
+            if not all(abs(x) < 1e38 for x in (v if p.is_array else (v,))):      # (Blender keeps inf as the largest float)
+                out.append(p.name or p.identifier)
+    return out
+
+
 def _remember_inputs(cls):
     """The options window at the bottom left re-runs the tool after an undo, and the undo also
     restores the selection from before the picks. So the tool keeps the names of its inputs
@@ -791,6 +806,10 @@ def _remember_inputs(cls):
     orig = cls.execute
 
     def execute(self, context):
+        bad = not_finite(self)
+        if bad:
+            self.report({'WARNING'}, f"{self.bl_label}: {', '.join(bad)}: not a finite number")
+            return {'CANCELLED'}
         if context.mode != 'OBJECT':          # edit-mode tools work on the picked CVs
             return orig(self, context)
         # after the options window's undo the objects' matrix_world can be stale (identity) until

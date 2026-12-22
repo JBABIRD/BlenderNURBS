@@ -112,6 +112,22 @@ def symmetric_knots(k, side):
     return list(map(float, np.r_[k[0], k[0] + np.cumsum(d[j])]))
 
 
+def periodic_knots(k, deg, side):
+    """The knots of a periodic direction with the kept half's spacing on both halves. The partner of row i is row deg - 1 - i, so the plane
+    goes through the domain's start: the span there on one side is as long as the one on the other side. The range stays."""
+    k = np.asarray(k, dtype=np.float64)
+    d = np.diff(k)[deg:len(k) - deg - 1]                      # the spans of one turn
+    h, r = len(d) // 2, d[::-1]
+    q = np.r_[d[:len(d) - h], d[:h][::-1]] if side == 0 else np.r_[r[:len(d) - h], r[:h][::-1]][::-1]
+    if np.allclose(q, d, rtol=0.0, atol=1e-12 * max(1.0, d.sum())):
+        return list(map(float, k))
+    q = q * (d.sum() / q.sum())
+    n = len(q)
+    turns = [q[i % n] for i in range(-deg, n + deg)]
+    out = np.r_[0.0, np.cumsum(turns)]
+    return list(map(float, out - out[deg] + k[deg]))
+
+
 def edge_rows(shape, edge):
     """(edge CVs, the next row's CVs)."""
     G = grid(shape)
@@ -240,12 +256,19 @@ def _enforce(ob, key):
     moved = np.abs(L - last).max(axis=1) > 1e-12 * size
     if not moved.any():
         return False
-    W = np.array(to_world(ob, L), dtype=np.float64)
-    Q = W.copy()
+    W0 = np.array(to_world(ob, L), dtype=np.float64)
+    W, Q = W0.copy(), W0.copy()
     if key == KEY:
         a, b, mid = halves(shape, d["dir"], d.get("wrap", 0))
         if d["side"]:
             a, b = b, a
+        if d.get("wrap", 0) == 1:                           # closed with clamped knots: the seam's row and its double stay together
+            I = grid(shape) if d["dir"] == "U" else grid(shape).T
+            r0, r1 = I[0], I[-1]
+            lead = np.linalg.norm(L[r0] - last[r0], axis=1) >= np.linalg.norm(L[r1] - last[r1], axis=1)
+            W[np.where(lead, r1, r0)] = W[np.where(lead, r0, r1)]
+            moved[r0] = moved[r1] = moved[r0] | moved[r1]
+            Q = W.copy()
         back = moved[b] & ~moved[a]                         # the other side was moved: it drives (Alias)
         fwd = moved[a]
         Q[b[fwd]] = mirror(W[a[fwd]], o, n)
@@ -258,7 +281,7 @@ def _enforce(ob, key):
         fwd = moved[a]
         Q[b[fwd]] = W[a[fwd]] + ((W[b[fwd]] - W[a[fwd]]) @ n)[:, None] * n
         Q[a[back]] = W[b[back]] + ((W[a[back]] - W[b[back]]) @ n)[:, None] * n
-    ch = np.abs(Q - W).max(axis=1) > 1e-12 * size
+    ch = np.abs(Q - W0).max(axis=1) > 1e-12 * size
     if ch.any():
         L[ch] = np.array(to_local(ob, Q[ch]), dtype=np.float64)
         _write(ob, L)
@@ -346,9 +369,9 @@ def make_symmetric(ob, o, n, side=0, direction="AUTO", show=True):
     Q = symmetrize(P, shape, d, side, o, n, wrap)
     w = None
     if srf:
-        per = wrap > 1                                  # (periodic: the knots stay)
-        knots = (symmetric_knots(S[2], side) if d == "U" and not per else list(S[2]),
-                 symmetric_knots(S[3], side) if d == "V" and not per else list(S[3]))
+        per = wrap > 1
+        knots = (list(S[2]) if d == "V" else periodic_knots(S[2], S[0], side) if per else symmetric_knots(S[2], side),
+                 list(S[3]) if d == "U" else periodic_knots(S[3], S[1], side) if per else symmetric_knots(S[3], side))
         if S[7] is not None:
             a, b, _mid = halves(shape, d, wrap)
             w = np.array(S[7], dtype=np.float64)
@@ -356,7 +379,7 @@ def make_symmetric(ob, o, n, side=0, direction="AUTO", show=True):
             w = list(map(float, w))
         _move_trim(ob, (S[2], S[3]), knots)
     else:
-        knots = list(S[1]) if wrap > 1 else symmetric_knots(S[1], side)
+        knots = periodic_knots(S[1], S[0], side) if wrap > 1 else symmetric_knots(S[1], side)
     _store(ob, Q, knots, w)
     lo, ln = _plane_to_local(ob, o, n)
     _remember(ob, KEY, {"dir": d, "side": side, "shape": list(shape), "origin": lo, "normal": ln, "show": bool(show), "wrap": wrap})

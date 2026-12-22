@@ -418,6 +418,31 @@ def _dedupe(X, D, eps):
     return X[keep], D[keep]
 
 
+def _solve_symmetric(A, rhs, rcond=1e-12):
+    """A x = rhs for the warp's symmetric matrix; where it is (nearly) singular, as with everything in one plane, the smallest x (eigenvalues
+    below rcond of the largest left out). Not numpy's lstsq: the SVD of the numpy in Blender 5.2 (2.3.4) gives nan, an error or wrong
+    numbers for some of these matrices (finite, condition 1e10), another numpy solves the same ones. ValueError when nothing solves it."""
+    most = max(float(np.abs(rhs).max(initial=0.0)), 1e-300)
+    good = lambda x: bool(np.isfinite(x).all()) and float(np.abs(A @ x - rhs).max(initial=0.0)) <= 1e-7 * most
+    probe = np.where(np.random.default_rng(1).random((len(A), 4)) < 0.5, -1.0, 1.0)       # how far A^-1 stretches: its condition
+    try:
+        x = np.linalg.solve(A, np.c_[rhs, probe])
+        stretch = float(np.abs(x[:, rhs.shape[1]:]).max()) * float(np.abs(A).sum(axis=1).max())
+        if stretch * rcond < 1.0 and good(x[:, :rhs.shape[1]]):
+            return x[:, :rhs.shape[1]]
+    except np.linalg.LinAlgError:
+        pass
+    try:
+        w, V = np.linalg.eigh(A)
+        keep = np.abs(w) > rcond * np.abs(w).max()
+        x = V[:, keep] @ ((V[:, keep].T @ rhs) / w[keep][:, None])
+        if np.isfinite(x).all():
+            return x
+    except np.linalg.LinAlgError:
+        pass
+    raise ValueError("the samples of the modifiers and constraints give no warp")
+
+
 def solve_warp(C, D, G, eps=1e-9, J=None):
     """The smoothest displacement field (r^3 kernel, affine part) with value D at the points C and no change of slope at the
     points G (Hermite conditions; J: else these slopes, (m, 3, 3) with J[j, l] the change along axis l). Returns the field as a
@@ -451,7 +476,7 @@ def solve_warp(C, D, G, eps=1e-9, J=None):
     rhs[:n] = D
     if J is not None and m:
         rhs[n:n + 3 * m] = np.asarray(J, float).reshape(3 * m, 3)
-    sol = np.linalg.lstsq(A, rhs, rcond=1e-12)[0]
+    sol = _solve_symmetric(A, rhs)
     a, b, aff = sol[:n], sol[n:n + 3 * m].reshape(m, 3, 3), sol[n + 3 * m:]
 
     def field(X):
@@ -1060,8 +1085,12 @@ class SURFCORE_OT_transformer_rig_predefined_modifier(_Tool, bpy.types.Operator)
             self.report({'INFO'}, "Add Predefined Modifiers: pick the origin and then the destination of each pair")
             return {'CANCELLED'}
         pairs = [(a.name, b.name) for a, b in zip(obs[0::2], obs[1::2]) if _tuple(a)[0] == _tuple(b)[0]]
+        if not pairs:
+            self.report({'INFO'}, "Add Predefined Modifiers: a pair is two curves or two surfaces")
+            return {'CANCELLED'}
         d["predefined"] += [list(p) for p in pairs]
-        return self._done(context, rig, d, f"{len(pairs)} predefined modifier pair(s)")
+        alone = len(obs) - 2 * len(pairs)
+        return self._done(context, rig, d, f"{len(pairs)} predefined modifier pair(s)" + (f", {alone} pick(s) without a partner left out" if alone else ""))
 
 
 class SURFCORE_OT_transformer_rig_constraint(_Tool, bpy.types.Operator):

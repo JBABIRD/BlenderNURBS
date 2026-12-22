@@ -1754,6 +1754,9 @@ def _compute(spec):
     if tool == "FFLANGE":
         return _fillet_flange(sc, curves[0], surfs[0], spec), ""
     if tool == "TFLANGE":
+        if "edge" in spec:                      # a picked surface edge
+            from .trimedge import rolled
+            curves = [rolled(spec["surfaces"][0], spec["edge"])[0]]
         return _tube_flange(sc, curves[0], surfs[0], spec), ""
     if tool == "VAROFFSET":
         s, (su, sv), dev = surface_offset_fit(surfs[0], tuple(spec["corners"]), spec["tolerance"])
@@ -4073,6 +4076,10 @@ def _rebuild(o):
             from .arrays import update_copy
             update_copy(o, spec)
             return
+        if spec.get("tool") == "SURFEVAL" and not is_sc_curve(o):                 # a polyline of Visual
+            from .surfeval import update
+            update(o, spec)
+            return
         if is_sc_curve(o):                        # a curve made by a curve tool (Combine Curves)
             from .curveedit import curve_state, update_curve_build
             update_curve_build(o, spec, _running["cuts"])
@@ -5592,7 +5599,7 @@ from .fflange import VARIABLE_ITEMS, variable_opts          # noqa: E402 (Fillet
 
 class SURFCORE_OT_tube_flange(_CurveTool, bpy.types.Operator):
     """Tube Flange: a circular section centred on a curve on a surface (sweep angle), then a flange extension
-    (pick the curve, then the surface)"""
+    (pick the curve, then the surface, or surface edges with Pick > Edge)"""
     bl_idname = "surfcore.tube_flange"
     bl_label = "Tube Flange"
     radius: FloatProperty(name="Radius", default=0.01, min=1e-6, unit='LENGTH')
@@ -5660,11 +5667,13 @@ class SURFCORE_OT_tube_flange(_CurveTool, bpy.types.Operator):
     def execute(self, context):
         cs = _input_curves(context)
         ss = _input_surfaces(context)
+        from .trimedge import picked_with
+        edges, _left = picked_with(context, cs)
         runs = []
         if cs and self.chain_select:
             from .chainrun import picked_runs
             runs, cs = picked_runs(context, cs, ss, True)
-        if not runs and (not cs or not ss):
+        if not runs and not edges and (not cs or not ss):
             self.report({'INFO'}, "Pick a curve on a surface and the surface")
             return {'CANCELLED'}
         # as Alias: the tube and the flange are two surfaces
@@ -5688,6 +5697,8 @@ class SURFCORE_OT_tube_flange(_CurveTool, bpy.types.Operator):
         side = {c.name: _tube_side(sc, curve_world(c), surface_world(ss[0].name)) for c in cs} if ss else {}
         specs = {(c, p): {"tool": "TFLANGE", "rule": "STATIONS", "curves": [c.name], "surfaces": [ss[0].name], "side": side[c.name],
                           "part": p, **opts} for c in cs for p in parts if ss}
+        specs.update({(bpy.data.objects[n], p, e): {"tool": "TFLANGE", "rule": "STATIONS", "curves": [], "surfaces": [n], "edge": e,
+                                                    "side": 1.0, "part": p, **opts} for n, e in edges for p in parts})
         for run in runs:                        # Chain Select: built through along the run
             from .chainrun import base_spec, members, result
             try:

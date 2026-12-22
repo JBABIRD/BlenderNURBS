@@ -705,7 +705,6 @@ def curve(name, edge, like=None):
 
 def outline(name, edge, tol, like=None, alias=True):
     """(the curve, the points it was fitted to or None when it is exact). alias: Duplicate Curve's own fit (slow)."""
-    from .curveedit import fit_fewest_spans
     from .edges import edge_curve
     from .surftools import surface_world
     S = surface_world(name)
@@ -715,8 +714,15 @@ def outline(name, edge, tol, like=None, alias=True):
     edge, uv = find(ob, edge, S)
     if not is_trim(edge):
         return edge_curve(S, edge), None
+    return _along(S, uv, loops_of(ob), tol, like, alias)
+
+
+def _along(S, uv, loops, tol, like=None, alias=False):
+    """`outline` of a stretch given by its (u, v)."""
+    from .curveedit import fit_fewest_spans
+    from .edges import edge_curve
     if _line_of(S, uv) is not None:
-        M, e = _cut_there(S, uv, loops_of(ob))
+        M, e = _cut_there(S, uv, loops)
         c = edge_curve(M, e)
         ends = np.array(_space(S, [uv[0], uv[-1]]))
         if np.linalg.norm(np.array(c[2][0]) - ends[0]) > np.linalg.norm(np.array(c[2][0]) - ends[1]):
@@ -736,6 +742,66 @@ def outline(name, edge, tol, like=None, alias=True):
         return off.max() / tol, kn, X[0]
     _e, kn, X = _fewest(fit, 4 if closed else 1, min(MOST_SPANS, (len(s) - 1) // 3))
     return (3, kn, [tuple(map(float, q)) for q in X], None), P
+
+
+def rolled(name, edge):
+    """Fillet Flange's and Tube Flange's input: (the edge as a curve, the surface's trims, the edge's normalized (u, v)). It runs so
+    that what is kept of the surface lies on its side t x n (t its direction, n the surface's normal), where Fillet Flange puts its
+    fillet; Tube Flange goes to the other side, outward (Alias, alias_check/TUBE_FLANGE_2027.md). A natural edge trimmed since is
+    what is left of it."""
+    from .curveedit import _reverse_curve
+    from .surftools import surface_world
+    S, ob = surface_world(name), bpy.data.objects[name]
+    (u0, u1), (v0, v1) = _domain(S)
+    line = {"U0": [(u0, v0), (u0, v1)], "U1": [(u1, v0), (u1, v1)], "V0": [(u0, v0), (u1, v0)], "V1": [(u0, v1), (u1, v1)]}
+    loops = loops_of(ob)
+    if not is_trim(edge) and loops and edge not in edges_of(ob, S):
+        edge = "T" + ";".join(f"{a:.6f},{b:.6f}" for a, b in _marks(S, line[edge]))
+    crv = curve(name, edge)
+    e, uv = find(ob, edge, S) if is_trim(edge) else (edge, None)
+    if not is_trim(e):
+        uv = line[e]                            # (edge_curve runs along the growing parameter)
+    if np.linalg.norm(np.ptp(np.array(crv[2]), axis=0)) <= _tolerances()[0]:
+        raise ValueError(f"the {label(edge)} of {name} has no length")
+    if _kept_side(S, loops or [[(u0, v0), (u1, v0), (u1, v1), (u0, v1)]], uv, len(uv) // 2) > 0.0:
+        crv, uv = _reverse_curve(crv), list(uv)[::-1]
+    return crv, loops, _normalized(S, uv)
+
+
+def rolled_again(name, line):
+    """`rolled`'s curve of an edge that is trimmed away now, from its normalized (u, v)."""
+    from .curveedit import _reverse_curve
+    from .edges import edge_curve
+    from .surftools import surface_world
+    S = surface_world(name)
+    (u0, u1), (v0, v1) = _domain(S)
+    uv = [(float(q[0]), float(q[1])) for q in np.asarray(line) * (u1 - u0, v1 - v0) + (u0, v0)]
+    e = _natural_of(S, uv)
+    if e:
+        c = edge_curve(S, e)
+        return c if uv[-1][e[0] == "U"] > uv[0][e[0] == "U"] else _reverse_curve(c)
+    return _along(S, uv, [], _tolerances()[0])[0]
+
+
+def lies_along(name, P, tol):
+    """Whether one of the surface's edges and the polyline P run along each other: the shorter on the other from end to end."""
+    from .surftools import surface_world
+    S, P = surface_world(name), np.asarray(P, dtype=np.float64)
+    on = lambda A, B: all(_far(A[i:i + 1], B) <= tol for i in (len(A) // 2, *range(len(A))))       # (most fail in the middle)
+    lines = [np.array(_space(S, _smooth(S, uv, 480)[0])) for _e, uv in stretches(bpy.data.objects[name], S)]
+    return any(on(Q, P) or on(P, Q) for Q in lines)
+
+
+def picked_with(context, curves):
+    """(the picked edges, how many were left out): of edges and curves picked together those that were picked before every curve
+    are left over from an earlier tool."""
+    from .edges import edge_key, picked
+    from .surftools import _pick_order
+    order = {k: i for i, k in enumerate(_pick_order)}
+    edges = [e for e in picked(context.scene) if e[0] in bpy.data.objects]
+    first = min((order.get(c.name, -1) for c in curves), default=-1)
+    out = [e for e in edges if order.get(edge_key(e), -1) >= first]
+    return out, len(edges) - len(out)
 
 
 def in_line(inputs):
@@ -936,12 +1002,15 @@ def _towards(ob, P):
 
 # --------------------------------------------------------------------------- history
 
+ROLLED = ("FILLETFLANGE", "TFLANGE")           # (their natural edges follow the trims too)
+
+
 def on_trims_of(spec):
     """The surfaces whose trim edges a history (sc_build, or a Freeform Blend's link) uses."""
     srf = spec.get("surfaces") or []
     out = [it[1] for it in spec.get("inputs") or [] if it[0] == "E" and is_trim(it[2])]
     out += [srf[it[1]] for it in spec.get("items") or [] if it[0] == "E" and is_trim(it[2])]
-    if isinstance(spec.get("edge"), str) and is_trim(spec["edge"]) and srf:
+    if isinstance(spec.get("edge"), str) and srf and (is_trim(spec["edge"]) or spec.get("tool") in ROLLED):
         out.append(srf[0])
     for x, i in (("a", 0), ("b", -1)):
         e = spec.get("edge_" + x)
@@ -957,7 +1026,7 @@ def follow_trims(names, blends_only=False):
     names, builds, blends = set(names), [], []
     for o in bpy.data.objects:
         for key, out in ((SBLEND_KEY, blends), (BUILD_KEY, builds)):
-            if key in o and '"T' in o[key]:
+            if key in o and ('"T' in o[key] or '"edge": "' in o[key]):
                 try:
                     if on_trims_of(json.loads(o[key])) & names:
                         out.append(o)

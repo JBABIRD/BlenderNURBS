@@ -17,13 +17,20 @@ lights and where the tools start were compared with Alias 2027.1; the rest was n
 isocurves.contour_uv traces the lines; here their ends are put on the trim's edges. With Create History (Alias: on) the curves
 follow their surface (history "SURFEVAL"): traced again, matched with the lines there are; a line that is gone hides its curve,
 one that is new gets a curve. The trim is the one from when the curves were made: the surface can be trimmed with them.
+
+Control Options and buttons (Alias 2027's help): Auto Update off: changed options wait for Update; Undo All takes the curves of this
+run away (the tool stays, the next change or Update builds them again); Next ends the work on these surfaces and asks for new ones.
+Vector/Plane/Point (Horizon: Point, Vector): the name of a construction object that places the tool, once, when it is entered.
+Visual (Highlights): polylines (key "sc_visual") within Display Tolerance of the lines instead of curves on surface; they can be
+picked and deleted, no tool takes them, Light Width has no effect on them. With Create History they follow the surface too. Not
+compared with Alias: Visual, what Undo All does after Next (here: only the surfaces since Next).
 """
 import json
 import math
 
 import bpy
 import numpy as np
-from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, StringProperty
 from mathutils import Euler
 
 from .isocurves import contour_uv
@@ -31,6 +38,7 @@ from .isocurves import contour_uv
 TOL_MM = 0.001              # the chords' distance from the line (Alias' tolerance of the shades' curves)
 HIDDEN = "sc_eval_gone"     # a curve whose line the surface has not any more (hidden until it has it again)
 SIG = "sc_eval_sig"         # the surface and settings the curves were last traced for
+VISUAL = "sc_visual"        # a fast polyline of Visual: {"surface", "uv"}
 
 
 def _sc():
@@ -89,7 +97,7 @@ def conditions(S, spec, mm):
                 return np.einsum("ij,ij->i", c, a - Q) - off * np.linalg.norm(c, axis=1)
             return f
         far = float(np.abs(P - o).max()) + size
-        n, w = spec["count"], spec["width"] if spec["count"] == 1 else 0.0
+        n, w = spec["count"], spec["width"] if spec["count"] == 1 and not spec.get("visual") else 0.0
         offs = [(o, 0.5 * w), (o, -0.5 * w)] if w > 0.0 else [(o + y * spec["spacing"] * i, 0.0) for i in range(n)]
         return [({"field": light(a, off), "snap": 1e-12 * far}, i) for i, (a, off) in enumerate(offs)]
     # the curvature in 1/mm (Gaussian 1/mm^2), by the visual normal as the shade
@@ -231,7 +239,8 @@ def clip_line(line, loops, f, dom):
 def trace(S, loops, spec, mm):
     """The lines of `spec` on the world-space surface S inside the trim: [(points, (u, v) points, number of the light)]."""
     size = float(np.ptp(np.asarray(S[6], dtype=np.float64), axis=0).max())
-    tol = TOL_MM / mm
+    fast = spec.get("visual")                           # Visual: polylines within this of the line (0.3 traced, 0.6 thinned)
+    tol = min(TOL_MM / mm, 0.3 * fast) if fast else TOL_MM / mm
     out = []
     for how, no in conditions(S, spec, mm):
         lines = contour_uv(S, how["field"], tol, spec.get("depth", 6), **{k: v for k, v in how.items() if k != "field"})
@@ -244,6 +253,8 @@ def trace(S, loops, spec, mm):
                 if step.sum() < max(2.0 * tol, 1e-6 * size):
                     continue                            # of no length (a pole)
                 keep = np.concatenate([step > 1e-9 * size, [True]])     # (a point on the next one goes, the last stays)
+                if fast:
+                    keep[keep] = _needed(P[keep], 0.6 * fast)
                 out.append((P[keep], [q for q, k in zip(uv, keep) if k], no))
     return out
 
@@ -254,6 +265,32 @@ def _thin(P):
     """Enough points for the 3D curve."""
     step = max(1, len(P) // 400)
     return [tuple(map(float, p)) for p in [*P[:-1:step], P[-1]]]
+
+
+def _needed(P, tol):
+    """Which points a polyline needs to stay within tol of itself (its ends always)."""
+    from .xsections import thin
+    kept = {tuple(q) for q in thin(P, tol).tolist()}
+    return np.array([tuple(q) in kept for q in P.tolist()])
+
+
+def _visual(context, name, P, uv, so):
+    """A polyline of Visual beside the surface so: a mesh of edges, no curve."""
+    ob = bpy.data.objects.new(name, bpy.data.meshes.new(name))
+    for c in so.users_collection or [context.collection]:
+        c.objects.link(ob)
+    ob.show_in_front = True
+    _write_visual(ob, so, P, uv)
+    return ob
+
+
+def _write_visual(ob, so, P, uv):
+    from mathutils import Matrix
+    ob.matrix_world = Matrix.Translation(tuple(map(float, P[0])))
+    ob.data.clear_geometry()
+    ob.data.from_pydata([tuple(map(float, q)) for q in P - P[0]], [(i, i + 1) for i in range(len(P) - 1)], [])
+    ob.data.update()
+    ob[VISUAL] = json.dumps({"surface": so.name, "uv": [list(q) for q in uv]})
 
 
 def _loops(ob):
@@ -281,7 +318,8 @@ def make(context, ob, spec, history=True, loops=None):
     got = trace(S, loops, spec, mm_per_unit(context.scene))
     made = []
     for i, (P, uv, _no) in enumerate(got):
-        c = _make_cos(context, f"{ob.name} {spec['kind'].lower()}", _thin(P), uv, ob, line=True)
+        name = f"{ob.name} {spec['kind'].lower()}"
+        c = _visual(context, name, P, uv, ob) if spec.get("visual") else _make_cos(context, name, _thin(P), uv, ob, line=True)
         if history:
             c[BUILD_KEY] = json.dumps({**spec, "piece": i, "of": len(got)})
             c[SIG] = _signature(S, spec)
@@ -297,6 +335,9 @@ def _apart(a, b):
 
 
 def _write(ob, so, P, uv):
+    if VISUAL in ob:
+        _write_visual(ob, so, P, uv)
+        return
     from .curveedit import replace_curve
     from .surfedit import COS_KEY, cos_fit, straight
     tol = max(float(getattr(bpy.context.scene, "surfcore_tol_position", 1e-5)), 1e-9)
@@ -342,7 +383,7 @@ def update(ob, spec):
             mates.append(o)
     mates.append(ob)
     got = trace(S, spec.get("loops"), spec, mm_per_unit(bpy.context.scene))
-    uvs = {o.name: json.loads(o[COS_KEY])["uv"] for o in mates}
+    uvs = {o.name: json.loads(o[VISUAL if VISUAL in o else COS_KEY])["uv"] for o in mates}
     near = sorted((_apart(uvs[o.name], g[1]) + _apart(g[1], uvs[o.name]), o.name, i) for o in mates for i, g in enumerate(got))
     to, used = {}, set()
     for _d, n, i in near:
@@ -364,7 +405,8 @@ def update(ob, spec):
         o[BUILD_KEY] = json.dumps({**spec, "piece": i, "of": len(got)})
     new = [i for i in range(len(got)) if i not in used][:max(0, len(got) - spec["of"])]     # (not those the user deleted)
     for i in new:
-        c = _make_cos(bpy.context, ob.name, _thin(got[i][0]), got[i][1], so, line=True)
+        c = _visual(bpy.context, ob.name, *got[i][:2], so) if spec.get("visual") else \
+            _make_cos(bpy.context, ob.name, _thin(got[i][0]), got[i][1], so, line=True)
         c[BUILD_KEY], c[SIG] = json.dumps({**spec, "piece": i, "of": len(got)}), sig
         if TOOL_KEY in ob:
             c[TOOL_KEY] = json.dumps({**json.loads(ob[TOOL_KEY]), "i": 1 + max(json.loads(o[TOOL_KEY])["i"] for o in family(ob))})
@@ -399,11 +441,53 @@ def _point(name, text, default=(0.0, 0.0, 0.0)):
     return FloatVectorProperty(name=name, size=3, default=default, subtype='TRANSLATION', unit='LENGTH', description=text)
 
 
+def _auto_update_prop():
+    return BoolProperty(name="Auto Update", default=True,
+                        description="Update the curves-on-surface as you change the values in the window (Alias: on); off: with Update")
+
+
+def _update_prop():
+    return BoolProperty(name="Update", default=False, options={'SKIP_SAVE'},
+                        description="Update the curves on surface to correspond to the current options (with Auto Update off)")
+
+
+def _undo_all_prop():
+    return BoolProperty(name="Undo All", default=False, options={'SKIP_SAVE'},
+                        description="Undo all the changes made by the tool and return to the original surface")
+
+
+def _name_prop(label, what):
+    return StringProperty(name=label, default="", options={'SKIP_SAVE'}, description=f"The name of a {what} to position / align the tool with it")
+
+
+def _hidden_text():
+    return StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'})
+
+
+def _plain(v):
+    """An option's value for JSON."""
+    return [float(x) for x in v] if hasattr(v, "__len__") and not isinstance(v, str) else v
+
+
+def _controls(op, layout, tool):
+    """Alias' Control Options and buttons, the same in all four."""
+    row = layout.row()
+    row.prop(op, "auto_update")
+    if not op.auto_update:
+        row.prop(op, "update", toggle=True)
+    layout.prop(op, "history")
+    row = layout.row()
+    if not op.sc_reopen:                                # (opened by Query Edit: Ctrl+Z)
+        row.prop(op, "undo_all", toggle=True)
+    row.operator("surfcore.surface_evaluate_next").tool = tool
+
+
 class _Evaluate:
     """A tool that draws curves on the picked surfaces."""
     bl_options = {'REGISTER', 'UNDO'}
     sc_place = {}               # the options a picked point, vector or plane fills in: {"at": option, "along": option}
-    SETS = ("sc_placed", "direction_type")     # options of every subclass, set here on purpose
+    SETS = ("sc_placed", "direction_type", "sc_named", "sc_applied", "update", "undo_all")     # options of the subclasses, set here on purpose
+    OPTIONS = ()                # what waits for Update while Auto Update is off
 
     def _construction(self, context, surfs=()):
         """Alias: the manipulator starts at the centre of the picked surfaces' CV box (Alias 2027.1); a point, vector or
@@ -427,13 +511,68 @@ class _Evaluate:
                 setattr(self, along, tuple(o.matrix_world.to_3x3().col[2].normalized()))
                 self.direction_type = "VECTOR"
 
+    def _named(self, context):
+        """Vector/Plane/Point: the construction object named there places the tool, once, when the name is entered. A name
+        that cannot is reported and changes nothing."""
+        name = getattr(self, "place_by", "")
+        if name == getattr(self, "sc_named", ""):
+            return
+        self.sc_named = name
+        ob = context.scene.objects.get(name) if name else None
+        kind = ob.get("sc_construction") if ob is not None else None
+        at, along = self._takes()
+        if not name:
+            return
+        if kind not in (("POINT", "VECTOR", "PLANE") if at and along else ("POINT",) if at else ("VECTOR", "PLANE")):
+            self.report({'WARNING'}, f"{self.bl_label}: {name} is no construction " + ("point, vector or plane" if at and along else "point" if at else "vector"))
+            return
+        if at:
+            setattr(self, at, tuple(ob.matrix_world.translation))
+        if along and kind != "POINT":
+            setattr(self, along, tuple(ob.matrix_world.to_3x3().col[2].normalized()))
+            self.direction_type = "VECTOR"
+
+    def _takes(self):
+        """(the option a named object's place goes into, the one its direction goes into), either may be None."""
+        return self.sc_place.get("at"), self.sc_place.get("along")
+
+    def execute(self, context):
+        """Auto Update off: changed options wait for Update. Undo All: this run builds nothing (the undo before it took the curves
+        away)."""
+        now, hold = {n: _plain(getattr(self, n)) for n in self.OPTIONS}, None
+        undo, self.undo_all = self.undo_all and not self.sc_reopen, False
+        if undo:
+            self.sc_applied, self.update = json.dumps({"undone": True}), False
+            self.report({'INFO'}, f"{self.bl_label}: all undone")
+            return {'FINISHED'}
+        if not self.auto_update and not self.update and self.sc_applied:
+            hold = json.loads(self.sc_applied)
+            if hold.get("undone"):
+                self.report({'INFO'}, f"{self.bl_label}: press Update to create the curves (Auto Update off)")
+                return {'FINISHED'}
+            for n, v in hold.items():
+                if n in now:
+                    setattr(self, n, v)
+        try:
+            res = self._execute(context)
+        finally:
+            if hold:
+                for n, v in now.items():
+                    setattr(self, n, v)
+        if not hold:
+            self.sc_applied = json.dumps({n: _plain(getattr(self, n)) for n in self.OPTIONS})
+        self.update = False
+        if hold and hold != now:
+            self.report({'INFO'}, f"{self.bl_label}: options changed; press Update to apply them (Auto Update off)")
+        return res
+
     def _frame(self, vector, rotation):
         """The manipulator's frame (columns X, Y, Z): Z the direction."""
         from .construct import _frame
         M = Euler(rotation).to_matrix() if self.direction_type == "ROTATION" else _frame(_unit(vector))
         return np.array(M, dtype=np.float64)
 
-    def execute(self, context):
+    def _execute(self, context):
         from .surfedit import _select, picked_surfaces
         from .surftools import BUILD_KEY
         surfs = picked_surfaces(context)
@@ -441,6 +580,7 @@ class _Evaluate:
             self.report({'INFO'}, f"{self.bl_label}: pick the surfaces")
             return {'CANCELLED'}
         self._construction(context, surfs)
+        self._named(context)
         trims = {}                                      # opened again: the trims from when the curves were made
         if getattr(self, "sc_reopen", ""):
             from .history import family
@@ -462,7 +602,7 @@ class _Evaluate:
             self.report({'INFO'}, f"{self.bl_label}: no line on the picked surface(s)")
             return {'CANCELLED'}
         _select(context, made)
-        self.report({'INFO'}, f"{self.bl_label}: {len(made)} curve(s) on surface" + (f"; none on {', '.join(none)}" if none else ""))
+        self.report({'INFO'}, f"{self.bl_label}: {len(made)} " + ("visual curve(s)" if spec.get("visual") else "curve(s) on surface") + (f"; none on {', '.join(none)}" if none else ""))
         return {'FINISHED'}
 
 
@@ -471,12 +611,19 @@ class SURFCORE_OT_contour(_Evaluate, bpy.types.Operator):
     plane picked with the surfaces places the plane"""
     bl_idname = "surfcore.contour"
     bl_label = "Contour"
+    OPTIONS = ("origin", "direction_type", "normal", "rotation", "place_by", "history")
     sc_length_vectors = ("origin",)
     sc_place = {"at": "origin", "along": "normal"}
     origin: _point("Plane Origin", "The point the cutting plane passes through")
     direction_type: EnumProperty(name="Direction Type", items=TYPES, default="VECTOR")
     normal: _vector("Plane Normal", "The vector perpendicular to the plane")
     rotation: _rotation()
+    place_by: _name_prop("Vector/Plane/Point", "point, vector or plane")
+    sc_named: _hidden_text()
+    auto_update: _auto_update_prop()
+    update: _update_prop()
+    undo_all: _undo_all_prop()
+    sc_applied: _hidden_text()
     history: _history_prop()
     sc_placed: _placed()
 
@@ -485,7 +632,8 @@ class SURFCORE_OT_contour(_Evaluate, bpy.types.Operator):
         L.column().prop(self, "origin")
         L.row().prop(self, "direction_type", expand=True)
         L.column().prop(self, "rotation" if self.direction_type == "ROTATION" else "normal")
-        L.prop(self, "history")
+        L.prop_search(self, "place_by", context.scene, "objects")
+        _controls(self, L, "surfcore.contour")
 
     def _spec(self):
         return {"kind": "CONTOUR", "origin": list(self.origin), "normal": [float(x) for x in self._frame(self.normal, self.rotation)[:, 2]]}
@@ -496,6 +644,7 @@ class SURFCORE_OT_horizon(_Evaluate, bpy.types.Operator):
     construction point (Perspective) or vector (Orthogonal) picked with the surfaces sets it"""
     bl_idname = "surfcore.horizon"
     bl_label = "Horizon"
+    OPTIONS = ("horizon_type", "point", "direction_type", "direction", "rotation", "place_by", "history")
     sc_length_vectors = ("point",)
     sc_place = {"at": "point", "along": "direction"}
     horizon_type: EnumProperty(name="Horizon Type", default="PERSPECTIVE", items=[
@@ -505,6 +654,12 @@ class SURFCORE_OT_horizon(_Evaluate, bpy.types.Operator):
     direction_type: EnumProperty(name="Direction Type", items=TYPES, default="VECTOR")
     direction: _vector("View Direction", "The direction along which the surfaces and the horizon are seen")
     rotation: _rotation()
+    place_by: _name_prop("Point / Vector", "point (Perspective) or vector (Orthogonal)")
+    sc_named: _hidden_text()
+    auto_update: _auto_update_prop()
+    update: _update_prop()
+    undo_all: _undo_all_prop()
+    sc_applied: _hidden_text()
     history: _history_prop()
     sc_placed: _placed()
 
@@ -516,7 +671,11 @@ class SURFCORE_OT_horizon(_Evaluate, bpy.types.Operator):
         else:
             L.row().prop(self, "direction_type", expand=True)
             L.column().prop(self, "rotation" if self.direction_type == "ROTATION" else "direction")
-        L.prop(self, "history")
+        L.prop_search(self, "place_by", context.scene, "objects", text="Point" if self.horizon_type == "PERSPECTIVE" else "Vector")
+        _controls(self, L, "surfcore.horizon")
+
+    def _takes(self):
+        return ("point", None) if self.horizon_type == "PERSPECTIVE" else (None, "direction")
 
     def _spec(self):
         if self.horizon_type == "PERSPECTIVE":
@@ -529,6 +688,7 @@ class SURFCORE_OT_highlights(_Evaluate, bpy.types.Operator):
     construction point, vector or plane picked with the surfaces places the light"""
     bl_idname = "surfcore.highlights"
     bl_label = "Highlights"
+    OPTIONS = ("origin", "direction_type", "direction", "rotation", "count", "width", "spacing", "place_by", "depth", "visual", "tolerance", "history")
     sc_length_vectors = ("origin",)
     sc_place = {"at": "origin", "along": "direction"}
     origin: _point("Light Origin", "A point of the first light (starts at the centre of the picked surfaces' CV box)", (0.0, 0.0, 0.1))
@@ -540,6 +700,16 @@ class SURFCORE_OT_highlights(_Evaluate, bpy.types.Operator):
                          description="0: one curve; more: two curves, the edges of a wide highlight (one light only)")
     spacing: FloatProperty(name="Light Spacing", default=0.1, min=1e-6, unit='LENGTH', precision=3, description="Between the lights (Alias: 100 mm)")
     depth: _depth_prop()
+    place_by: _name_prop("Vector/Plane/Point", "point, vector or plane")
+    sc_named: _hidden_text()
+    visual: BoolProperty(name="Visual", default=False, description="Draw fast polylines instead of curves-on-surface. They can be picked, for "
+                         "example to delete them, but not used to create geometry. Alias: off")
+    tolerance: FloatProperty(name="Display Tolerance", default=0.0001, min=1e-7, unit='LENGTH', precision=4,
+                             description="The quality of the visual curves (Alias: 0.1 mm)")
+    auto_update: _auto_update_prop()
+    update: _update_prop()
+    undo_all: _undo_all_prop()
+    sc_applied: _hidden_text()
     history: _history_prop()
     sc_placed: _placed()
 
@@ -550,8 +720,13 @@ class SURFCORE_OT_highlights(_Evaluate, bpy.types.Operator):
         L.column().prop(self, "rotation" if self.direction_type == "ROTATION" else "direction")
         L.prop(self, "count")
         L.prop(self, "width" if self.count == 1 else "spacing")
+        L.prop_search(self, "place_by", context.scene, "objects")
+        L.prop(self, "visual")
         L.prop(self, "depth")
-        L.prop(self, "history")
+        row = L.row()
+        row.enabled = self.visual
+        row.prop(self, "tolerance")
+        _controls(self, L, "surfcore.highlights")
 
     def _spec(self):
         F = self._frame(self.direction, self.rotation)
@@ -559,30 +734,71 @@ class SURFCORE_OT_highlights(_Evaluate, bpy.types.Operator):
             F = _least_turn(F[:, 2])
         # Alias 2027.1: the light along its direction, more lights along -X (histories before 2026-12-21: X / Y)
         return {"kind": "HIGHLIGHTS", "origin": list(self.origin), "along": [float(x) for x in F[:, 2]], "beside": [float(-x) for x in F[:, 0]],
-                "count": self.count, "width": self.width, "spacing": self.spacing, "depth": self.depth}
+                "count": self.count, "width": self.width, "spacing": self.spacing, "depth": self.depth,
+                **({"visual": self.tolerance} if self.visual else {})}
 
 
 class SURFCORE_OT_curvature_curves(_Evaluate, bpy.types.Operator):
     """Curvature (Alias: Surface Evaluate): curves on surface along lines of constant curvature"""
     bl_idname = "surfcore.curvature_curves"
     bl_label = "Curvature"
+    OPTIONS = ("curvature_type", "value", "depth", "history")
     curvature_type: EnumProperty(name="Curvature Type", default="GAUSS", items=[
         ("MEAN", "Mean", "The average of the two principal curvatures"), ("GAUSS", "Gaussian", "The product of the two principal curvatures"),
         ("PMIN", "Princ. Min", "The smaller principal curvature"), ("PMAX", "Princ. Max", "The larger principal curvature")])
     value: FloatProperty(name="Curvature Value", default=0.0, precision=6, step=0.01,
                          description="1/mm (Gaussian: 1/mm²), positive where the surface bends towards its normal; 0: along the inflection lines")
     depth: _depth_prop()
+    auto_update: _auto_update_prop()
+    update: _update_prop()
+    undo_all: _undo_all_prop()
+    sc_applied: _hidden_text()
     history: _history_prop()
 
     def draw(self, context):
-        for p in ("curvature_type", "value", "depth", "history"):
-            self.layout.prop(self, p)
+        L = self.layout
+        for p in ("curvature_type", "value", "depth"):
+            L.prop(self, p)
+        _controls(self, L, "surfcore.curvature_curves")
 
     def _construction(self, context, surfs=()):
         pass
 
     def _spec(self):
         return {"kind": "CURVATURE", "type": self.curvature_type, "value": self.value, "depth": self.depth}
+
+
+class SURFCORE_OT_surface_evaluate_next(bpy.types.Operator):
+    """Next (Alias: Surface Evaluate): finish creating curves-on-surface on the current surface and prompt for a new surface to evaluate"""
+    bl_idname = "surfcore.surface_evaluate_next"
+    bl_label = "Next"
+    bl_options = {'INTERNAL'}
+    tool: StringProperty(options={'SKIP_SAVE'})
+
+    def execute(self, context):
+        if self.tool not in {c.bl_idname for c in CLASSES}:
+            return {'CANCELLED'}
+        from . import sync_display_selection
+        for o in context.selected_objects:
+            o.select_set(False)
+        context.view_layer.objects.active = None
+        sync_display_selection(context.view_layer)
+        name = self.tool
+        bpy.app.timers.register(lambda: _start(name), first_interval=0.01)       # (after the options window's own button)
+        return {'FINISHED'}
+
+
+def _start(idname):
+    """The tool from a timer in the main window's 3D view: nothing is picked, so it waits for the new surfaces."""
+    from .history import _view_override
+    over = _view_override(bpy.context)
+    if over is not None:
+        with over:
+            try:
+                getattr(bpy.ops.surfcore, idname.split(".")[1])('INVOKE_DEFAULT', True)
+            except RuntimeError as e:
+                print("surfcore: Next:", str(e).strip().splitlines()[-1])
+    return None
 
 
 CLASSES = (SURFCORE_OT_highlights, SURFCORE_OT_curvature_curves, SURFCORE_OT_contour, SURFCORE_OT_horizon)
@@ -592,8 +808,10 @@ def register():
     from .prompts import prepare
     for c in CLASSES:
         bpy.utils.register_class(prepare(c))
+    bpy.utils.register_class(SURFCORE_OT_surface_evaluate_next)
 
 
 def unregister():
+    bpy.utils.unregister_class(SURFCORE_OT_surface_evaluate_next)
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)

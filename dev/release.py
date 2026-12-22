@@ -9,7 +9,11 @@
     python dev/release.py --skip security      leave a stage out (repeatable)
     python dev/release.py --live-smoke         smoke tests in the running Blender instead of a window of their own
 
-Stages: check, build, security, deploy, smoke, package, drive, board, github.
+    python dev/release.py --smoke-parts 3      in how many Blenders each smoke test (metres, millimetres) is split
+
+Stages: check, build, security, deploy, smoke, package, drive, board, github, prune.
+A published release replaces the ones before it (user decision 2026-12-22): github takes their packages out of releases/, prune
+moves those in the project folder and the Drive folder to the bin. Only after a push, and only files named as packages are.
 Afterwards the status board's card data (dev/board_rows.json) still has to be uploaded to the Data
 artifact (CLAUDE.md step 9); the script prints that reminder.
 
@@ -30,6 +34,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import zipfile
 from pathlib import Path
@@ -41,7 +46,7 @@ CATALOGUE = ROOT / "docs" / "alias-tool-catalogue.md"
 MODULE = "bl_ext.user_default.surfcore_surfacing"
 REPO_URL = "https://github.com/JBABIRD/BlenderNURBS.git"
 BRANCH = "surfcore"
-STAGES = ["check", "build", "security", "deploy", "smoke", "package", "drive", "board", "github"]
+STAGES = ["check", "build", "security", "deploy", "smoke", "package", "drive", "board", "github", "prune"]
 
 # What goes to GitHub: local files matching these patterns (relative to ROOT). Anything else
 # (CLAUDE.md, alias_ref/, .blend, logs, local build scripts, dev/*.json, dev/*.md) stays local.
@@ -236,7 +241,7 @@ def go():
         for o in [o for o in bpy.data.objects if o.name == "Cube"]:
             bpy.data.objects.remove(o)
         with bpy.context.temp_override(window=bpy.context.window_manager.windows[0]), contextlib.redirect_stdout(buf):
-            exec(compile(open(%(path)r, encoding="utf-8").read(), %(script)r, "exec"), {"__name__": "__smoke__"})
+            exec(compile(open(%(path)r, encoding="utf-8").read(), %(script)r, "exec"), {"__name__": "__smoke__", "SMOKE_ONLY": %(only)r})
     except BaseException:
         buf.write(traceback.format_exc())
     with open(%(out)r, "w", encoding="utf-8") as f:
@@ -246,9 +251,9 @@ bpy.app.timers.register(go, first_interval=4.0)
 """
 
 
-def smoke_in_window(script, local, timeout=5400, edition="surfcore_surfacing", wire=False, own_temp=False):
+def smoke_in_window(script, local, timeout=5400, edition="surfcore_surfacing", wire=False, own_temp=False, only=()):
     """Run a smoke test in a new Blender window with one of the add-ons (wire: with the .wire files in it;
-    own_temp: a temp folder of its own, for runs side by side); return what it printed."""
+    own_temp: a temp folder of its own, for runs side by side; only: the names of the checks to run); return what it printed."""
     ver = local.get("blender", "5.2")
     exe = Path(local.get("blender_exe") or Path(os.environ.get("ProgramFiles", "C:/Program Files"))
                / "Blender Foundation" / f"Blender {ver}" / "blender.exe")
@@ -264,7 +269,7 @@ def smoke_in_window(script, local, timeout=5400, edition="surfcore_surfacing", w
         (tmp / "cfg").mkdir()
         out, runner = tmp / "out.txt", tmp / "runner.py"
         runner.write_text(WINDOW_RUNNER % {"module": MODULE.replace("surfcore_surfacing", edition), "path": (ROOT / "dev" / script).as_posix(),
-                                           "script": script, "out": out.as_posix()}, encoding="utf-8")
+                                           "script": script, "out": out.as_posix(), "only": list(only)}, encoding="utf-8")
         env = dict(os.environ, SURFCORE_ROOT=str(ROOT), SC_TREE=str(ROOT), BLENDER_USER_CONFIG=str(tmp / "cfg"), BLENDER_USER_EXTENSIONS=str(tmp / "ext"))
         if own_temp:
             (tmp / "t").mkdir()
@@ -275,7 +280,9 @@ def smoke_in_window(script, local, timeout=5400, edition="surfcore_surfacing", w
                                        "--python", str(runner)], env=env, stdout=log, stderr=log,
                                       timeout=timeout).returncode
             except subprocess.TimeoutExpired:
+                keep_log(tmp, own_temp)
                 raise Failed(f"{script}: not finished after {timeout} s (progress: surfcore_smoke.log in the temp folder)")
+        keep_log(tmp, own_temp)
         if not out.exists():
             say((tmp / "blender.log").read_text(encoding="utf-8", errors="replace")[-2000:])
             raise Failed(f"{script}: Blender ended without a result (exit code {code}; progress: surfcore_smoke.log "
@@ -283,31 +290,83 @@ def smoke_in_window(script, local, timeout=5400, edition="surfcore_surfacing", w
         return out.read_text(encoding="utf-8")
 
 
-def run_smoke(script, local, live=False, edition="surfcore_surfacing", own_temp=False):
+SMOKE_LOG = Path(tempfile.gettempdir()) / "surfcore_smoke.log"
+SMOKE_TIMES = ROOT / "dev" / "smoke_times.json"       # {check: seconds} of the last run (local), to split the next one evenly
+_log_lock = threading.Lock()
+
+
+def keep_log(tmp, own_temp):
+    """The progress of a run with a temp folder of its own, added to the log in the usual place."""
+    log = tmp / "t" / SMOKE_LOG.name
+    if own_temp and log.exists():
+        with _log_lock, open(SMOKE_LOG, "a", encoding="utf-8") as f:
+            f.write(log.read_text(encoding="utf-8", errors="replace"))
+
+
+def smoke_names():
+    """The checks of dev/smoke_test.py in their order."""
+    text = (ROOT / "dev" / "smoke_test.py").read_text(encoding="utf-8")
+    names = re.findall(r'^    \("([^"]+)", t_\w+\),', text, re.M)
+    if len(names) < 600 or len(set(names)) != len(names):
+        raise Failed(f"the list of checks in dev/smoke_test.py was not read ({len(names)} names, {len(set(names))} different)")
+    return names
+
+
+def smoke_parts(n):
+    """The checks in n runs of neighbours that take about as long as each other (a check that is new counts 2 s)."""
+    names = smoke_names()
+    try:
+        known = json.loads(SMOKE_TIMES.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        known = {}
+    cost = [known.get(x, 2.0) + 0.2 for x in names]
+    parts, total, done = [[] for _ in range(n)], sum(cost), 0.0
+    for name, c in zip(names, cost):
+        parts[min(n - 1, int(n * (done + c / 2) / total))].append(name)
+        done += c
+    return [q for q in parts if q]
+
+
+def times_since(offset):
+    """{check: seconds} the smoke log got after the byte offset (the longest, of metres and millimetres)."""
+    out = {}
+    with open(SMOKE_LOG, "rb") as f:
+        f.seek(offset)
+        for line in f.read().decode("utf-8", "replace").splitlines():
+            m = re.match(r"\d\d:\d\d:\d\d (.*?) \| ([\d.]+) s \| \d+ objects", line)
+            if m:
+                out[m.group(1)] = max(out.get(m.group(1), 0.0), float(m.group(2)))
+    return out
+
+
+def run_smoke(script, local, live=False, edition="surfcore_surfacing", own_temp=False, only=(), label=""):
     t = time.time()
     if live:
         path = (ROOT / "dev" / script).as_posix()
         out = blender(f"_src = open({path!r}, encoding='utf-8').read()\n"
                       f"exec(compile(_src, {script!r}, 'exec'), {{'__name__': '__smoke__'}})\n")
     else:
-        out = smoke_in_window(script, local, edition=edition, own_temp=own_temp)
+        out = smoke_in_window(script, local, edition=edition, own_temp=own_temp, only=only)
     m = re.search(r"(\d+) passed, (\d+) failed; objects left: (\[.*?\])", out)
     fails = [ln for ln in out.splitlines() if ln.startswith("FAIL ")]
     if not m:
         say(out[-3000:])
         raise Failed(f"{script}: no result line")
-    say(f"  {script}: {m.group(1)} passed, {m.group(2)} failed, objects left {m.group(3)} "
+    say(f"  {script}{label}: {m.group(1)} passed, {m.group(2)} failed, objects left {m.group(3)} "
         f"({time.time() - t:.0f} s)")
     for ln in fails:
         say("    " + ln)
     if m.group(2) != "0" or m.group(3) != "[]":
-        raise Failed(f"{script} did not pass cleanly")
+        raise Failed(f"{script}{label} did not pass cleanly")
+    return int(m.group(1))
 
 
 # ---------------------------------------------------------------- stages
 def st_check(a, local):
     v = read_version()
     say(f"  version {v}")
+    if a.push and not (a.message or "").strip():
+        raise Failed('--push needs a commit message (-m "v{0}: ...")'.format(v))
     if (ROOT / zip_name(v)).exists() and not a.rebuild:
         raise Failed(f"{zip_name(v)} exists already: bump the version (--bump minor) or pass --rebuild")
     if f"v{v}" not in CATALOGUE.read_text(encoding="utf-8"):
@@ -318,15 +377,21 @@ def st_build(a, local):
     log = ROOT / "build5.log"
     log.write_text("", encoding="utf-8")
     cargo = tool("cargo")
-    run([cargo, "test", "--release", "-q"], cwd=ROOT / "surfcore", log=log)
-    run([cargo, "build", "--release"], cwd=ROOT / "surfcore-py", log=log)
+    import build_macos
+    from concurrent.futures import ThreadPoolExecutor
+
+    def libraries():                                    # both in surfcore-py/target: one after the other
+        run([cargo, "build", "--release"], cwd=ROOT / "surfcore-py", log=log)
+        try:
+            return build_macos.build()
+        except (RuntimeError, OSError) as e:
+            raise Failed(str(e))
+    with ThreadPoolExecutor(2) as pool:                 # the tests have a target folder of their own: beside the builds
+        tests, libs = pool.submit(run, [cargo, "test", "--release", "-q"], cwd=ROOT / "surfcore", log=log), pool.submit(libraries)
+    tests.result()                                      # (raises what failed; nothing is copied then)
+    lib = libs.result()
     shutil.copyfile(ROOT / "surfcore-py" / "target" / "release" / "surfcore_py.dll", ADDON / "surfcore_py.pyd")
     say("  surfcore_py.pyd updated")
-    import build_macos
-    try:
-        lib = build_macos.build()
-    except (RuntimeError, OSError) as e:
-        raise Failed(str(e))
     bad = build_macos.check(lib)
     if bad:
         raise Failed("the macOS core: " + "; ".join(bad))
@@ -335,11 +400,16 @@ def st_build(a, local):
 
 
 def st_security(a, local):
-    run([tool("cargo-audit"), "audit"], cwd=ROOT / "surfcore-py")
     env = dict(os.environ, SURFCORE_FUZZ_ITERS="5000")
-    run([tool("cargo"), "test", "--release", "--test", "fuzz_readers"], cwd=ROOT / "surfcore", env=env)
     uvx = shutil.which("uvx") or str(Path.home() / ".local" / "bin" / "uvx.exe")
-    run([uvx, "bandit", "-q", "-r", str(ADDON), str(EXCHANGE), str(WIRE)])
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(3) as pool:                 # nothing in common: side by side
+        runs = [pool.submit(run, [tool("cargo-audit"), "audit"], cwd=ROOT / "surfcore-py"),
+                pool.submit(run, [tool("cargo"), "test", "--release", "--test", "fuzz_readers"], cwd=ROOT / "surfcore", env=env),
+                pool.submit(run, [uvx, "bandit", "-q", "-r", str(ADDON), str(EXCHANGE), str(WIRE)])]
+    errors = [str(r.exception()) for r in runs if r.exception() is not None]
+    if errors:
+        raise Failed("; ".join(errors))
 
 
 def addon_files(system="windows-x64"):
@@ -391,13 +461,24 @@ def st_smoke(a, local):
     if not a.live_smoke:
         say("  side by side, each in a Blender window of its own (they close by themselves)")
         from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(3) as pool:
-            runs = [pool.submit(run_smoke, "test_exchange.py", local, edition="surfcore_exchange", own_temp=True),
-                    pool.submit(run_smoke, "smoke_test.py", local),
-                    pool.submit(run_smoke, "smoke_test_mm.py", local, own_temp=True)]
-        errors = [str(r.exception()) for r in runs if r.exception() is not None]
+        parts = smoke_parts(max(1, a.smoke_parts))
+        say(f"  {sum(map(len, parts))} blocks of checks in {len(parts)} part(s), each in metres and millimetres")
+        start = SMOKE_LOG.stat().st_size if SMOKE_LOG.exists() else 0
+        with ThreadPoolExecutor(1 + 2 * len(parts)) as pool:
+            ex = pool.submit(run_smoke, "test_exchange.py", local, edition="surfcore_exchange", own_temp=True)
+            runs = {script: [pool.submit(run_smoke, script, local, own_temp=True, only=q, label=f" part {i + 1}/{len(parts)}")
+                             for i, q in enumerate(parts)] for script in ("smoke_test.py", "smoke_test_mm.py")}
+        every = [ex] + [r for rs in runs.values() for r in rs]
+        errors = [str(r.exception()) for r in every if r.exception() is not None]
+        times = times_since(start)
+        missed = [x for x in smoke_names() if x not in times]
+        if missed:
+            errors.append(f"{len(missed)} block(s) of checks did not finish: {', '.join(missed[:8])}")
         if errors:
             raise Failed("; ".join(errors))
+        for script, rs in runs.items():
+            say(f"  {script}: {sum(r.result() for r in rs)} passed, 0 failed, all parts")
+        SMOKE_TIMES.write_text(json.dumps(times, indent=0), encoding="utf-8")
         return
     info = blender(SCENE_INFO).strip()
     scene = info.split("|")[0].strip()
@@ -514,13 +595,18 @@ def st_github(a, local):
             digest = (ROOT / (z + ".sha256")).read_text(encoding="utf-8").split()[0]
             row = f"| {v} | [{z}]({z}) | `{digest}` |"
             text = text.replace("|---|---|---|\n", "|---|---|---|\n" + row + "\n", 1)
+    old = old_packages(clone / "releases", v)           # replaced by this release; they stay in the branch's history
+    for f in old:
+        f.unlink()
+    text = "".join(ln for ln in text.splitlines(keepends=True)
+                   if not ((m := re.match(r"\| (\d+\.\d+\.\d+) \|", ln)) and number(m.group(1)) < number(v)))
     if text != before:
         readme.write_text(text, encoding="utf-8", newline="\n")
         changed.append("releases/README.md")
     gone = [rel for rel in git("ls-files", cwd=clone).splitlines()
             if not rel.startswith(("releases/", "LICENSES/", ".git")) and not (ROOT / rel).exists()]
 
-    say(f"  {len(changed)} changed, {len(new)} new file(s)")
+    say(f"  {len(changed)} changed, {len(new)} new file(s), {len(old)} package file(s) of earlier versions taken out of releases/")
     for rel in new:
         say(f"    new: {rel}")
     for rel in gone:
@@ -539,7 +625,7 @@ def st_github(a, local):
         git("clean", "-fdq", cwd=clone)
         raise Failed("private data found, nothing committed:\n    " + "\n    ".join(bad))
 
-    if not changed and not new:
+    if not changed and not new and not old:
         say("  nothing to commit")
         return
     if not a.push:
@@ -554,6 +640,49 @@ def st_github(a, local):
     git("commit", "-q", "-m", a.message, cwd=clone)
     run(["git", "push", "origin", BRANCH], cwd=clone)
     say("  pushed " + git("rev-parse", "--short", "HEAD", cwd=clone).strip())
+
+
+def number(version):
+    return tuple(int(x) for x in version.split("."))
+
+
+def old_packages(folder, version):
+    """The packages (and their .sha256) of versions before this one in a folder. Nothing else there is touched."""
+    name = re.compile(rf"(?:{'|'.join(EDITIONS)})-(\d+\.\d+\.\d+)-(?:{'|'.join(NATIVE)})\.zip(?:\.sha256)?")
+    return sorted(f for f in Path(folder).iterdir()
+                  if f.is_file() and (m := name.fullmatch(f.name)) and number(m.group(1)) < number(version))
+
+
+def to_bin(files):
+    """Move files to the recycle bin (those on the Drive disk go to Google Drive's own bin)."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Op(ctypes.Structure):
+        _fields_ = [("hwnd", wintypes.HWND), ("func", wintypes.UINT), ("src", wintypes.LPCWSTR), ("dst", wintypes.LPCWSTR),
+                    ("flags", ctypes.c_ushort), ("aborted", wintypes.BOOL), ("names", wintypes.LPVOID), ("title", wintypes.LPCWSTR)]
+    names = ctypes.create_unicode_buffer("\0".join(str(f) for f in files) + "\0")      # (one more 0 at the end of the buffer)
+    op = Op(None, 3, ctypes.cast(names, wintypes.LPCWSTR), None, 0x40 | 0x10 | 0x4 | 0x400, False, None, None)   # FO_DELETE; undo, no questions
+    code = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
+    left = [f for f in files if f.exists()]
+    if code or op.aborted or left:
+        raise Failed(f"{len(left)} of {len(files)} old package files are still there (code {code})")
+
+
+def st_prune(a, local):
+    v = read_version()
+    if not a.push:
+        say("  not published (--push): earlier packages kept")
+        return
+    folders = [ROOT] + ([Path(local["drive"])] if local.get("drive") else [])
+    for folder in folders:
+        missing = [n for z in all_packages(v) for n in (z, z + ".sha256") if not (folder / n).is_file()]
+        if missing:
+            raise Failed(f"the packages of {v} are not all there, nothing deleted: {missing[0]}")
+        old = old_packages(folder, v)
+        if old:
+            to_bin(old)
+        say(f"  {len(old)} package file(s) of earlier versions moved to the bin from the {'project' if folder == ROOT else 'Drive'} folder")
 
 
 # ---------------------------------------------------------------- main
@@ -577,6 +706,7 @@ def main():
     ap.add_argument("--push", action="store_true", help="commit and push to GitHub")
     ap.add_argument("-m", "--message", help="commit message for the github stage")
     ap.add_argument("--live-smoke", action="store_true", help="run the smoke tests in the running Blender")
+    ap.add_argument("--smoke-parts", type=int, default=3, help="Blenders for each smoke test (metres, millimetres)")
     ap.add_argument("--scene", help="refuse the smoke test (--live-smoke) unless this scene is active")
     a = ap.parse_args()
 

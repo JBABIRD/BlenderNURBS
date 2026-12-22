@@ -32,6 +32,7 @@ part of the curve from Start to End (fractions of its length).
 import functools
 import json
 import math
+import zlib
 
 import bpy
 import numpy as np
@@ -384,8 +385,9 @@ def resolve_vector(op, context, choice):
 class _OnSurface:
     """One curve on one surface, what fillet_flange asks of it (chainrun.Run: the same for a chain of curves)."""
 
-    def __init__(self, sc, S, crv):
+    def __init__(self, sc, S, crv, loops=None, tol=0.0):
         self.sc, self.S, self.X, self.crv, self.here = sc, S, S, crv, 0.0
+        self.loops, self.tol = loops, tol
         deg, kn = crv[0], crv[1]
         self.tp = np.linspace(kn[deg], kn[-deg - 1], 2001)      # arc length of the curve -> its parameter
         P = np.array([sc.curve_eval(crv, float(x), 0)[0] for x in self.tp])
@@ -410,16 +412,20 @@ class _OnSurface:
     def onto(self, q, own=False):
         """(uv, distance) of the closest point on the surface itself."""
         u, v, d = self.sc.surface_closest(self.S, tuple(map(float, q)))
+        if self.loops:                          # a trimmed surface: what is kept of it (its border is a polyline: tol)
+            d = max(d, self.sc.face_closest_many(self.S, self.loops, [tuple(map(float, q))])[0][3] - self.tol)
         return (u, v), d
 
 
-def fillet_flange(sc, S, crv, opts, tol, stations=81, run=None):
+def fillet_flange(sc, S, crv, opts, tol, stations=81, run=None, loops=None, ends=None):
     """Fillet Flange along the curve `crv` (CurveT, lying on surface S). opts: continuity (G1_CIRCULAR /
     G1_TANGENT / G2_CURVATURE), radius, center_radius, form, sweep (degrees), length, flange (bool), shift (OFF /
     FILLET / FLANGE_FILLET), fillet_flip, wall_flip. Returns {"fillet": SurfT, "flange": SurfT or None,
     "contact_uv": [...], "contact_pts": [...], "spans": n, "dev": d}.
     run: a chain of curves (chainrun.Run) in place of S and crv; returns {"pieces": {(member, "fillet" / "flange"): SurfT},
-    "lines": [(surface, uv, points)] the contact, "dev"}."""
+    "lines": [(surface, uv, points)] the contact, "dev"}.
+    loops: the surface's trims, when crv is an edge of what they leave: the contact must lie on that part ("gaps": it does not
+    everywhere in between). ends: where it does along the curve (fractions of its length), when that is known."""
     kind = opts.get("continuity", "G1_CIRCULAR")
     sec = Section(sc, kind, opts.get("radius", 10.0), opts.get("center_radius", 5.0), opts.get("form", 0.5))
     theta = math.radians(opts.get("sweep", 90.0))
@@ -513,7 +519,7 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81, run=None):
         flats.clear()
         if not tube:
             delta = shift_delta(wall_angle, theta)
-    site = run or _OnSurface(sc, S, crv)
+    site = run or _OnSurface(sc, S, crv, loops, tol)
     site.grow(reach)
     Lc = site.length
     if Lc <= 0.0:
@@ -625,13 +631,16 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81, run=None):
         return s_in
 
     probe = np.linspace(0.0, Lc, 41)
-    flags = [station(float(s))[4] for s in probe]
+    flags = [station(float(s))[4] if ends is None else True for s in probe]
     inside = [k for k, f in enumerate(flags) if f]
     if not inside:
         raise ValueError("the fillet's contact does not lie on the surface")
     k0, k1 = inside[0], inside[-1]
     sa = crossing(float(probe[k0]), float(probe[k0 - 1])) if k0 > 0 else 0.0
     sb = crossing(float(probe[k1]), float(probe[k1 + 1])) if k1 < len(probe) - 1 else Lc
+    if ends is not None:
+        sa, sb = ends[0] * Lc, ends[1] * Lc
+    ends = [sa / Lc, sb / Lc]
     if opts.get("range"):                       # Modify range: Start .. End as fractions of the curve's length
         r0, r1 = sorted(min(max(float(opts.get(key, dflt)), 0.0), 1.0)
                         for key, dflt in (("range_start", 0.0), ("range_end", 1.0)))
@@ -703,7 +712,8 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81, run=None):
                                  [tuple(map(float, q)) for row in G for q in row], None)
     return {"fillet": F, "flange": Fl, "contact_uv": [r[2] for r in rows], "contact_pts": [tuple(map(float, r[3]))
                                                                                          for r in rows],
-            "spans": spans, "dev": max(errs), "split_log": log}
+            "spans": spans, "dev": max(errs), "split_log": log, "gaps": len(inside) < k1 - k0 + 1,
+            "ends": ends}
 
 
 def tube_flange(sc, S, crv, radius, sweep, length, flange, flip, side, tol, explicit=None, extra=None):
@@ -746,12 +756,39 @@ def run_build(sc, run, spec, _more, _loops):
 
 
 def compute_build(sc, curves, surfs, spec):
-    """sc_build FILLETFLANGE: the fillet or the flange (spec "piece") from the curve and its surface."""
-    r = fillet_flange(sc, surfs[0], curves[0], opts_of(spec), _tol())
+    """sc_build FILLETFLANGE: the fillet or the flange (spec "piece") from the curve (or "edge") and its surface."""
+    r = _on_edge(sc, spec, surfs[0]) if "edge" in spec else fillet_flange(sc, surfs[0], curves[0], opts_of(spec), _tol())
     S = r[spec["piece"]]
     if S is None:
         raise ValueError("the flange is off")
+    if "edge" in spec:                          # (the contact line follows: surftools.contact_pieces)
+        return S, OFF_PART if r["gaps"] else "", None, {spec["surfaces"][0]: r["contact_uv"]}
     return S, ""
+
+
+OFF_PART = "part of the contact lies where the surface is trimmed away"
+
+
+def _on_edge(sc, spec, S):
+    """fillet_flange along the picked edge of the history `spec`; S: its surface. The edge itself is written down as well
+    ("edge_line": its (u, v), where the contact lies on the surface): when the surface is trimmed along this fillet's own contact line,
+    as one does after building it, the edge is gone, but the fillet stays where it was ("held": with these trims)."""
+    from .trimedge import lies_along, rolled, rolled_again
+    name, tol, line = spec["surfaces"][0], _tol(), spec.get("edge_line")
+    ob = bpy.data.objects[name]
+    now = zlib.crc32(str(ob.get("sc_trim", "")).encode())
+    if line and "sc_trim" in ob:
+        crv = rolled_again(name, line["uv"])
+        P = [sc.curve_eval(crv, float(t), 0)[0] for t in np.linspace(crv[1][crv[0]], crv[1][-crv[0] - 1], 1001)]
+        if line.get("held") == now or not lies_along(name, P, 5.0 * tol):
+            r = fillet_flange(sc, S, crv, opts_of(spec), tol, ends=line["ends"])
+            if line.get("held") == now or lies_along(name, r["contact_pts"], 5.0 * tol):
+                spec["edge_line"] = {**line, "held": now}
+                return r
+    crv, loops, uv = rolled(name, spec["edge"])
+    r = fillet_flange(sc, S, crv, opts_of(spec), tol, loops=loops)
+    spec["edge_line"] = {"uv": [[round(float(x), 9) for x in q] for q in uv], "ends": r["ends"]}
+    return r
 
 
 VARIABLE_ITEMS = [("OFF", "Off", "The same section along the curve"),
@@ -770,7 +807,7 @@ def variable_opts(op):
 
 class SURFCORE_OT_fillet_flange(bpy.types.Operator):
     """Fillet Flange (Alias): a fillet leaving the surface at a curve on surface, turning over the sweep angle, then
-    a straight flange; pick the curve(s) on surface"""
+    a straight flange; pick the curve(s) on surface or surface edges (Pick > Edge)"""
     bl_idname = "surfcore.fillet_flange"
     bl_label = "Fillet Flange"
     bl_options = {'REGISTER', 'UNDO'}
@@ -899,13 +936,16 @@ class SURFCORE_OT_fillet_flange(bpy.types.Operator):
     def execute(self, context):
         from . import create_cage, is_surface, rebuild_display, remember_selection, sc
         from .curves import is_sc_curve
-        from .surfedit import COS_KEY, _make_cos, sworld
+        from .history import family
+        from .surfedit import COS_KEY, _make_cos, seam_pieces, sworld
         from .surftools import BUILD_KEY, curve_world
         sel = [o for o in context.selected_objects if not o.get("sc_display")]
         curves = [o for o in sel if is_sc_curve(o)]
         surfs = [o for o in sel if is_surface(o)]
-        if not curves:
-            self.report({'INFO'}, "Fillet Flange: pick a curve on a surface")
+        from .trimedge import picked_with
+        edges, _left = picked_with(context, curves)
+        if not curves and not edges:
+            self.report({'INFO'}, "Fillet Flange: pick a curve on a surface, or a surface edge (Pick > Edge)")
             return {'CANCELLED'}
         opts = {"continuity": self.continuity, "radius": self.radius, "center_radius": self.center_radius,
                 "form": self.form, "sweep": self.sweep, "length": self.length, "flange": self.flange,
@@ -959,6 +999,30 @@ class SURFCORE_OT_fillet_flange(bpy.types.Operator):
                 made.append(ob)
             # as Alias: the fillet's contact line stays on the surface as a curve on surface
             made.append(_make_cos(context, f"{so.name} contact", r["contact_pts"], r["contact_uv"], so))
+        for name, e in edges:                   # surface edges, also trim edges; here the contact line follows
+            so = bpy.data.objects[name]
+            spec = {"tool": TOOL, "curves": [], "surfaces": [name], "edge": e, **opts}
+            if getattr(self, "sc_reopen", ""):  # Query Edit: the edge may be trimmed away along the fillet's contact line
+                old = [json.loads(o[BUILD_KEY]) for o in family(bpy.data.objects[json.loads(self.sc_reopen)["ob"]]) if BUILD_KEY in o]
+                spec.update({"edge_line": s["edge_line"] for s in old if "edge_line" in s and s["surfaces"] == [name] and s["edge"] == e})
+            try:
+                r = _on_edge(sc, spec, sworld(so))
+            except (ValueError, ZeroDivisionError, FloatingPointError) as err:
+                notes.append(f"{name}: {err}")
+                continue
+            first = len(made)
+            for piece, label in (("fillet", "Fillet_srf"), ("flange", "Flange_srf")):
+                if r[piece] is not None:
+                    ob = create_cage(label, r[piece], list(so.users_collection))
+                    rebuild_display(ob)
+                    ob[BUILD_KEY] = json.dumps({**spec, "piece": piece})
+                    made.append(ob)
+            for i, (pts, uv) in enumerate(seam_pieces(sworld(so), r["contact_pts"], r["contact_uv"])):
+                made.append(_make_cos(context, f"{name} contact", pts, uv, so))
+                made[-1][BUILD_KEY] = json.dumps({"tool": "FILLETCOS", "curves": [], "surfaces": [made[first].name, name], "piece": name,
+                                                  "part": i, "edge": e})
+            if r["gaps"]:
+                notes.append(OFF_PART)
         if not made:
             self.report({'WARNING'}, "Fillet Flange: " + ("; ".join(notes) or "nothing built"))
             return {'CANCELLED'}

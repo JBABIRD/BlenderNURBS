@@ -467,6 +467,15 @@ def parse_points(text):
         raise ValueError("Control Points is not a JSON list") from None
     if not isinstance(pts, list) or not all(isinstance(p, dict) and "u" in p for p in pts):
         raise ValueError("Control Points: a list of {\"u\": .., \"v\": .., \"move\": [x, y, z], ...}")
+    for i, p in enumerate(pts, 1):
+        for key, size in (("u", 0), ("v", 0), ("slide", 0), ("scale", 0), ("move", 3), ("tangent", 3), ("influence", 2)):
+            v = p.get(key)
+            if key not in p or v is None and key == "tangent":
+                continue
+            row = [v] if not size else v if isinstance(v, list) and len(v) == size else [None]
+            if not all(isinstance(x, (int, float)) and math.isfinite(x) for x in row):      # (JSON reads NaN and Infinity as numbers)
+                raise ValueError(f"Control Points: {key} of point {i} is not " + (f"{size} finite numbers" if size else "a finite number"))
+        p.setdefault("v", 0.5)
     return pts
 
 

@@ -83,10 +83,12 @@ def parse_handles(text):
         a, sep, b = item.partition(":")
         if not sep:
             raise ValueError(f"twist handle {item!r}: write position:angle (e.g. 0.5:90)")
-        t = float(a)
+        t, ang = float(a), float(b)
         if not 0.0 <= t <= 1.0:
             raise ValueError(f"twist handle {item!r}: the position lies in 0 .. 1")
-        out.append((t, math.radians(float(b))))
+        if not math.isfinite(ang):
+            raise ValueError(f"twist handle {item!r}: the angle is not a finite number")
+        out.append((t, math.radians(ang)))
     return sorted(out, key=lambda h: h[0])
 
 
@@ -229,15 +231,24 @@ def twist_about_curve(P, crv, handles, frames=None):
 
 
 def _curve_frames(crv, n=400):
-    """Arc-length table of a world curve: lengths, points, tangents, and a rotation-minimising normal / binormal."""
+    """Arc-length table of a world curve: lengths, points, unit tangents (where the curve stands still, as with CVs on one place at an
+    end: the next place's). ValueError for a curve of no length."""
     import sys
     sc = sys.modules[__package__].sc
     res = sc.curve_samples(crv, max(8, n // max(1, len(crv[1]) - 2 * crv[0] - 1)), 0.0, 1.0, False)
     us = [r[0] for r in res]
     P = np.array([r[1] for r in res], dtype=float)
     T = np.array([sc.curve_eval(crv, float(u), 1)[1] for u in us], dtype=float)
-    T /= np.linalg.norm(T, axis=1, keepdims=True)
     L = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+    ln = np.linalg.norm(T, axis=1)
+    ok = np.flatnonzero(ln > 1e-9 * ln.max())
+    if not len(ok) or not L[-1] > 1e-12 * max(1e-12, float(np.abs(P).max())):
+        raise ValueError("the curve has no length")
+    if len(ok) < len(T):
+        i = np.arange(len(T))
+        after = np.minimum(np.searchsorted(ok, i), len(ok) - 1)
+        T, ln = T[ok[after]], ln[ok[after]]
+    T /= ln[:, None]
     return L, P, T
 
 
@@ -247,8 +258,13 @@ def _start_binormal(crv, t0):
     start."""
     import sys
     sc = sys.modules[__package__].sc
-    k0 = crv[1][crv[0]]
+    k0, k1 = crv[1][crv[0]], crv[1][len(crv[1]) - crv[0] - 1]
     d = [np.array(v, dtype=float) for v in sc.curve_eval(crv, float(k0), 2)]
+    size = float(np.ptp(np.array(crv[2], dtype=float), axis=0).max())
+    for f in (1e-3, 1e-2, 0.1):                      # CVs on one place at the start: the curve just after it
+        if np.linalg.norm(d[1]) * (k1 - k0) > 1e-9 * size:
+            break
+        d = [np.array(v, dtype=float) for v in sc.curve_eval(crv, float(k0 + f * (k1 - k0)), 2)]
     t = t0 / np.linalg.norm(t0)
     n = d[2] - (d[2] @ t) * t
     if np.linalg.norm(n) <= 1e-9 * max(1e-300, float(d[1] @ d[1])):
@@ -497,7 +513,12 @@ class SURFCORE_OT_twist_rig(_Rig, bpy.types.Operator):
         fit = twist_fit(self._fit(), hd)
         orig = [base_points(b) for b in bases]
         if crv is not None:
-            fn = lambda X: twist_about_curve(X, crv, hd)
+            try:
+                frames = _curve_frames(crv, 4000)
+            except ValueError as e:
+                self.report({'WARNING'}, f"Twist Rig: {about}: {e}")
+                return {'CANCELLED'}
+            fn = lambda X: twist_about_curve(X, crv, hd, frames)
         else:
             fn = lambda X: twist_points(X, self.axis, lo, hi, hd)
         move_from(obs, fn, bases, fit)
@@ -571,6 +592,11 @@ class SURFCORE_OT_bend_rig(_Rig, bpy.types.Operator):
         return self._bend(context, obs, bases_of(obs), crv, *bbox(obs), bend.name, n_bend)
 
     def _bend(self, context, obs, bases, crv, lo, hi, about, n_bend):
+        try:
+            _curve_frames(crv, 8)
+        except ValueError as e:
+            self.report({'WARNING'}, f"Bend Rig: {about}: {e}")
+            return {'CANCELLED'}
         fit, orig = self._fit(), [base_points(b) for b in bases]
         move_from(obs, lambda X: bend_points(X, self.axis, lo, hi, crv, self.fit_length, self.slide, self.rotate, self.scale, self.scale_width),
                   bases, fit)

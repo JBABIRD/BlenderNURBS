@@ -1006,6 +1006,7 @@ class TabEvaluate(_Tab):
             col.prop(sc_, "surfcore_comb_dir", text="")
             col.prop(sc_, "surfcore_comb_count")
             col.prop(sc_, "surfcore_comb_scale")
+            col.prop(sc_, "surfcore_comb_samples")
         if sc_.surfcore_vclip:
             from .visualclip import draw_box as _vclip_box
             _vclip_box(self.layout, context)

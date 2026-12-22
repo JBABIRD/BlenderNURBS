@@ -131,7 +131,7 @@ ALIAS_TYPES = {"sc_softmod": "SoftMod"}                  # (recorded in Alias 20
 
 def history_found(o):
     """The history keys Delete Construction History would take off `o` (nothing is changed)."""
-    from . import softmod, symmodel
+    from . import rigrecord, softmod, symmodel
     found = [k for k in HISTORY_KEYS if k in o]
     if "sc_stitch" in o:                                 # Stitch And Seam: only a group with history on
         try:
@@ -143,12 +143,14 @@ def history_found(o):
     found += [k for k in (symmodel.KEY, symmodel.ALIGN_KEY) if k in o or k + "_cv" in o]
     if softmod.KEY in o:
         found.append("sc_softmod")
+    if rigrecord.KEY in o:                               # Twist, Bend, Conform Rig, Object Editor: what Query Edit opens
+        found.append(rigrecord.KEY)
     return found
 
 
 def delete_history(obs):
     """Delete Construction History: the history keys taken off `obs` (the shapes stay). Returns {name: [what went]}."""
-    from . import softmod, symmodel
+    from . import rigrecord, softmod, symmodel
     done = {}
     for o in obs:
         found = history_found(o)
@@ -164,6 +166,9 @@ def delete_history(obs):
             gone.append("sc_symmodel")
         if softmod.drop(o):
             gone.append("sc_softmod")
+        if rigrecord.KEY in o:
+            rigrecord.drop(o)
+            gone.append(rigrecord.KEY)
         if gone:
             done[o.name] = gone
     return done
@@ -197,6 +202,8 @@ def history_types(o):
                 t = _op_type("surfcore." + TOOLS[code]) if code in TOOLS else str(code).title().replace("_", "")
         elif t is None and k in LINK_TOOLS:
             t = _op_type(LINK_TOOLS[k])
+        elif t is None and k == "sc_rig":
+            t = _op_type((_json(o, k) or {}).get("op") or "")
         if t and t not in out:
             out.append(t)
     return out
@@ -898,6 +905,17 @@ def draw_object(lay, context, ob):
             for i in range(3):
                 r.prop(ob, prop, index=i, text="")
         c.operator("wm.tool_set_by_id", text="Manipulate").name = "builtin.transform"
+    from .objeditman import locators_of
+    locs = locators_of(ob, context)                     # Object Editor: its control points, their positions can be edited
+    body = _section(box, key + "_locators", "Locators") if locs else None
+    if body is not None:
+        c = body.column(align=True)
+        for loc in locs:
+            r = c.row(align=True)
+            r.label(text=f"Locator {loc.index + 1}")
+            for i in range(3):
+                r.prop(loc, "position", index=i, text="")
+        c.label(text="Click in a view to update the object")
     for title, rows in info_sections(ob, context.scene):
         body = _section(box, key + "_" + title.split()[0].lower(), title)
         if body is not None:

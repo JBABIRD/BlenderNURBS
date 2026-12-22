@@ -311,7 +311,7 @@ def kind_of(ob):
         return "LIGHT"
     if is_cloud(ob):
         return "SECTION"
-    if ob.type == 'MESH':
+    if ob.type == 'MESH' and "sc_visual" not in ob:        # (Surface Evaluate's Visual: display only)
         return "MESH"
     return "OTHER"
 

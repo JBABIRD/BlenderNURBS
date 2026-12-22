@@ -1963,8 +1963,9 @@ def _comb_lines(ob, scene):
     surf = surface_tuple(ob, world=True)
     lines = []
     dirs = {"V": ["v"], "U": ["u"], "BOTH": ["u", "v"]}[scene.surfcore_comb_dir]
-    for d in dirs:
-        for iso in sc.iso_combs(surf, d, scene.surfcore_comb_count, 48, scene.surfcore_comb_scale):
+    for d in dirs:                                       # (Samples at its default: 48 on surfaces, as before there was Samples)
+        for iso in sc.iso_combs(surf, d, scene.surfcore_comb_count,
+                                scene.surfcore_comb_samples if scene.surfcore_comb_samples != 40 else 48, scene.surfcore_comb_scale):
             for k, (p, t) in enumerate(iso):
                 lines += [p, t]
                 if k:
@@ -1997,7 +1998,7 @@ def draw_combs():
             lines = []
             try:
                 for seg in curve_segments_world(ob):
-                    teeth = sc.curvature_comb(seg, 40, scene.surfcore_comb_scale)
+                    teeth = sc.curvature_comb(seg, scene.surfcore_comb_samples, scene.surfcore_comb_scale)
                     for k, (p, t) in enumerate(teeth):
                         lines += [p, t]
                         if k:
@@ -2015,6 +2016,16 @@ def draw_combs():
     shader.uniform_float("color", (1.0, 0.45, 0.1, 0.9))
     batch.draw(shader)
     gpu.state.blend_set('NONE')
+
+
+def _comb_scale_changed(self, context):
+    xsections.global_combs(self, "curv_scale", self.surfcore_comb_scale)
+    _invalidate_combs(self, context)
+
+
+def _comb_samples_changed(self, context):
+    xsections.global_combs(self, "curv_samples", self.surfcore_comb_samples)
+    _invalidate_combs(self, context)
 
 
 def _invalidate_combs(self, context):
@@ -2783,7 +2794,10 @@ def register():
     S.surfcore_comb_dir = EnumProperty(name="Comb direction", items=[("V", "Along V", ""), ("U", "Along U", ""), ("BOTH", "Both", "")],
                                        default="V", update=_invalidate_combs)
     S.surfcore_comb_count = IntProperty(name="Iso-curves", default=9, min=1, max=64, update=_invalidate_combs)
-    S.surfcore_comb_scale = FloatProperty(name="Comb scale", default=1.0, min=0.0, soft_max=100.0, update=_invalidate_combs)
+    S.surfcore_comb_scale = FloatProperty(name="Comb scale", default=1.0, min=0.0, soft_max=100.0, update=_comb_scale_changed,
+                                          description="Scales the length of the curvature combs, also on cross sections (but Lock Curvature)")
+    S.surfcore_comb_samples = IntProperty(name="Samples", default=40, min=2, soft_max=200, max=2000, update=_comb_samples_changed,
+                                          description="The number of quills on a curvature comb, also on cross sections (but Lock Curvature)")
     from .units import real_length_property
     S.surfcore_tol_position = real_length_property("surfcore_tol_position_m", 1e-5, name="Position", min=0.0, precision=5,
                                                    description="Position tolerance (Alias default 0.01 mm)")
@@ -3016,7 +3030,7 @@ def unregister():
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)
     S = bpy.types.Scene
-    for p in ("surfcore_zebra", "surfcore_combs", "surfcore_comb_dir", "surfcore_comb_count", "surfcore_comb_scale",
+    for p in ("surfcore_zebra", "surfcore_combs", "surfcore_comb_dir", "surfcore_comb_count", "surfcore_comb_scale", "surfcore_comb_samples",
               "surfcore_tol_position", "surfcore_tol_angle", "surfcore_tol_curv"):
         if hasattr(S, p):
             delattr(S, p)

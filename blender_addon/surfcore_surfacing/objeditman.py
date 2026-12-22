@@ -20,6 +20,9 @@ After Object Editor runs from the palette (or its options window, or Query Edit)
   handle "u" or "u v" (0 .. 1), the slide handle the slide (mm), the scale handle the scale, the rotation arc an angle
   (degrees about the view direction) or a direction "x y z";
 - Simple Mode: only the control points (and the edges);
+- the Information Window shows each control point as a locator with its position; a position typed there waits until the next
+  click in a view ("The curve does not automatically update when you change a locator position using the Information window.
+  Click in any modeling window to make the curve update."), then the control point goes there;
 - Esc, Enter or another tool ends it (the edit stays; undo goes back before the Object Editor).
 
 How far a drag moves, where the handles stand and how they look were not compared with Alias.
@@ -45,7 +48,7 @@ EDGE_NAMES = {"u0": "U Start", "u1": "U End", "v0": "V Start", "v1": "V End"}
 
 _state = {"name": None, "kind": None, "base": None, "points": [], "edges": {}, "active": 0, "drag": None, "typed": "",
           "note": "", "handlers": [], "running": False, "seen": None, "size": 1.0, "links": {}, "nbdata": {}, "met": {},
-          "focus": "POINT", "axis": None, "simple": False}
+          "focus": "POINT", "axis": None, "simple": False, "places": [], "pending": {}}
 
 
 def setup(name, kind, base, points, edges, active=0, links=None, simple=False):
@@ -60,8 +63,9 @@ def setup(name, kind, base, points, edges, active=0, links=None, simple=False):
     _state.update(name=name, kind=kind, base=(kind, T), points=[dict(p) for p in points],
                   edges={e: int(L) for e, L in edges.items() if e in names}, links=links, nbdata=neighbour_data(links),
                   active=active if 0 < active <= len(points) else len(points), drag=None, typed="", note="", size=size,
-                  focus="POINT", axis=None, simple=bool(simple))
+                  focus="POINT", axis=None, simple=bool(simple), pending={})
     _state["met"] = measure()
+    _locators()
     _state["seen"] = _fingerprint()
 
 
@@ -73,6 +77,56 @@ def measure(per_mm=None):
         per_mm = 1.0 / mm_per_unit(bpy.context.scene)
     kind, T, _m = current()
     return {e: r[0] for e, r in edge_report(kind, T, _state["base"][1], _state["edges"], _state["nbdata"], per_mm).items()}
+
+
+def _locators():
+    """Where the control points are on the current shape, for the Information Window: an entry each in the window manager's list."""
+    kind, T, _m = current()
+    _state["places"] = [tuple(map(float, evaluate(kind, T, [pt["u"] if kind == "C" else (pt["u"], pt.get("v", 0.5))])[0])) for pt in _state["points"]]
+    rows = getattr(bpy.context.window_manager, "surfcore_object_editor_locators", None)
+    if rows is None:
+        return
+    while len(rows) > len(_state["points"]):
+        rows.remove(len(rows) - 1)
+    while len(rows) < len(_state["points"]):
+        rows.add()
+    for i, r in enumerate(rows):
+        r.index = i
+
+
+def locators_of(ob, context):
+    """The control points of ob as locators, while the Object Editor works on it."""
+    if ob is None or not _state["running"] or _state["base"] is None or ob.name != _state["name"]:
+        return []
+    return list(context.window_manager.surfcore_object_editor_locators)[:len(_state["points"])]
+
+
+def take_locators(context):
+    """The positions typed into the Information Window: each control point goes there (its move is what is missing)."""
+    from .objeditor import requests
+    todo, _state["pending"] = _state["pending"], {}
+    kind, T = _state["base"]
+    for i, p in todo.items():
+        if i < len(_state["points"]):
+            pt = _state["points"][i]
+            wanted = np.asarray(requests(kind, T, pt)[0][0][1], dtype=float)
+            pt["move"] = [float(x) for x in np.asarray(pt.get("move", [0, 0, 0]), dtype=float) + np.asarray(p) - wanted]
+    apply(context)
+
+
+class SurfcoreObjectEditorLocator(bpy.types.PropertyGroup):
+    """A control point of the running Object Editor in the Information Window."""
+
+    def _get(self):
+        i, places = self.index, _state["places"]
+        return _state["pending"].get(i) or (places[i] if i < len(places) else (0.0, 0.0, 0.0))
+
+    def _set(self, value):
+        _state["pending"][self.index] = tuple(map(float, value))
+
+    index: bpy.props.IntProperty()
+    position: bpy.props.FloatVectorProperty(name="Position", size=3, subtype='TRANSLATION', unit='LENGTH', precision=4, get=_get, set=_set,
+                                            description="Where the control point is; a new position is taken with the next click in a view")
 
 
 def _fingerprint():
@@ -485,6 +539,7 @@ def apply(context, write_options=True):
     _write_tuple(ob, kind, _state["base"][1], np.asarray(T[6] if kind == "S" else T[2]))
     context.view_layer.update()
     _state["seen"] = _fingerprint()
+    _locators()
     from .units import mm_per_unit
     _state["met"] = measure(1.0 / mm_per_unit(context.scene))
     unmet = [EDGE_NAMES.get(e, e) for e, ok in _state["met"].items() if not ok]
@@ -552,6 +607,9 @@ def step(context, kind, value, mouse, region, rv3d, shift=False):
         return 'USED'
     if mouse is None or value != 'PRESS':
         return 'PASS'
+    if _state["pending"] and kind in {'LEFTMOUSE', 'MIDDLEMOUSE', 'RIGHTMOUSE'}:     # the click that brings the object up to date
+        take_locators(context)
+        return 'USED'
     if _typing(context, kind):
         return 'USED'
     if kind in {'ESC', 'RET', 'NUMPAD_ENTER'}:
@@ -837,7 +895,7 @@ def _remove_drawing():
 
 def end(context):
     from .prompts import set_status
-    _state.update(running=False, typed="", drag=None)
+    _state.update(running=False, typed="", drag=None, pending={})
     _remove_drawing()
     try:
         set_status(context, None)
@@ -867,19 +925,20 @@ def start_later():
     bpy.app.timers.register(start, first_interval=0.05)
 
 
-CLASSES = (SURFCORE_OT_object_editor_handles,)
+CLASSES = (SurfcoreObjectEditorLocator, SURFCORE_OT_object_editor_handles)
 
 
 @bpy.app.handlers.persistent
 def _on_load(*_args):
     """A file was loaded: the modal is gone; the handles' state and drawing must go too."""
-    _state.update(running=False, typed="", drag=None, base=None, name=None, points=[], seen=None)
+    _state.update(running=False, typed="", drag=None, base=None, name=None, points=[], seen=None, places=[], pending={})
     _remove_drawing()
 
 
 def register():
     for c in CLASSES:
         bpy.utils.register_class(c)
+    bpy.types.WindowManager.surfcore_object_editor_locators = bpy.props.CollectionProperty(type=SurfcoreObjectEditorLocator)
     if _on_load not in bpy.app.handlers.load_pre:
         bpy.app.handlers.load_pre.append(_on_load)
 
@@ -889,5 +948,7 @@ def unregister():
         bpy.app.handlers.load_pre.remove(_on_load)
     _state["running"] = False
     _remove_drawing()
+    if hasattr(bpy.types.WindowManager, "surfcore_object_editor_locators"):
+        del bpy.types.WindowManager.surfcore_object_editor_locators
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)

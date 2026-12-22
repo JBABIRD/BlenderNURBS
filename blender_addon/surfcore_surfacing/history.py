@@ -278,8 +278,8 @@ BUILD = "sc_build"
 STITCH = "sc_stitch"                                    # Stitch And Seam: on the group of its pieces
 LINK_KEYS = (BUILD, "sc_sblend", "sc_corner", STITCH)
 PICK_KEYS = ("sc_build", "sc_align")                    # (Align: the history is on the picked object itself)
-_CUTS = ("retrim", "retrim_at", "retrim_sides", "cut_ends")
-_NOT_OPTIONS = {"rna_type", "sc_options_only", "sc_inputs", "sc_applied", "sc_reopen", "sc_repick", "sc_again", "update"}
+_CUTS = ("retrim", "retrim_at", "retrim_sides", "cut_ends", "edge_line")
+_NOT_OPTIONS = {"rna_type", "sc_options_only", "sc_inputs", "sc_applied", "sc_reopen", "sc_repick", "sc_again", "update", "undo_all"}
 CHANGE_MESHES = ("surfcore.mesh_edge_reconstruct", "surfcore.mesh_theoretical")     # run again they would find other meshes
 MANY = 20                                               # objects of one run that are opened together
 _depth = [0]                                            # a tool run by another tool is not written down
@@ -543,7 +543,7 @@ def _piece(spec):
         return json.dumps([spec["source"], spec["key"]])
     return json.dumps([spec.get("tool"), spec.get("piece"), spec.get("part"), spec.get("idx"), spec.get("k"),
                        spec.get("curves") if spec.get("tool") != "COPYSURF" else None,
-                       spec.get({"OFFSETWALL": "edge", "TUBOFFCOS": "side"}.get(spec.get("tool"), "")), spec.get("seg")], sort_keys=True)
+                       spec.get({"OFFSETWALL": "edge", "TUBOFFCOS": "side", "FILLETFLANGE": "edge", "TFLANGE": "edge", "FILLETCOS": "edge"}.get(spec.get("tool"), "")), spec.get("seg")], sort_keys=True)
 
 
 def family(ob):
@@ -662,7 +662,7 @@ def _remove(obs):
 def _pair(olds, news):
     """Which object of the new run goes into which there is: the same piece, else the next of its kind.
     ([(old, new)], new ones left)."""
-    kind = lambda o: ("sc_surface" in o, link_of(o)[0])
+    kind = lambda o: ("sc_surface" in o, "sc_visual" in o, link_of(o)[0])
     left, pairs = list(news), []
     todo = []
     for o in olds:

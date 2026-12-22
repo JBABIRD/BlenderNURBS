@@ -181,8 +181,8 @@ def _material():
 
 
 def plain_mesh(ob):
-    """A mesh object that is not part of a surface or curve."""
-    return ob is not None and ob.type == 'MESH' and not ob.get("sc_display") and "sc_surface" not in ob and "sc_curve" not in ob
+    """A mesh object that is not part of a surface or curve (nor a polyline of Surface Evaluate's Visual)."""
+    return ob is not None and ob.type == 'MESH' and not ob.get("sc_display") and not any(k in ob for k in ("sc_surface", "sc_curve", "sc_visual"))
 
 
 def _canvas(ob):

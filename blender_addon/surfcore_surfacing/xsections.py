@@ -19,9 +19,18 @@ its stored defaults, alias_ref/ui; no result compared with Alias).
 Sections are computed while drawing, kept per object and plane set, and computed again when the object changes.
 The scene holds everything (scene.surfcore_xsec), so it is saved with the file. Defaults stored by Alias are in cm (as Dynamic
 Section's, whose 1.0 is 10 mm in its window).
-Not built: Store as Default, Lock Curvature (there are no global sliders it would guard against), surface edges and isoparms as driving
-curves (Duplicate Curve makes curves of them).
+- Radial's driving curves are curves, curves on surface, surface edges (Pick > Edge, trim edges too) and isoparms (a surface: the drawn
+  isoparm nearest to where it was clicked, its part inside the trim); edges and isoparms follow their surface. Chain Select looks at
+  curves only.
+- Store as Default: the group's settings (without the objects, planes and curves of this file) go into Surfcore's configuration folder and
+  the group is in the editor of every file, until Delete > Selected or the check box is turned off; its later changes are stored too.
+- Lock Curvature: the group keeps its Curvature Scale and Samples when the curvature combs' global Comb scale / Samples are moved; they
+  go to every group that is not locked.
 """
+import json
+import os
+import uuid
+
 import bpy
 import numpy as np
 from bpy.props import BoolProperty, CollectionProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, PointerProperty, \
@@ -30,7 +39,8 @@ from mathutils import Euler, Matrix, Vector
 
 from . import dynsection
 
-STATE = {"handle": None, "cuts": {}, "boxes": {}, "drawn": {}, "chains": {}}        # kept results: per object (session uid)
+STATE = {"handle": None, "cuts": {}, "boxes": {}, "drawn": {}, "chains": {}, "paths": {}}        # kept results: per object (session uid)
+_path_override = [None]                 # the stored default groups' file: tests write elsewhere
 MOST = 2000                             # planes of a group at most (a step far too small for the model must not stop Blender)
 KINDS = [("INCREMENT", "Axis Increment", "Across X, Y and Z every Step"),
          ("DISCRETE", "Axis Discrete", "Across one axis at the places of a list"),
@@ -50,8 +60,122 @@ def _redraw(*_a):
                 a.tag_redraw()
 
 
-def _changed(_self, _context):
+def _changed(_self, context):
+    xs = getattr(getattr(context, "scene", None), "surfcore_xsec", None)
+    if xs is not None and any(g.store_default for g in xs.groups) and not bpy.app.timers.is_registered(store_defaults):
+        bpy.app.timers.register(store_defaults, first_interval=0.5)          # (once after a value was dragged)
     _redraw()
+
+
+# --------------------------------------------------------------------------- Store as Default
+
+LENGTHS = ("step_x", "step_y", "step_z", "start_x", "start_y", "start_z", "end_x", "end_y", "end_z", "step", "tx", "ty", "tz")
+KEPT = ("name", "kind", "axis", "curvature", "use_x", "use_y", "use_z", "auto_range", "number", "mirror", "chain", "radial", "curv_scale",
+        "curv_samples", "lock_curvature")
+
+
+def _defaults_file():
+    return _path_override[0] or os.path.join(bpy.utils.user_resource('CONFIG', path="surfcore", create=True), "cross_section_groups.json")
+
+
+def stored_defaults():
+    """{id: settings, lengths in metres} of the groups stored as default; None: the file cannot be read (nothing is changed then)."""
+    try:
+        with open(_defaults_file(), encoding="utf-8") as f:
+            d = json.load(f)
+        return {str(k): dict(v) for k, v in d.items()}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, AttributeError, TypeError) as e:
+        print(f"surfcore: stored cross section groups: {e!r}")
+        return None
+
+
+def _settings_of(g):
+    from .units import to_metres
+    scene = g.id_data
+    return {**{n: getattr(g, n) for n in KEPT}, **{n: to_metres(getattr(g, n), scene) for n in LENGTHS}, "rotate": list(g.rotate),
+            "values": [to_metres(v.at, scene) for v in g.values]}
+
+
+def store_defaults(gone=()):
+    """Writes the open scene's groups with Store as Default into the file (`gone`: ids that go out of it); those of other files stay."""
+    kept = stored_defaults()
+    if kept is None:
+        return None
+    new = {k: v for k, v in kept.items() if k not in gone}
+    for g in settings().groups:
+        if g.store_default and g.default_id and g.default_id not in gone:
+            new[g.default_id] = _settings_of(g)
+    if new != kept:
+        with open(_defaults_file(), "w", encoding="utf-8") as f:
+            json.dump(new, f, indent=1)
+    return None
+
+
+def _store_changed(g, _context):
+    if _filling[0]:
+        return
+    if g.store_default:
+        g.default_id = g.default_id or uuid.uuid4().hex
+        store_defaults()
+    elif g.default_id:
+        gone, g.default_id = g.default_id, ""
+        store_defaults((gone,))
+
+
+_filling = [False]
+
+
+def add_defaults(xs):
+    """The stored groups that this scene's editor does not have yet; a group whose default was deleted elsewhere is an ordinary one again."""
+    kept = stored_defaults()
+    if kept is None:
+        return
+    from .units import to_units
+    scene, have = xs.id_data, {g.default_id for g in xs.groups if g.default_id}
+    _filling[0] = True
+    try:
+        for g in xs.groups:
+            if g.default_id and g.default_id not in kept:
+                g.store_default, g.default_id = False, ""
+        for key, d in kept.items():
+            if key in have:
+                continue
+            name = _free_name(xs, str(d.get("name", "My XSections")))
+            g = xs.groups.add()
+            for n in KEPT:
+                if n in d:
+                    setattr(g, n, d[n])
+            for n in LENGTHS:
+                if n in d:
+                    setattr(g, n, to_units(d[n], scene))
+            g.rotate = d.get("rotate", (0.0, 0.0, 0.0))
+            for v in d.get("values", []):
+                g.values.add().at = to_units(v, scene)
+            g.name, g.default_id, g.store_default = name, key, True
+            STATE["drawn"].clear()
+    finally:
+        _filling[0] = False
+
+
+def _free_name(xs, base):
+    names, n = {x.name for x in xs.groups}, 1
+    while (name := base if n == 1 else f"{base}#{n}") in names:
+        n += 1
+    return name
+
+
+def global_combs(scene, name, value):
+    """The curvature combs' global Comb scale / Samples was moved (Alias: they also apply to the combs on cross sections): the groups
+    without Lock Curvature take it. Setting it to the value it had moves nothing."""
+    xs = scene.surfcore_xsec
+    if getattr(xs, "global_" + name) == value:
+        return
+    setattr(xs, "global_" + name, value)
+    for g in xs.groups:
+        if not g.lock_curvature:
+            setattr(g, name, value)
 
 
 # --------------------------------------------------------------------------- the planes of a group
@@ -127,6 +251,82 @@ def path_order(curves):
         else:
             break
     return out
+
+
+def isoparm_text(ob, at):
+    """The drawn isoparm of the surface nearest to the clicked point, as a driving curve of a group: "ISO", the constant direction,
+    its place and the click's place along it as parts of the parameter ranges (it goes with the surface)."""
+    from . import sc, surface_tuple
+    from .curveedit import picked_isoparm
+    S = surface_tuple(ob, world=True)
+    crv, const, x = picked_isoparm(ob, at)
+    dom = [(S[2 + c][S[c]], S[2 + c][-S[c] - 1]) for c in (0, 1)]
+    a, b = dom if const == "U" else dom[::-1]
+    t = float(sc.curve_closest(crv, tuple(map(float, at)))[0])
+    return f"ISO {const} {(x - a[0]) / (a[1] - a[0]):.12g} {(t - b[0]) / (b[1] - b[0]):.12g}"
+
+
+def isoparm_path(ob, text):
+    """The isoparm of `isoparm_text` as a curve; on a trimmed surface the part inside the trim where it was clicked."""
+    from . import sc, surface_tuple
+    from .curveedit import isoparm_curve
+    from .isocurves import _inside_trim
+    _iso, const, x, s = text.split()
+    S = surface_tuple(ob, world=True)
+    c = 0 if const == "U" else 1
+    (a0, a1), (b0, b1) = ((S[2 + i][S[i]], S[2 + i][-S[i] - 1]) for i in (c, 1 - c))
+    t = a0 + float(x) * (a1 - a0)
+    crv = isoparm_curve(S, const, t)
+    if "sc_trim" not in ob:
+        return crv
+
+    def inside(ps):
+        q = b0 + np.clip(np.asarray(ps, dtype=float), 1e-7, 1.0 - 1e-7) * (b1 - b0)      # (a hair inside the surface's own edges)
+        o = np.full(len(q), a0 + min(max(float(x), 1e-7), 1.0 - 1e-7) * (a1 - a0))
+        return _inside_trim(ob, np.column_stack([o, q] if const == "U" else [q, o]))
+    ps = np.linspace(0.0, 1.0, 1025)
+    ok = inside(ps)
+    if not ok.any():
+        raise ValueError(f"the isoparm of {ob.name} is trimmed away")
+    k = int(np.flatnonzero(ok)[np.argmin(np.abs(ps[ok] - float(s)))])
+    ends = []
+    for way in (-1, 1):
+        i = k
+        while 0 <= i + way < len(ps) and ok[i + way]:
+            i += way
+        if not 0 <= i + way < len(ps):
+            ends.append(float(ps[i]))
+            continue
+        lo, hi = float(ps[i]), float(ps[i + way])               # inside, outside
+        for _n in range(45):
+            m = 0.5 * (lo + hi)
+            lo, hi = (m, hi) if inside([m])[0] else (lo, m)
+        ends.append(lo)
+    a, b = ends
+    if b < 1.0:
+        crv = sc.curve_split(crv, b)[0]
+    return sc.curve_split(crv, a / b)[1] if a > 0.0 else crv
+
+
+def driving(group):
+    """Radial's driving curves (CurveT, world): curves, surface edges and isoparms, the first one picked first."""
+    from .curveedit import world
+    from .trimedge import curve
+    refs = [r for r in group.refs if _alive([r])]
+    curves = [world(o) for o in chained(group, [r.ob for r in refs if not r.edge])]
+    lines = []
+    for r in refs:
+        if r.edge:
+            key = (r.ob.session_uid, r.edge)
+            if key not in STATE["paths"]:
+                try:
+                    STATE["paths"][key] = isoparm_path(r.ob, r.edge) if r.edge.startswith("ISO") else curve(r.ob.name, r.edge)
+                except ValueError as e:                          # (trimmed away)
+                    print(f"surfcore: driving curve of {group.name!r}: {e}")
+                    STATE["paths"][key] = None
+            if STATE["paths"][key] is not None:
+                lines.append(STATE["paths"][key])
+    return lines + curves if refs and refs[0].edge else curves + lines
 
 
 def radial_planes(curves, number):
@@ -208,8 +408,7 @@ def planes(group, obs=None):
         ks = range(-group.number + 1 if group.mirror else 0, group.number)
         out = [(o + R.col[2] * (group.step * k), R) for k in ks]
     elif group.kind == "RADIAL":
-        from .curveedit import world
-        curves = [world(o) for o in chained(group, _alive(group.refs))]
+        curves = driving(group)
         out = radial_planes(curves, group.radial) if curves else []
     return out[:3 * MOST]
 
@@ -241,15 +440,17 @@ def invalidate(names=None):
     """Objects changed or moved (None: everything anew)."""
     STATE["chains"].clear()
     if names is None:
-        for k in ("cuts", "boxes", "drawn"):
+        for k in ("cuts", "boxes", "drawn", "paths"):
             STATE[k].clear()
         return
-    if STATE["cuts"] or STATE["boxes"] or STATE["drawn"]:
+    if STATE["cuts"] or STATE["boxes"] or STATE["drawn"] or STATE["paths"]:
         for n in names:
             o = bpy.data.objects.get(n)
             if o is not None:
                 STATE["cuts"].pop(o.session_uid, None)
                 STATE["boxes"].pop(o.session_uid, None)
+                for key in [q for q in STATE["paths"] if q[0] == o.session_uid]:
+                    del STATE["paths"][key]
         STATE["drawn"].clear()
 
 
@@ -301,8 +502,9 @@ def _draw():
 # --------------------------------------------------------------------------- the groups
 
 def ensure_presets(xs):
-    """Alias' three groups across X, Y and Z every 100 mm."""
+    """Alias' three groups across X, Y and Z every 100 mm, then the groups stored as default."""
     if any(g.preset for g in xs.groups):
+        add_defaults(xs)
         return
     for i, a in enumerate("xyz"):
         g = xs.groups.add()
@@ -310,14 +512,18 @@ def ensure_presets(xs):
         for b in "xyz":
             setattr(g, "use_" + b, a == b)
         xs.groups.move(len(xs.groups) - 1, i)
+    add_defaults(xs)
     STATE["drawn"].clear()
 
 
 def add_refs(refs, obs):
-    have = {r.ob for r in refs}
+    """obs: objects, or (surface, edge or isoparm)."""
+    have = {(r.ob, r.edge) for r in refs}
     for o in obs:
-        if o not in have:
-            refs.add().ob = o
+        o, e = o if isinstance(o, tuple) else (o, "")
+        if (o, e) not in have:
+            r = refs.add()
+            r.ob, r.edge = o, e
 
 
 def targets(context, xs):
@@ -327,15 +533,24 @@ def targets(context, xs):
     return dynsection.picked(context)
 
 
-def references(context, kind):
-    """The picked objects a group of this kind takes as its planes or driving curves."""
+def references(context, kind, isoparms=False):
+    """The picked objects a group of this kind takes as its planes or driving curves; surface edges as (surface, edge). isoparms: with no
+    curve or edge picked, the surfaces' isoparms where they were clicked."""
     from .curves import is_sc_curve
-    from .surftools import _pick_order
+    from .edges import edge_key, picked
+    from .surftools import _pick_order, _pick_where
     order = {n: i for i, n in enumerate(_pick_order)}
     obs = sorted(context.selected_objects, key=lambda o: order.get(o.name, -1))
     pl = [o for o in obs if o.get("sc_construction") == "PLANE"]
     curves = [o for o in obs if is_sc_curve(o)]
-    return {"REFERENCE": pl + [o for o in curves if curve_plane(o) is not None], "PLANAR": pl[:1], "RADIAL": curves}.get(kind, [])
+    if kind == "RADIAL":
+        from . import is_surface
+        rows = [(order.get(o.name, -1), o) for o in curves]
+        rows += [(order.get(edge_key(e), -1), (context.scene.objects[e[0]], e[1])) for e in picked(context.scene) if e[0] in context.scene.objects]
+        if not rows and isoparms:
+            rows = [(0, (o, isoparm_text(o, _pick_where[o.name]))) for o in obs if is_surface(o) and o.name in _pick_where]
+        return [o for _i, o in sorted(rows, key=lambda r: r[0])]
+    return {"REFERENCE": pl + [o for o in curves if curve_plane(o) is not None], "PLANAR": pl[:1]}.get(kind, [])
 
 
 def new_group(context, kind, axis="X"):
@@ -343,11 +558,8 @@ def new_group(context, kind, axis="X"):
     xs = settings(context)
     ensure_presets(xs)
     obs = targets(context, xs)
+    name = _free_name(xs, "My XSections")                    # Alias' stored name
     g = xs.groups.add()
-    names = {x.name for x in xs.groups}
-    base, n = "My XSections", 1                              # Alias' stored name
-    while (name := base if n == 1 else f"{base}#{n}") in names:
-        n += 1
     g.name, g.kind, g.axis = name, kind, axis
     add_refs(g.objects, obs)
     add_refs(g.refs, references(context, kind))
@@ -384,7 +596,7 @@ class SURFCORE_OT_xsec_new(bpy.types.Operator):
     def execute(self, context):
         g = new_group(context, self.kind, self.axis)
         need = {"REFERENCE": "pick construction planes or plane section curves, then Set References",
-                "RADIAL": "pick the driving curves, then Set References"}.get(self.kind)
+                "RADIAL": "pick the driving curves (curves, surface edges; a surface: its isoparm where it is clicked), then Set References"}.get(self.kind)
         if need and not len(g.refs):
             self.report({'INFO'}, f"{g.name}: {need}")
         elif not len(g.objects):
@@ -394,7 +606,7 @@ class SURFCORE_OT_xsec_new(bpy.types.Operator):
 
 
 class SURFCORE_OT_xsec_delete(bpy.types.Operator):
-    """Deletes the active group of sections, or all groups; those across X, Y and Z stay"""
+    """Deletes the active group of sections, or all groups; those across X, Y and Z stay, All leaves those stored as default too"""
     bl_idname = "surfcore.xsec_delete"
     bl_label = "Delete Cross Sections"
     bl_options = {'UNDO', 'INTERNAL'}
@@ -402,10 +614,14 @@ class SURFCORE_OT_xsec_delete(bpy.types.Operator):
 
     def execute(self, context):
         xs = settings(context)
-        gone = [i for i, g in enumerate(xs.groups) if not g.preset and (self.every or i == xs.index)]
+        gone = [i for i, g in enumerate(xs.groups) if not g.preset and (self.every and not g.store_default or i == xs.index and not self.every)]
         if not gone:
-            self.report({'INFO'}, "Cross Section Editor: the groups across X, Y and Z cannot be deleted")
+            self.report({'INFO'}, "Cross Section Editor: the groups across X, Y and Z cannot be deleted" + (
+                ", those stored as default only one by one" if self.every else ""))
             return {'CANCELLED'}
+        ids = tuple(xs.groups[i].default_id for i in gone if xs.groups[i].default_id)
+        if ids:
+            store_defaults(ids)                              # Alias: a default group stays until it is deleted
         for i in reversed(gone):
             xs.groups.remove(i)
         xs.index = min(xs.index, len(xs.groups) - 1)
@@ -478,7 +694,8 @@ class SURFCORE_OT_xsec_value(bpy.types.Operator):
 
 
 class SURFCORE_OT_xsec_refs(bpy.types.Operator):
-    """Takes the picked construction planes, plane section curves or driving curves for the active group"""
+    """Takes the picked construction planes, plane section curves or driving curves for the active group. Radial: curves, curves on
+    surface, surface edges (Pick > Edge), or, with none of them picked, the surfaces' isoparms where they were clicked"""
     bl_idname = "surfcore.xsec_refs"
     bl_label = "Set References"
     bl_options = {'UNDO', 'INTERNAL'}
@@ -486,13 +703,16 @@ class SURFCORE_OT_xsec_refs(bpy.types.Operator):
     def execute(self, context):
         xs = settings(context)
         g = xs.groups[xs.index] if 0 <= xs.index < len(xs.groups) else None
-        obs = references(context, g.kind) if g is not None else []
+        obs = references(context, g.kind, True) if g is not None else []
         if not obs and (g is None or g.kind != "PLANAR"):
             self.report({'INFO'}, "Cross Section Editor: pick the " + ("driving curves" if g is not None and g.kind == "RADIAL" else
                                                                       "construction planes or plane section curves") + " first")
             return {'CANCELLED'}
         g.refs.clear()
         add_refs(g.refs, obs)
+        isos = [f"{o[0].name} {o[1].split()[1]} {float(o[1].split()[2]):.3g}" for o in obs if isinstance(o, tuple) and o[1].startswith("ISO")]
+        if isos:
+            self.report({'INFO'}, f"{g.name}: driven by the isoparm of {', '.join(isos)}")
         _redraw()
         return {'FINISHED'}
 
@@ -714,8 +934,11 @@ def draw_control(layout, context):
             col.prop(g, "chain")
             col.label(text=f"{'Driving curves' if g.kind == 'RADIAL' else 'Number of References'}: {n}")
         col.operator("surfcore.xsec_refs", text="Use Picked Plane" if g.kind == "PLANAR" else "Set References")
+    if not g.preset:
+        b.prop(g, "store_default")
     if g.curvature:
         col = b.column(align=True)
+        col.prop(g, "lock_curvature")
         col.prop(g, "curv_scale")
         col.prop(g, "curv_samples")
 
@@ -724,6 +947,7 @@ def draw_control(layout, context):
 
 class SurfcoreXsecRef(bpy.types.PropertyGroup):
     ob: PointerProperty(type=bpy.types.Object)
+    edge: StringProperty()                  # a surface's edge ("U0" .., "T..") or isoparm ("ISO U 0.5 0.3"); empty: the object itself
 
 
 class SurfcoreXsecValue(bpy.types.PropertyGroup):
@@ -738,9 +962,14 @@ def _axis_prop(key, metres, name, text, **kw):
 
 
 class SurfcoreXsecGroup(bpy.types.PropertyGroup):
-    name: StringProperty(name="Name", description="Double-click: another name")
+    name: StringProperty(name="Name", description="Double-click: another name", update=_changed)
     kind: EnumProperty(items=KINDS)
     preset: BoolProperty(options={'HIDDEN'})
+    store_default: BoolProperty(name="Store as Default", default=False, update=_store_changed, description="Alias: off. The group is in the editor of "
+                                "every file, until it is deleted; without the objects, planes and curves of this file")
+    default_id: StringProperty(options={'HIDDEN'})
+    lock_curvature: BoolProperty(name="Lock Curvature", default=False, update=_changed, description="Alias: off. Prevents accidental modification of the "
+                                 "curvature combs when using the global Comb scale or Samples sliders")
     on: BoolProperty(name="Visible", default=True, update=_changed, description="Show this group's sections")
     curvature: BoolProperty(name="Curvature", default=False, update=_changed, description="Alias: off. Curvature combs on this group's sections")
     use_x: BoolProperty(name="X", default=True, update=_changed, description="Alias: on. Sections across X")
@@ -784,6 +1013,8 @@ class SurfcoreXsections(bpy.types.PropertyGroup):
     groups: CollectionProperty(type=SurfcoreXsecGroup)
     index: IntProperty(default=0)
     shown: BoolProperty(default=False, options={'HIDDEN'})
+    global_curv_scale: FloatProperty(default=1.0, options={'HIDDEN'})        # the combs' global Comb scale and Samples as last seen
+    global_curv_samples: IntProperty(default=40, options={'HIDDEN'})
     all_objects: BoolProperty(name="All Objects", default=False,
                               description="Alias: off. New and Apply take every visible surface and mesh, Clear takes the sections from all; off: "
                                           "the picked ones")
@@ -804,6 +1035,8 @@ def register():
 
 
 def unregister():
+    if bpy.app.timers.is_registered(store_defaults):
+        bpy.app.timers.unregister(store_defaults)
     if STATE["handle"] is not None:
         bpy.types.SpaceView3D.draw_handler_remove(STATE["handle"], 'WINDOW')
         STATE["handle"] = None
