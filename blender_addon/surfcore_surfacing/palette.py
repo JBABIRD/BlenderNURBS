@@ -239,6 +239,9 @@ SURFACES = [
     ("Corner Blend", "surfcore.corner_blend", {}),
     ("Stitch And Seam", "surfcore.stitch_seam", {}),
     ("Surface From Mesh", "surfcore.surface_from_mesh", {}),
+    ("Surface From Subdiv", "surfcore.surface_from_subdiv", {}),
+    ("Settle Area", "surfcore.subdiv_settle", {}),               # (these two are Surfcore's own)
+    ("Take Back Area", "surfcore.subdiv_take_back", {}),
     ("-",),
     ("Surface Offset", "surfcore.surface_offset", {}),
     ("Variable Surface Offset", "surfcore.variable_offset", {}),
@@ -520,6 +523,7 @@ ALIAS_IDS["Square"] = "Square"
 ALIAS_IDS["Stretch"] = "Stretch"
 ALIAS_IDS["SurfaceChain"] = "Pick Chain"
 ALIAS_IDS["SurfaceFromMesh"] = "Surface From Mesh"
+ALIAS_IDS["SubdivToNurbs"] = "Surface From Subdiv"
 ALIAS_IDS["SymmetricFillet"] = "Symmetric Fillet"
 ALIAS_IDS["Text"] = "Text..."
 ALIAS_IDS["ToggleCP"] = "Toggle Construction Plane"
@@ -609,7 +613,8 @@ SHORT = {
     "Multi Blend": "mtblnd", "Surface Fillet": "srfillet", "Symmetric Fillet": "symflt", "Bridge Fillet": "brgflt", "Freeform Blend": "ffblnd",
     "Profile Blend": "prfblnd", "Fillet Flange": "filflan", "Tube Flange": "tbflan", "Tubular Offset": "tuboff", "Panel Gap": "pnlgap",
     "Multi-Surface Draft": "msdrft", "Combine Surfaces": "cmbsrf", "Ball Corner": "ballcrn", "Corner Blend": "crnblnd", "Stitch And Seam": "stnsm",
-    "Surface From Mesh": "srfmsh", "Surface Offset": "srfoff", "Variable Surface Offset": "varoff", "Accelerated Surface": "accsrf",
+    "Surface From Mesh": "srfmsh", "Surface From Subdiv": "srfsub", "Settle Area": "settle", "Take Back Area": "tkback",
+    "Surface Offset": "srfoff", "Variable Surface Offset": "varoff", "Accelerated Surface": "accsrf",
     "Intersect": "isect", "Geometry Mapping": "gomap", "Trim Surface": "trim", "Trim Convert": "trmcvt", "Shell Stitch": "stch",
     "Shell Unstitch": "unstch", "Shell Subtract": "sh sub", "Shell Intersect": "sh int", "Shell Union": "sh un", "Planarize Hull": "plhull",
     "Rebuild Surface": "rebsrf", "Fit Scan": "fitscn", "Refit Surfaces": "refsrf", "Set Visual Surface Orientation": "visnrm",

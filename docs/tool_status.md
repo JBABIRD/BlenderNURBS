@@ -1,13 +1,13 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 304 in all, as of **v0.462.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 307 in all, as of **v0.463.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
 | 🟢 | Built and checked | 285 |
-| 🟩 | Prototype, smoke-tested | 19 |
+| 🟩 | Prototype, smoke-tested | 22 |
 | 🟨 | Built, not in the catalogue | 0 |
 | 🟧 | Partly built | 0 |
 | 🟥 | Not built | 0 |
@@ -311,6 +311,9 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Corner Blend | 0.443.0 | [CORNER_BLEND_2027.md](../alias_check/CORNER_BLEND_2027.md) | Corner Blend (v0.416.0, cornerblend.py, as Alias 2027.1, 2026-12-16, alias_check/CORNER_BLEND_2027.md; it ran the three-patch Corner Fill before, which stays as the operator surfcore.corner_fill): pick three blend surfaces that run into each other in a corner (trimmed or ... |
 | 🟢 | Stitch And Seam | 0.452.0 | [STITCH_SEAM_2027.md](../alias_check/STITCH_SEAM_2027.md) | Stitch And Seam (v0.137.0, stitchseam.py; Alias' option defaults: French seam, Seam Offset 10 mm, Seam Depth 1 mm, Seam Shape 1, Gap 0, Flow Extend at both ends, Bulge A/B 1 mm, Groove A/B 2 mm, Stitches A/B diameter 1, length 10, spacing 1 mm, Tautness 0.5, Quick Stitch, ... |
 | 🟢 | Surface From Mesh | 0.431.0 | [SURFACE_FROM_MESH_2027.md](../alias_check/SURFACE_FROM_MESH_2027.md) | Surface From Mesh (v0.417.0 as Alias 2027.1, alias_check/SURFACE_FROM_MESH_2027.md): Alias' creation modes Simple surface, Match mesh boundaries and Theoretical surface: one untrimmed patch, U / V Degree 3 / 3, one span; Smooth with Alias' factor (its rule found, within 0.003 ... |
+| 🟩 | Surface From Subdiv |  |  | Surface From Subdiv (Alias SubdivToNurbs; subdsurf.py, subdnurbs.py; user request 2026-12-23, first step of docs/hybrid_subd_nurbs_plan.md; not compared with Alias): the subdivision surface of a Blender mesh as NURBS surfaces. Pick meshes, or select faces in Edit Mode. Where ... |
+| 🟩 | Settle Area |  |  | Settle Area (Surfcore's own, no Alias tool; subdsettle.py; second step of docs/hybrid_subd_nurbs_plan.md): the faces selected in Edit Mode (Object Mode: the whole mesh) become NURBS surfaces and leave the subdivision display; the cage stays whole, so the rest keeps its shape. ... |
+| 🟩 | Take Back Area |  |  | Take Back Area (Surfcore's own): settled faces are subdivision again: from a surface its whole area, from the mesh everything, in Edit Mode the selected faces. Linked surfaces are deleted, free ones stay (option Delete Free Surfaces). |
 | 🟢 | Surface Offset | 0.450.0 | [OFFSET_2027.md](../alias_check/OFFSET_2027.md) | Surface Offset (v0.33.0): keeps the surface's degrees and knots and refines spans only while the deviation is above the tolerance (as Alias' curve offset; defaults 5 mm, 0.1 mm taken from the curve offset window); a 2 x 1-span test patch gives 4 x 1 spans within 0.02 mm (the ... |
 | 🟢 | Variable Surface Offset | 0.395.0 | [OFFSET_2027.md](../alias_check/OFFSET_2027.md) | Variable Surface Offset (v0.42.0): a distance per corner (options window), bilinear between them, with the surface offset's fit (degrees and knots kept, spans as the tolerance needs); history. Alias sets the corners with manipulators. v0.307.0: compared in Alias 2027.1 ... |
 | 🟢 | Accelerated Surface | 0.450.0 | [ACCELERATED_2027.md](../alias_check/ACCELERATED_2027.md) | Accelerated Surface (v0.252.0, accelsurf.py, palette Surfaces after Variable Surface Offset; built from the Alias 2027 help page, not compared in Alias): pick a curve on surface; the surface leaves it G1 / G2 (default) / G3 continuous with the surface (degree 2 / 3 / 4 ... |

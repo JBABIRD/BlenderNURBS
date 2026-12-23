@@ -2093,6 +2093,342 @@ def t_pick_modes():
 
 
 
+def t_settle_area():
+    """Settle Area / Take Back Area (subdsettle.py): picked faces become NURBS and leave the subdivision display, both meet along the
+    border; the areas follow the cage, live through new faces and a renamed mesh, and come back."""
+    import bmesh
+    from mathutils import Vector
+    from mathutils.bvhtree import BVHTree
+    sd = sys.modules[M + ".subdsettle"]
+
+    def pick(*obs):
+        if ctx.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+        for x in ctx.selected_objects:
+            x.select_set(False)
+        for o in obs:
+            o.select_set(True)
+        ctx.view_layer.objects.active = obs[0]
+        root.remember_selection(ctx.view_layer)
+
+    def edit(o, want):
+        """faces chosen by their middle, in Edit Mode"""
+        pick(o)
+        for x in o.data.edges:
+            x.select = False
+        for x in o.data.vertices:
+            x.select = False
+        for f in o.data.polygons:
+            f.select = bool(want(f.center / k))
+        ctx.tool_settings.mesh_select_mode = (False, False, True)
+        bpy.ops.object.mode_set(mode='EDIT')
+
+    def shown(o, whole=False):
+        """the subdivision display: (vertices in space, faces); whole: as if nothing were settled"""
+        f = sd._filter(o)
+        m = sd.modifier_of(o)
+        was = m.levels, m.quality
+        m.levels, m.quality = 5, 8
+        if f is not None:
+            f.show_viewport = not whole
+        ctx.view_layer.update()
+        ev = o.evaluated_get(ctx.evaluated_depsgraph_get())
+        me = ev.to_mesh()
+        out = [o.matrix_world @ v.co for v in me.vertices], [tuple(p.vertices) for p in me.polygons]
+        ev.to_mesh_clear()
+        m.levels, m.quality = was
+        if f is not None:
+            f.show_viewport = True
+        return out
+
+    def points(s, n=9):
+        S = st.surface_world(s.name)
+        return sc.surface_eval(S, [(S[2][-1] * u, S[3][-1] * v) for u in np.linspace(0, 1, n) for v in np.linspace(0, 1, n)])[0]
+
+    def off(o, obs):
+        """largest distance (mm) of the surfaces from the limit surface; of the display's open border from the surfaces"""
+        b = BVHTree.FromPolygons(*shown(o, True))
+        a = max(b.find_nearest(Vector(p))[3] for s in obs for p in points(s)) / k
+        V, F = shown(o)
+        count = {}
+        for f in F:
+            for i in range(len(f)):
+                e = tuple(sorted((f[i], f[i - 1])))
+                count[e] = count.get(e, 0) + 1
+        rim = sorted({v for e, n in count.items() if n == 1 for v in e})[::9]
+        W = [st.surface_world(s.name) for s in obs]
+        return a, max((min(sc.surface_closest(S, tuple(V[i]))[2] for S in W) for i in rim), default=0.0) / k, len(rim)
+
+    def cube(bm):
+        bmesh.ops.create_cube(bm, size=100 * k)
+        bmesh.ops.subdivide_edges(bm, edges=bm.edges[:], cuts=3, use_grid_fill=True)
+
+    def mesh(name):
+        bm = bmesh.new()
+        cube(bm)
+        me = bpy.data.meshes.new(name)
+        bm.to_mesh(me)
+        bm.free()
+        o = bpy.data.objects.new(name, me)
+        ctx.scene.collection.objects.link(o)
+        m = o.modifiers.new("Subdivision", 'SUBSURF')
+        m.levels = m.render_levels = 4
+        ctx.view_layer.update()
+        return o
+    names = {x.name for x in bpy.data.objects}
+    modes = tuple(ctx.tool_settings.mesh_select_mode)
+    try:
+        o = mesh("SMOKE_settle")
+        full = len(shown(o)[1])
+        edit(o, lambda c: c.z > 49)
+        r = bpy.ops.surfcore.subdiv_settle('EXEC_DEFAULT')
+        top = sd.surfaces_of(o.name)
+        a, rim, n = off(o, top)
+        order = [m.type for m in o.modifiers]
+        check("Settle Area: the picked faces become NURBS and leave the subdivision display; both meet along the border",
+              r == {'FINISHED'} and ctx.mode == 'OBJECT' and len(shown(o)[1]) == full * 80 // 96 and a < 0.004 and rim < 0.006 and n > 20
+              and order == ['SUBSURF', 'NODES'] and o.modifiers[0].quality >= 4 and len(o.data.polygons) == 96
+              and all(sd.linked(s) and "sc_tool" in s for s in top), (r, len(top), a, rim, n, order, len(shown(o)[1]), full))
+        edit(o, lambda c: c.x > 49)
+        bpy.ops.surfcore.subdiv_settle('EXEC_DEFAULT')
+        side = [s for s in sd.surfaces_of(o.name) if s not in top]
+        both = top + side
+        W = [st.surface_world(s.name) for s in side]
+        seam = max(min(sc.surface_closest(S, tuple(p))[2] for S in W) for p in
+                   [p for s in top for p in points(s, 5) if min(sc.surface_closest(S, tuple(p))[2] for S in W) < 0.05 * k]) / k
+        check("Settle Area: a second area beside the first, their surfaces share the edge", set(sd.marks(o)) == {0, 1, 2} and len(side) > 0
+              and seam < 1e-6 and len(shown(o)[1]) == full * 64 // 96, (len(side), seam))
+        for v in o.data.vertices:
+            v.co.z *= 1.4
+        o.data.update()
+        ctx.view_layer.update()
+        a, rim, n = off(o, both)
+        same = {s.name for s in both}
+        check("Settle Area, Link: both areas follow the cage", a < 0.005 and rim < 0.008 and {s.name for s in sd.surfaces_of(o.name)} == same, (a, rim))
+        bm = bmesh.new()
+        bm.from_mesh(o.data)
+        f = max(bm.faces, key=lambda f: f.calc_center_median().z - abs(f.calc_center_median().x) - abs(f.calc_center_median().y))
+        bmesh.ops.inset_region(bm, faces=[f], thickness=5 * k)
+        bm.to_mesh(o.data)
+        bm.free()
+        o.data.update()
+        ctx.view_layer.update()
+        obs = sd.surfaces_of(o.name)
+        a, rim, n = off(o, obs)
+        check("Settle Area: faces cut inside an area belong to it, with their surfaces", (sd.marks(o) == 1).sum() == 20 and len(obs) > len(both)
+              and same <= {s.name for s in obs} and a < 0.005 and rim < 0.008, ((sd.marks(o) == 1).sum(), len(both), len(obs), a, rim))
+        o.name = "SMOKE_settle_new"
+        ctx.view_layer.update()
+        for v in o.data.vertices:
+            v.co.y *= 1.1
+        o.data.update()
+        ctx.view_layer.update()
+        obs = sd.surfaces_of(o.name)
+        a = off(o, obs)[0] if obs else 9
+        check("Settle Area: a renamed mesh keeps its areas", len(obs) > len(both) and a < 0.005, (len(obs), a))
+        before = {s.name for s in obs}
+        again = {"sc_reopen": json.dumps({"ob": sd.surfaces_of(o.name, 2)[0].name, "first": False, "gone": [], "obs": [o.name], "edges": [], "where": {},
+                                          "order": []}), "mark": 2}
+        r = bpy.ops.surfcore.subdiv_settle('EXEC_DEFAULT', tolerance=1e-4 * k, levels=1, **again)
+        more = len(sd.surfaces_of(o.name))
+        r2 = bpy.ops.surfcore.subdiv_settle('EXEC_DEFAULT', tolerance=0.01 * k, levels=3, **again)
+        check("Settle Area, Query Edit: another tolerance on the same area, and back", r == r2 == {'FINISHED'} and more > len(before)
+              and len(sd.surfaces_of(o.name)) == len(before) and set(sd.marks(o)) == {0, 1, 2}, (r, r2, len(before), more, len(sd.surfaces_of(o.name)), set(sd.marks(o))))
+        edit(o, lambda c: c.x > 49 and c.y > 0)
+        r = bpy.ops.surfcore.subdiv_take_back('EXEC_DEFAULT')
+        obs = sd.surfaces_of(o.name)
+        a, rim, n = off(o, obs)
+        check("Take Back Area: half an area is subdivision again, the other half stays NURBS", r == {'FINISHED'} and (sd.marks(o) == 2).sum() == 8
+              and 0 < len(sd.surfaces_of(o.name, 2)) < len(side) and a < 0.005 and rim < 0.008,
+              ((sd.marks(o) == 2).sum(), len(side), len(sd.surfaces_of(o.name, 2)), a, rim))
+        pick(sd.surfaces_of(o.name, 1)[0])
+        r = bpy.ops.surfcore.subdiv_take_back('EXEC_DEFAULT')
+        left = set(sd.marks(o)), len(sd.surfaces_of(o.name, 1)), len(sd.surfaces_of(o.name, 2)) > 0
+        pick(o)
+        r2 = bpy.ops.surfcore.subdiv_take_back('EXEC_DEFAULT')
+        check("Take Back Area: from one surface its whole area, from the mesh everything; nothing is left of it", r == r2 == {'FINISHED'}
+              and left == ({0, 2}, 0, True) and not sd.surfaces_of(o.name) and [m.type for m in o.modifiers] == ['SUBSURF']
+              and "sc_settled" not in o.data.attributes, (r, r2, left, [m.type for m in o.modifiers]))
+        c = mesh("SMOKE_settle_cut")
+        edit(c, lambda c: c.z > 49)
+        bpy.ops.surfcore.subdiv_settle('EXEC_DEFAULT')
+        bpy.ops.object.mode_set(mode='OBJECT')
+        bm = bmesh.new()
+        bm.from_mesh(c.data)
+        bmesh.ops.delete(bm, geom=[f for f in bm.faces if f[bm.faces.layers.int["sc_settled"]]], context='FACES')
+        bm.to_mesh(c.data)
+        bm.free()
+        c.data.update()
+        ctx.view_layer.update()
+        stay = len(sd.surfaces_of(c.name))
+        pick(c)
+        r = bpy.ops.surfcore.subdiv_take_back('EXEC_DEFAULT')
+        check("Take Back Area: surfaces whose faces were deleted from the cage go as well", stay > 0 and r == {'FINISHED'} and not sd.surfaces_of(c.name)
+              and [m.type for m in c.modifiers] == ['SUBSURF'], (stay, r, len(sd.surfaces_of(c.name))))
+        edit(o, lambda c: c.z < -60)
+        bpy.ops.surfcore.subdiv_settle('EXEC_DEFAULT', link=False)
+        free = sd.surfaces_of(o.name)
+        was = [points(s, 2) for s in free]
+        for v in o.data.vertices:
+            v.co.z *= 1.2
+        o.data.update()
+        ctx.view_layer.update()
+        still = was == [points(s, 2) for s in free] and not any("sc_build" in s for s in free)
+        pick(o)
+        bpy.ops.surfcore.subdiv_take_back('EXEC_DEFAULT')
+        stay = len(sd.surfaces_of(o.name)) == len(free) > 0 and not sd.marks(o).any()
+        check("Settle Area without Link: the surfaces stay as they are, and Take Back Area leaves them", still and stay, (still, stay, len(free)))
+        h = mesh("SMOKE_settle_half")
+        for v in h.data.vertices:
+            v.co.x += 200 * k
+        h.modifiers.new("Mirror", 'MIRROR')
+        h.modifiers.move(1, 0)
+        ctx.view_layer.update()
+        whole = len(shown(h)[1])
+        edit(h, lambda c: c.z > 49)
+        r = bpy.ops.surfcore.subdiv_settle('EXEC_DEFAULT')
+        obs = sd.surfaces_of(h.name)
+        a, rim, n = off(h, obs)
+        x = [points(s, 3)[4][0] for s in obs]
+        check("Settle Area: through a Mirror before the subdivision the area counts on both sides", r == {'FINISHED'} and min(x) < 0 < max(x)
+              and len(shown(h)[1]) == whole * 80 // 96 and a < 0.004 and rim < 0.006 and [m.type for m in h.modifiers] == ['MIRROR', 'SUBSURF', 'NODES'],
+              (r, len(obs), a, rim, [m.type for m in h.modifiers]))
+    finally:
+        if ctx.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+        ctx.tool_settings.mesh_select_mode = modes
+        for x in [x for x in bpy.data.objects if x.name not in names]:
+            bpy.data.objects.remove(x)
+        g = bpy.data.node_groups.get(sd.GROUP)
+        if g is not None and not g.users:
+            bpy.data.node_groups.remove(g)
+
+
+def t_surface_from_subdiv():
+    """Surface From Subdiv (subdsurf.py, subdnurbs.py): the surfaces lie on Blender's own limit surface, exact away from star points,
+    and follow the cage; a cage with more faces keeps its surfaces and gets new ones; picked faces; Mirror before the subdivision."""
+    import bmesh
+    from mathutils import Vector
+    from mathutils.bvhtree import BVHTree
+
+    def runs():
+        return [o for o in bpy.data.objects if "sc_build" in o and '"SUBDNURBS"' in o["sc_build"]]
+
+    def pick(o):
+        for x in ctx.selected_objects:
+            x.select_set(False)
+        o.select_set(True)
+        ctx.view_layer.objects.active = o
+        root.remember_selection(ctx.view_layer)
+
+    def off(o, only="", n=9):
+        """largest distance of the surfaces from the modifier's limit surface (mm); level 5: its facets are 0.002 mm off"""
+        m = next(x for x in o.modifiers if x.type == 'SUBSURF')
+        m.levels, m.quality = 5, 8                                  # (3, the default, is not at the limit near star points)
+        ctx.view_layer.update()
+        ev = o.evaluated_get(ctx.evaluated_depsgraph_get())
+        me = ev.to_mesh()
+        b = BVHTree.FromPolygons([o.matrix_world @ v.co for v in me.vertices], [tuple(p.vertices) for p in me.polygons])
+        ev.to_mesh_clear()
+        m.levels = 1
+        far = 0.0
+        for s in runs():
+            if only in s["sc_report"]:
+                S = st.surface_world(s.name)
+                uv = [(S[2][-1] * u, S[3][-1] * v) for u in np.linspace(0, 1, n) for v in np.linspace(0, 1, n)]
+                far = max(far, max(b.find_nearest(Vector(p))[3] for p in sc.surface_eval(S, uv)[0]))
+        return far / k
+
+    def drop():
+        for s in runs():
+            for c in list(s.children):
+                bpy.data.objects.remove(c, do_unlink=True)
+            bpy.data.objects.remove(s, do_unlink=True)
+
+    def mesh(name, build, **sub):
+        bm = bmesh.new()
+        build(bm)
+        me = bpy.data.meshes.new(name)
+        bm.to_mesh(me)
+        bm.free()
+        o = bpy.data.objects.new(name, me)
+        ctx.scene.collection.objects.link(o)
+        m = o.modifiers.new("Subdivision", 'SUBSURF')
+        for a, v in sub.items():
+            setattr(m, a, v)
+        ctx.view_layer.update()
+        return o
+
+    def cube(bm):
+        bmesh.ops.create_cube(bm, size=100 * k)
+        bmesh.ops.subdivide_edges(bm, edges=bm.edges[:], cuts=3, use_grid_fill=True)
+    o = mesh("SMOKE_subdiv", cube)
+    pick(o)
+    r = bpy.ops.surfcore.surface_from_subdiv('EXEC_DEFAULT')
+    new, names = runs(), {s.name for s in runs()}
+    fits = [s for s in new if "star point" in s["sc_report"]]
+    a, b = off(o), off(o, "exact")
+    check("Surface From Subdiv: a cube's 24 faces at star points fitted, the others exact, on Blender's limit surface", r == {'FINISHED'}
+          and len(fits) == 24 and len(new) > 24 and a < 0.003 and b < 0.002, f"{len(new)} surfaces, {a:.5f} / {b:.5f} mm")
+    pick(new[0])
+    for v in o.data.vertices:
+        v.co.x *= 1.3
+    o.data.update()
+    ctx.view_layer.update()
+    a = off(o)
+    check("Surface From Subdiv, history: the same surfaces follow the changed cage", {s.name for s in runs()} == names and a < 0.004, f"{a:.5f} mm")
+    bm = bmesh.new()
+    bm.from_mesh(o.data)
+    f = max(bm.faces, key=lambda f: f.calc_center_median().z - abs(f.calc_center_median().x) - abs(f.calc_center_median().y))
+    bmesh.ops.inset_region(bm, faces=[f], thickness=5 * k)
+    bm.to_mesh(o.data)
+    bm.free()
+    o.data.update()
+    ctx.view_layer.update()
+    a, got = off(o), {s.name for s in runs()}
+    check("Surface From Subdiv, history: a cage with more faces keeps its surfaces and gets new ones", names <= got and len(got) > len(names)
+          and a < 0.004 and all("sc_tool" in s for s in runs()), f"{len(names)} -> {len(got)}, {a:.5f} mm")
+    again = {"sc_reopen": json.dumps({"ob": runs()[3].name, "first": False, "gone": [], "obs": [o.name], "edges": [], "where": {}, "order": []})}
+    counts = []
+    for tol in (1e-4 * k, 0.01 * k):
+        bpy.ops.surfcore.surface_from_subdiv('EXEC_DEFAULT', tolerance=tol, levels=1, **again)
+        counts.append(len(runs()))
+    check("Surface From Subdiv, Query Edit: a closer tolerance gives more surfaces, the old one the same ones again",
+          counts[0] > len(got) and {s.name for s in runs()} == got, f"{len(got)} -> {counts}")
+    drop()
+
+    def plate(bm):
+        bmesh.ops.create_grid(bm, x_segments=5, y_segments=4, size=50 * k)
+        for v in bm.verts:
+            v.co.x += 50 * k
+            v.co.z = 8 * k * np.sin(v.co.y / (20 * k)) + v.co.x * 0.1
+    o = mesh("SMOKE_subdiv_half", plate, boundary_smooth='PRESERVE_CORNERS')
+    m = o.modifiers.new("Mirror", 'MIRROR')
+    o.modifiers.move(1, 0)
+    pick(o)
+    before = len(bpy.data.objects)
+    r = bpy.ops.surfcore.surface_from_subdiv('EXEC_DEFAULT')
+    s, a = runs(), off(o)
+    check("Surface From Subdiv: a Mirror before the subdivision counts, one surface over both halves", r == {'FINISHED'} and len(s) == 1
+          and json.loads(s[0]["sc_surface"])["nu"] + json.loads(s[0]["sc_surface"])["nv"] == 13 + 7 and a < 1e-3 and len(bpy.data.objects) == before + 2,
+          f"{len(s)}, {a:.6f} mm")
+    drop()
+    o.modifiers.remove(m)
+    pick(o)
+    bpy.ops.object.mode_set(mode='EDIT')
+    bm = bmesh.from_edit_mesh(o.data)
+    for f in bm.faces:
+        f.select_set(f.index in (6, 7, 11, 12))
+    bmesh.update_edit_mesh(o.data)
+    r = bpy.ops.surfcore.surface_from_subdiv('EXEC_DEFAULT')
+    s, a = runs(), off(o)
+    d = json.loads(s[0]["sc_surface"]) if s else {}
+    check("Surface From Subdiv: faces picked in Edit Mode", r == {'FINISHED'} and ctx.mode == 'OBJECT' and len(s) == 1
+          and (d["nu"], d["nv"]) == (5, 5) and a < 1e-3 and "sc_tool" in s[0], f"{len(s)}, {a:.6f} mm")
+    drop()
+
+
+
 def t_surface_from_mesh():
     import bmesh
     win = ctx.window_manager.windows[0]
@@ -5262,7 +5598,7 @@ QE_OPENS = set("""feature_modifier accelerated_surface align array_tool ball_cor
     contour curvature_curves curve_fillet curve_fit curve_offset curve_project_tangent curve_trim draft extrude fillet_flange fit_scan geometry_mapping highlights horizon intersect isoangle_curves
     mesh_collar mesh_project_curve mesh_project_normal
     mirror multi_blend object_offset panel_gap path_array profile profile_blend project rail refit_surfaces revolve round set_planar skin square
-    stitch_seam surface_array surface_fillet surface_from_mesh surface_offset symmetric_fillet_line trim tube tube_flange variable_offset""".split())
+    stitch_seam surface_array surface_fillet surface_from_mesh surface_from_subdiv subdiv_settle surface_offset symmetric_fillet_line trim tube tube_flange variable_offset""".split())
 # ... and those that leave nothing to open: they change an object in place, only look, or have no construction history in Surfcore
 QE_NOT = set("""angular_deviation clean_up contact_analysis edit_comment lattice_center_pivot lattice_clear bend_rig object_editor bevel blend_constraint_dissociate blend_constraint_type blend_curve blend_curve_add_points blend_curve_knot_spacing
     blend_curve_planarize blend_curve_shape blend_pt_make_master break_inflections center_pivot check_model cloud_to_mesh conform_rig
@@ -5278,7 +5614,7 @@ QE_NOT = set("""angular_deviation clean_up contact_analysis edit_comment lattice
     subdiv_to_mesh surface_attach surface_close surface_continuity surface_detach surface_extend surface_insert surface_rebuild
     symmetric_modeling symmetry_align text to_bezier toggle_cplane transform_curve transform_cv trim_convert twist_rig unify_normals untrim
     visual_clip wheel_instances zero_transforms add_points blend_constraint_continuity blend_curve_degree grow_shrink primitive selection_set
-    subdiv_edge_loop subdiv_loop_from_edge transformer_rig transformer_rig_flexible transformer_rig_rigid transformer_rig_free_modifier
+    subdiv_edge_loop subdiv_loop_from_edge subdiv_take_back transformer_rig transformer_rig_flexible transformer_rig_rigid transformer_rig_free_modifier
     transformer_rig_predefined_modifier transformer_rig_constraint transformer_rig_clamper transformer_rig_remove transformer_rig_revert
     transformer_rig_commit""".split())
 
@@ -47165,6 +47501,8 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Measure", t_measure),
     ("Pick modes", t_pick_modes),
     ("Surface from mesh", t_surface_from_mesh),
+    ("Surface From Subdiv", t_surface_from_subdiv),
+    ("Settle Area", t_settle_area),
     ("Surface From Mesh as Alias", t_surface_from_mesh_alias),
     ("Combine manipulators", t_combine_manipulators),
     ("Curve manipulators", t_curve_manipulators),

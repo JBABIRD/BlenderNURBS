@@ -502,8 +502,8 @@ def _write(op, obs, idname, picks, run=None, gone=(), also=(), cuts=None):
         return
     import uuid
     specs = [link_of(o)[1] or {} for o in obs] if run is None and len(obs) > MANY else []
-    if specs and not all(s.get("tool") == "ARRAYCOPY" for s in specs) and not any("run" in s for s in specs):
-        # (hundreds of offsets in one run: each one opens for itself; an array and a chain of curves are one thing)
+    if specs and not all(s.get("tool") == "ARRAYCOPY" for s in specs) and not any("run" in s or "batch" in s for s in specs):
+        # (hundreds of offsets in one run: each one opens for itself; an array, a chain of curves and a cage are one thing)
         for o in obs:
             mine = _strings(link_of(o)[1] or _json(o, "sc_align") or {}) | {o.name}
             one = {"obs": [n for n in picks["obs"] if n in mine], "edges": [e for e in picks["edges"] if e[0] in mine],
@@ -538,6 +538,7 @@ def _difference(a, b):
     a, b = _bare(a), _bare(b)
     a.pop("rule", None)                                 # a tool of an older version built by its older rule
     a.pop("group", None)                                # (the name of an array's run)
+    a.pop("batch", None)                                # (the number of a Surface From Subdiv's run)
     return ", ".join(k for k, v in a.items() if k not in b or not _same(v, b[k]))
 
 

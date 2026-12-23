@@ -1657,6 +1657,9 @@ def _compute(spec):
     if tool == "SRFMESH":                       # Surface From Mesh (meshfit.py, quicksrf.py)
         from .meshfit import srfmesh_build
         return srfmesh_build(spec)
+    if tool == "SUBDNURBS":                     # Surface From Subdiv (subdsurf.py)
+        from .subdsurf import build
+        return build(spec)
     if tool == "MESHCOLLAR":                    # Mesh Collar (meshtools.py)
         from .meshtools import collar_build
         return collar_build(spec, curves)
@@ -4109,6 +4112,11 @@ def _rebuild(o):
         if spec.get("tool") == "FILLETSET":       # a set fillet: as many surfaces as the chain crosses now
             spec = sync_set_pieces(o, spec)
             if spec is None:                      # (this one is gone: the fillet has fewer surfaces now)
+                return
+        if spec.get("tool") == "SUBDNURBS":       # as many surfaces as the cage gives now
+            from .subdsurf import sync
+            spec = sync(o, spec, _running)
+            if spec is None:
                 return
         make_or_update(o, spec, o.name, o.users_collection)
         if at is not None:

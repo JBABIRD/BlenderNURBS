@@ -4,6 +4,7 @@
 Since v0.434.0 a tool writes itself down on what it builds (key sc_tool); before, the history (sc_build) held only what
 the rebuild needs. What is read here is a guess that history.reopen tests: the tool has to come to the same history,
 otherwise the next guess is tried, and after the last one the window with the history's own options opens."""
+import json
 import math
 
 TOOLS = {
@@ -16,7 +17,7 @@ TOOLS = {
     "OFFSET": "surface_offset", "OFFSETWALL": "surface_offset", "OFFSET_CURVE": "curve_offset", "OFFSET_CHAIN": "curve_offset",
     "PANELGAP": "panel_gap", "PLANAR": "set_planar", "PROFILE": "profile", "PROFILETOUCH": "profile",
     "PROFILEBLEND": "profile_blend", "RAIL": "rail", "REFIT": "refit_surfaces", "REVOLVE": "revolve", "SKIN": "skin",
-    "SQUARE": "square", "SRFMESH": "surface_from_mesh", "SYMFILLET": "symmetric_fillet",
+    "SQUARE": "square", "SRFMESH": "surface_from_mesh", "SUBDNURBS": "surface_from_subdiv", "SYMFILLET": "symmetric_fillet",
     "SYMFILLETLINE": "symmetric_fillet_line", "TFLANGE": "tube_flange", "TRIM": "curve_trim", "TUBOFF": "tube",
     "TUBOFFCOS": "tube", "VAROFFSET": "variable_offset"}
 AXES = {"X": (1.0, 0.0, 0.0), "Y": (0.0, 1.0, 0.0), "Z": (0.0, 0.0, 1.0)}
@@ -340,7 +341,10 @@ SPECIAL = {
     "VAROFFSET": lambda sp: [dict(zip(("d00", "d10", "d01", "d11"), sp["corners"]))],
     "CORNERBLEND": _corner_blend, "DRAFT": _draft, "TRIM": _trim, "CURVEFILLET": _curve_fillet, "OFFSET_CURVE": _curve_offset, "OFFSET_CHAIN": _curve_offset,
     "TUBOFF": _tubular, "TUBOFFCOS": _cos_offset, "OFFSET": _surface_offset, "OFFSETWALL": _surface_offset, "COMBINE": _combine,
-    "SRFMESH": _from_mesh, "MESHPROJCURVE": lambda sp: [{"direction": "VIEW", "sc_view": [s * x for x in sp["dir"]]} for s in (-1.0, 1.0)],
+    "SRFMESH": _from_mesh,
+    "SUBDNURBS": lambda sp: [{"tolerance": sp["tolerance"], "angle": sp["angle"], "levels": sp["levels"],
+                           "faces": json.dumps({sp["meshes"][0]: sp["faces"]}) if sp.get("faces") else ""}],
+    "MESHPROJCURVE": lambda sp: [{"direction": "VIEW", "sc_view": [s * x for x in sp["dir"]]} for s in (-1.0, 1.0)],
     "FIT": lambda sp: [{"start": sp.get("range", [0.0, 1.0])[0], "end": sp.get("range", [0.0, 1.0])[1]}],
     "GEOMAP": lambda sp: [{"surface_u": "XYZ"[sp["iu"]], "surface_v": "XYZ"[sp["iv"]], "mapping_type": sp["type"],
                            "map_min_u": sp["min"][0], "map_min_v": sp["min"][1], "map_max_u": sp["max"][0],

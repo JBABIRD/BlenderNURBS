@@ -1431,6 +1431,26 @@ def _(ic):
     ic.patch([(40, 58), (62, 58), (62, 6), (40, 6)], iso=1)
 
 
+@icon("Surface From Subdiv")
+def _(ic):
+    ic.mesh([(2, 58), (26, 52), (26, 20), (2, 10)], FG, 2)
+    ic.arrow((28, 38), (38, 38), EDT, 3, 7)
+    ic.patch([(40, 56), (62, 50), (62, 14), (40, 6)], iso=2)
+
+
+@icon("Settle Area")
+def _(ic):
+    ic.mesh([(2, 58), (32, 58), (32, 6), (2, 6)], FG, 2)
+    ic.patch([(34, 58), (62, 58), (62, 6), (34, 6)], iso=1)
+
+
+@icon("Take Back Area")
+def _(ic):
+    ic.mesh([(2, 58), (24, 58), (24, 6), (2, 6)], FG, 2)
+    ic.arrow((40, 32), (27, 32), EDT, 3, 7)
+    ic.patch([(42, 58), (62, 58), (62, 6), (42, 6)], iso=0, alpha=40)
+
+
 @icon("Variable Surface Offset")
 def _(ic):
     ic.patch([(4, 58), (60, 58), (60, 46), (4, 46)], col=FG, iso=0, alpha=30)

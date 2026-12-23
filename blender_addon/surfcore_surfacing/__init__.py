@@ -60,7 +60,7 @@ from . import mmedit
 from . import extendfree
 from . import navigate
 from . import zebra as zebra_shade
-from . import accelsurf, angdev, ballcorner, bendman, blendedit, cornerblend, cos, curveedit, diagnose, edges, editpoints, evaluate, fflange, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, stitchseam, filletradius, profileman, varoffman, twistman, latticerig, transformerrig, conformrig, surfedit, symfillet, transformcv, trimtool, tuboffset, units
+from . import accelsurf, angdev, ballcorner, bendman, blendedit, cornerblend, cos, curveedit, diagnose, edges, editpoints, evaluate, fflange, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, stitchseam, subdsettle, subdsurf, filletradius, profileman, varoffman, twistman, latticerig, transformerrig, conformrig, surfedit, symfillet, transformcv, trimtool, tuboffset, units
 from . import featuremod, featman, objoffset, trimedge, objeditor, objeditman
 from . import softmod, symmodel, wrapcv, conformman, rigrecord, tubeman, draftman
 from . import planeman
@@ -2830,6 +2830,8 @@ def register():
     diagnose.register()
     cadio.register()
     meshfit.register()
+    subdsurf.register()
+    subdsettle.register()
     panelgap.register()
     fflange.register()
     accelsurf.register()
@@ -3025,6 +3027,8 @@ def unregister():
     accelsurf.unregister()
     fflange.unregister()
     panelgap.unregister()
+    subdsettle.unregister()
+    subdsurf.unregister()
     meshfit.unregister()
     cadio.unregister()
     diagnose.unregister()
