@@ -150,7 +150,7 @@ def _joints(ends):
     return out
 
 
-def measure(pieces, inputs, joints=True, sides=None, tangent=True, near=1e-5, limit=0.1, sc=None):
+def measure(pieces, inputs, joints=True, sides=None, tangent=True, near=1e-5, limit=0.1, sc=None, part=None):
     """How far the fillet surfaces `pieces` (U along, V across) are from the surfaces `inputs` along both long edges, and from each
     other where they meet. World surfaces (surfedit.sworld), lengths in scene units, angles in degrees:
     {"gap", "gap_at", "gap_piece", "angle", "angle_at", "angle_piece"}, the same with "joint_" where two pieces meet (the piece is the
@@ -163,6 +163,7 @@ def measure(pieces, inputs, joints=True, sides=None, tangent=True, near=1e-5, li
     Where two inputs meet in a crease the fillet's surfaces may meet in one as well: only what is over it is "joint_angle".
     At a seam or crease of an input the fillet is compared just before and after it, each with the input's own side there.
     "touched": the inputs the edges lie on. "ends": the pieces' ends that meet no other piece, [(piece, "U0" / "U1")].
+    part: a number for each piece; pieces of different parts meet in a wanted edge (Panel Gap, gapcrease.py): no angle there.
     The inputs' trims are not looked at."""
     if sc is None:
         from . import sc
@@ -198,7 +199,7 @@ def measure(pieces, inputs, joints=True, sides=None, tangent=True, near=1e-5, li
             inner = {(i, x) for p in longs for i, x, _P, _s in p}
             pairs += longs
         for a, b in pairs:
-            _joint(sc, pieces, ins, sides, a, b, tangent, lambda what, v, p, ij=(a[0], b[0]): keep(
+            _joint(sc, pieces, ins, sides, a, b, tangent and (part is None or part[a[0]] == part[b[0]]), lambda what, v, p, ij=(a[0], b[0]): keep(
                 *(("seam_" + what, v, p, ij[0]) if ij[0] == ij[1] else ("joint_" + what, v, p, ij))))
     for i, S in enumerate(pieces):
         for x, side in zip(("V0", "V1"), sides):
@@ -541,8 +542,11 @@ def _measured(ob, mine=()):
             return min(max(sc.surface_closest(S, tuple(p))[2] for p in P) for S in inputs)
         if far("V1") < far("V0"):
             sides = (None, sides[0])
-    r = measure(pieces, inputs, sides=sides, tangent=tangent, near=tol[0], limit=tol[1])
     spec = json.loads(ob["sc_build"])
+    part = spec["run"].get("part") if "run" in spec else None
+    if part is not None:
+        part = [part[json.loads(o["sc_build"]).get("k") or 0] for o in obs]
+    r = measure(pieces, inputs, sides=sides, tangent=tangent, near=tol[0], limit=tol[1], part=part)
     if spec["tool"] in ("FILLET", "FILLETSET") and tuple(spec.get("flow") or (0, 0, 0, 0.0, 1.0))[3:5] == (0.0, 1.0):   # (not a part of it)
         from .surftools import input_loops
         try:

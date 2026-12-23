@@ -52,7 +52,7 @@ class Style:
         self.along_pull = opts["along"] == "PULL"
         self.alone = self.along_pull or opts["at"] == "ENDS"        # each side finds its place by itself (no clearance between the two)
         self.mm = mm
-        self.memo, self.last, self.uv = {}, {}, {}
+        self.memo, self.last, self.uv, self.slopes = {}, {}, {}, {}
 
     # ---- a station
 
@@ -279,9 +279,17 @@ class Style:
                     x, y, z = (float(c) * self.mm for c in self.frame(self.centre, s)[0])
                     raise ValueError(f"the curve turns too tightly for this gap and radius near ({x:.4g}, {y:.4g}, {z:.4g}) mm")
                 E[side] = D[1]
+            self.slopes[key] = E
             self.memo[key] = raw(s, E) if drafts else got[0]
             return self.memo[key]
+        self.station = station
         return station
+
+    def slopes_at(self, s):
+        """The derivatives of the two fillets' end lines along the curve at a station."""
+        self.station(s)
+        L = self.run.length
+        return self.slopes[self.run.member(min(max(s, 0.0), L)).idx, round(s / L, 14), "E"]
 
 
 # --------------------------------------------------------------------------- patches of one span
@@ -301,11 +309,12 @@ class OneEach:
     """The sections along one curve (row(q), q 0 .. 1) as patches of one span each: degree 5 (up to 7 where that saves a patch), exact and
     with the sections' own direction along where two patches meet, so that they are tangent there; divided until within the
     tolerances: at `breaks` first (where the picked curve ends and the gap runs on straight: the curvature jumps), else in the
-    middle. As chainrun.Piece; `cuts`: where to divide (a history keeps the number of its patches)."""
+    middle. As chainrun.Piece; `hard`: breaks at a sharp edge (gapcrease.py). `cuts`: where to divide (a history keeps the number of its patches)."""
 
-    def __init__(self, member, row, length, slope, bands, tol, check=None, cuts=None, breaks=()):
+    def __init__(self, member, row, length, slope, bands, tol, check=None, cuts=None, breaks=(), hard=()):
         self.member, self.row, self.length, self.bands, self.tol, self.check = member, row, length, bands, tol, check
         self.breaks = [q for q in breaks if SHORT < q < 1.0 - SHORT]
+        self.breaks += [q for q in hard if 1e-6 < q < 1.0 - 1e-6]          # (however near the end)
         # where the picked curve ends just before the panel's edge: no patch for the sliver, the sections go on as they come
         self.tail = (max([q for q in breaks if 0.0 < q <= SHORT], default=0.0), min([q for q in breaks if 1.0 - SHORT <= q < 1.0], default=1.0))
         self.slope, self.memo = [None if s is None else s * length for s in slope], {}

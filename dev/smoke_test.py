@@ -1513,13 +1513,29 @@ def t_sweep_trims_with_holes():
 
 
 def t_sweep_ball_too_large():
-    """Surface Fillet with a ball that does not fit: a message and nothing built (before: a surface 400 m long)."""
+    """Surface Fillet G2, Center Radius, where a pipe R 20 meets a pipe R 50: 3 and 4.5 mm on the side asked for, 5, 8 and 12 mm where the ball fits (with a
+    warning); closed, on their surfaces, the radius in the middle of the sections kept all round (before: 3.28 for 3 mm, 5 refused, from 8 on a surface
+    640 mm long). 100 mm fits nowhere: a message and nothing built."""
+    fc = sys.modules[root.__name__ + ".filletcheck"]
     big = _sw_pipe(50.0, -80.0, 80.0)
     big = (*big[:6], [(x, -z, y) for x, y, z in big[6]], big[7])
-    a, b = _sw_surface("small", _sw_pipe(20.0, 0.0, 90.0)), _sw_surface("big", big)
-    pick([a, b])
-    r, new = _new_surface(bpy.ops.surfcore.surface_fillet, section="G2_CURVATURE", center_radius=5 * k)
-    check("Surface Fillet, the ball larger than the space in the pipe: refused", not new and r == {'CANCELLED'}, (r, len(new)))
+    got = {}
+    for c in (3, 4.5, 5, 8, 12, 100):
+        a, b = _sw_surface("small", _sw_pipe(20.0, 0.0, 90.0)), _sw_surface("big", big)
+        pick([a, b])
+        r, new = _new_surface(bpy.ops.surfcore.surface_fillet, section="G2_CURVATURE", center_radius=c * k)
+        got[c] = sorted(r)[0], len(new)
+        if len(new) == 1:
+            F, rad = st.surface_world(new[0].name), []
+            (u0, u1), (v0, v1) = _sw_se().domain(F)
+            for j in range(16):
+                D = [sc.surface_derivs(F, u0 + (u1 - u0) * j / 16, v0 + (v1 - v0) * (0.3 + 0.01 * i), 2) for i in range(41)]
+                rad.append(min(np.linalg.norm(d[0][1]) ** 3 / np.linalg.norm(np.cross(d[0][1], d[0][2])) for d in D) / k)
+            got[c] += (bool(fc.numbers(new[0])["ok"]), round(_sw_ring(F)[0]), round(min(rad), 3), round(max(rad), 3))
+        for o in [a, b] + new:
+            bpy.data.objects.remove(o, do_unlink=True)
+    ok = got[100] == ("CANCELLED", 0) and all(got[c][:4] == ("FINISHED", 1, True, 360) and max(abs(x / c - 1) for x in got[c][4:]) < 0.01 for c in (3, 4.5, 5, 8, 12))
+    check("Surface Fillet, the ball larger than the space in the pipe: refused; smaller ones closed with their Center Radius all round", ok, got)
 
 
 def _sw_curve(name, f, deg=3, inner=()):
@@ -17786,6 +17802,124 @@ def t_panel_gap_tooled_alone():
     t_panel_gap_tooled(True)
 
 
+def _crease_base():
+    base = dict(gap=3 * k, center=True, center_radius=1 * k, secondary_center_radius=1 * k, length=8 * k, secondary_length=8 * k, trim=False,
+                measure_at="ENDS", measure_along="PULL", true_draft=True, single_span=True)
+    for s in ("primary", "secondary"):
+        base.update({f"{s}_flange_type": "PARTING", f"{s}_pull_vector": "Z", f"{s}_parting_angle": 3.0})
+    return base
+
+
+def _crease_plates(tag, slopes, y0):
+    """Plates 120 x 60 mm side by side along Y that meet in edges: slopes along Y of each, all with the same bend along X and one of their own."""
+    out, z = [], 0.0
+    for i, a in enumerate(slopes):
+        out.append(_sw_surface(f"{tag}{i}", _sw_plate(lambda u, v, z=z, i=i, a=a: (120 * u, y0 + 60 * (i + v), 9 * math.sin(2 * u) + z + 60 * a * v + 2.5 * v * (1 - v)), 3, 3)))
+        z += 60 * a
+    return out
+
+
+def _creased(new, gap=3.0, phi=3.0):
+    """Measures of a tooled gap over sharp edges, each stretch against its own panel (_tooled), and how far the stretches' ends are apart (mm)."""
+    H = {o.name: json.loads(o["sc_build"]) for o in new}
+    of = next(iter(H.values()))["run"]["of"]
+    names = next(iter(H.values()))["surfaces"]
+    first = next(iter(H.values()))
+    M = np.vstack([_sw_mm(bpy.data.objects[c], 1501)[::-1 if flip else 1] for c, (flip, _n) in zip(first["curves"], first["run"]["flags"])])
+    part = {n: h["run"]["part"][h["k"] or 0] for n, h in H.items()}
+    use = [o for o in new if "closeout" not in o.name]
+    out = {p: _tooled([o for o in use if part[o.name] == p], st.surface_world(names[of[next(iter(H.values()))["run"]["part"].index(p)]]), M, gap, phi)
+           for p in sorted(set(part.values()))}
+    ends = []
+    for o in use:
+        F = st.surface_world(o.name)
+        P = np.array(F[6]).reshape(F[4], F[5], 3) / k
+        ends += [(H[o.name]["piece"] % 5, part[o.name], P[0]), (H[o.name]["piece"] % 5, part[o.name], P[-1])]
+    near = [min([float(np.linalg.norm(a[2] - b[2], axis=1).max()) for b in ends if b[0] == a[0] and b[1] != a[1]], default=9.0) for a in ends]
+    out["met"], out["apart"] = sum(d < 1e-4 for d in near), round(max([d for d in near if d < 1.0], default=9.0), 7)
+    out["ok"] = all(v["ok"] for v in out.values() if isinstance(v, dict)) and out["apart"] < 1e-4
+    return out
+
+
+def _crease_run(names, skins, line, base, **kw):
+    """Project the line and build the gap: (result, new surfaces)."""
+    seen = {o.name for o in bpy.data.objects}
+    pick([line, *skins])
+    bpy.ops.surfcore.project('EXEC_DEFAULT', direction="Z")
+    cos = _sw_new(seen)
+    seen = {o.name for o in bpy.data.objects}
+    pick([*cos, *skins])
+    res = bpy.ops.surfcore.panel_gap('EXEC_DEFAULT', **{**base, **kw})
+    return res, [o for o in bpy.data.objects if o.name not in seen and "sc_surface" in o and '"PANELGAP"' in o.get("sc_build", "")], cos
+
+
+def t_panel_gap_crease():
+    """Panel Gap over a sharp edge between two panels (Surfcore's own, Alias refuses it), 20 degrees, crossed at a slant: both stretches end in one
+    section there (each piece shares its end with the next one's), tangent to their panels, half the gap from the curve, 3 degrees of draft right up to
+    it, one span; both panels are cut; the same after the panels moved."""
+    names, info = {o.name for o in bpy.data.objects}, {}
+    try:
+        A, B = _crease_plates("cr", (0.1, -0.25), 11200)
+        line = _sw_curve("crl", lambda t: (35 + 40 * t + 6 * t * t, 11212 + 95 * t, 60))
+        res, new, _cos = _crease_run(names, [A, B], line, _crease_base(), trim=True)
+        info["run"] = sorted(res)[0], len(new)
+        info["all"] = _creased(new)
+        info["cut"] = ["sc_trim" in A, "sc_trim" in B, len([o for o in bpy.data.objects if '"COPYSURF"' in o.get("sc_build", "") and "sc_trim" in o and o.name not in names])]
+        info["reports"] = [o["sc_report"] for o in new if o.get("sc_report")][:3]
+        for o in (A, B):
+            o.matrix_world = mathutils.Matrix.Translation((2 * k, -3 * k, 5 * k)) @ o.matrix_world
+        ctx.view_layer.update()
+        st.update_builds_using([A.name, B.name])
+        info["moved"] = _creased(new)
+        ok = info["all"]["ok"] and info["all"]["met"] == 8 and info["cut"] == [True, True, 2] and not info["reports"] and info["moved"]["ok"] and info["moved"]["met"] == 8
+        check("Panel Gap over a sharp edge between two panels: both sides are mitred there (ends together, tangent to the panels, half a gap from the curve, 3 degrees "
+              "of draft, one span), the panels are cut, it follows them", ok, info)
+    finally:
+        for o in [o for o in bpy.data.objects if o.name not in names]:
+            bpy.data.objects.remove(o)
+
+
+def t_panel_gap_crease_more():
+    """Panel Gap over two sharp edges in one run, with a Closeout; Gap measured along the panel is refused with the angle between the panels."""
+    names, info = {o.name for o in bpy.data.objects}, {}
+    try:
+        P = _crease_plates("cm", (0.1, -0.2, 0.12), 11500)
+        _r, new, cos = _crease_run(names, P, _sw_curve("cml", lambda t: (50 + 12 * t, 11515 + 150 * t, 60)), _crease_base(), closeout=True)
+        info["two"] = _creased(new)
+        info["closeouts"] = len({json.loads(o["sc_build"])["k"] for o in new if "closeout" in o.name})
+        pick([*cos, *P])
+        seen = {o.name for o in bpy.data.objects}
+        text = sys.modules[root.__name__ + ".panelgap"].SURFCORE_OT_panel_gap._edge(None, [(c, bpy.data.objects[json.loads(c["sc_cos"])["surface"]]) for c in cos])
+        res = bpy.ops.surfcore.panel_gap('EXEC_DEFAULT', **{**_crease_base(), "measure_along": "SURFACE"})
+        info["refused"] = sorted(res)[0], text, len([o for o in bpy.data.objects if o.name not in seen])
+        ok = info["two"]["ok"] and info["two"]["met"] == 16 and info["closeouts"] == 3 and info["refused"][0] == "CANCELLED" and "angle of" in text and info["refused"][2] == 0
+        check("Panel Gap over two sharp edges in one run, with closeouts; along the panel it is refused with the angle", ok, info)
+    finally:
+        for o in [o for o in bpy.data.objects if o.name not in names]:
+            bpy.data.objects.remove(o)
+
+
+def t_panel_gap_crease_closed():
+    """Panel Gap along a closed line that crosses a sharp edge twice, and over an edge without Single Span."""
+    names, info = {o.name for o in bpy.data.objects}, {}
+    try:
+        P = _crease_plates("cn", (0.1, -0.2), 11700)
+        plain = _crease_run(names, P, _sw_curve("cmp", lambda t: (100 + 5 * t, 11712 + 95 * t, 60)), {**_crease_base(), "single_span": False})[1]
+        info["spans free"] = {**_creased(plain), "n": len(plain)}
+        q = math.sqrt(0.5)
+        ring = ce.new_curve(ctx, "SMOKE_sw_cmr", (2, [0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 4], [((50 + 32 * x) * k, (11760 + 32 * y) * k, 60 * k) for x, y in (
+            (0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1))], [1.0, q] * 4 + [1.0]))
+        ring = _crease_run(names, P, ring, _crease_base())[1]
+        info["closed"] = _creased(ring)
+        free = info["spans free"]
+        ok = free["n"] == 8 and free["met"] == 8 and max(v[x] for v in free.values() if isinstance(v, dict) for x in ("panel", "wall")) < 0.1 \
+            and info["closed"]["ok"] and info["closed"]["met"] == 16
+        check("Panel Gap over a sharp edge: a closed line that crosses it twice, and without Single Span", ok, info)
+    finally:
+        for o in [o for o in bpy.data.objects if o.name not in names]:
+            bpy.data.objects.remove(o)
+
+
 def t_query_edit_tooled():
     """Query Edit of Panel Gap with its options for tooled parts and of Project with Single Span."""
     def build(new):
@@ -17797,6 +17931,17 @@ def t_query_edit_tooled():
                 primary_parting_angle=3.0, secondary_parting_angle=3.0)
         return [(g[0], {"gap": 3.2 * k}), (cos, {"single_degree": 4})]
     _qe_group("Panel Gap for tooled parts, Project Single Span", build)
+
+
+def t_query_edit_crease():
+    """Query Edit of a Panel Gap over a sharp edge between two panels."""
+    def build(new):
+        A, B = _crease_plates("cq", (0.1, -0.25), 11900)
+        line = _sw_curve("cql", lambda t: (45 + 20 * t, 11915 + 90 * t, 60))
+        cos = new("project", [line, A, B], direction="Z")
+        g = new("panel_gap", [*cos, A, B], **_crease_base())
+        return [(g[0], {"gap": 3.2 * k})]
+    _qe_group("Panel Gap over a sharp edge", build)
 
 
 def t_panel_gap_closed():
@@ -33194,6 +33339,213 @@ def t_fillet_build_theoretical_alias():
           "and Circular): section CVs within 0.002 mm (Build Theoretical's inner CVs 0.05 mm)", worst < 2e-3, res)
 
 
+def _twisted_fillet(ref_tag, variable, floor="K"):
+    """(floor, wall, options) of a case of alias_check/fillet_variable_sections_2027.json: a wall leaning from -20 to +20 degrees on a
+    floor that is flat (T) or curved both ways (K)."""
+    t, lin = np.tan(np.radians(20)), [0, 0, 1, 1]
+    if ref_tag[0] == "T":
+        F = (1, 1, lin, lin, 2, 2, [(500, 0, 0), (500, 300, 0), (800, 0, 0), (800, 300, 0)])
+    else:
+        F = (2, 3, [0, 0, 0, 1, 1, 1], [0, 0, 0, 0, 1, 1, 1, 1], 3, 4,
+             [q for x, z in ((500, 30), (650, 0), (800, -20)) for q in ((x, 0, z), (x, 100, z + 30), (x, 200, z - 10), (x, 300, z))])
+    W = (1, 1, lin, lin, 2, 2, [(700 + 50 * t, 0, -50), (700 - 50 * t, 300, -50), (700 - 100 * t, 0, 100), (700 + 100 * t, 300, 100)])
+    obs = []
+    for name, s in (("SMOKE_ftw_floor", F), ("SMOKE_ftw_wall", W)):
+        ob = root.create_cage(name, (*s[:6], [tuple(float(c) * k for c in q) for q in s[6]], None), [ctx.collection])
+        root.rebuild_display(ob)
+        obs.append(ob)
+    ctx.view_layer.update()
+    kind, sec = ref_tag.split("_")[1], ref_tag.split("_")[-1]
+    names = {"Tangent": "G1_TANGENT", "Circular": "G1_CIRCULAR", "Curvature": "G2_CURVATURE", "G3Curvature": "G3_CURVATURE",
+             "Chamfer": "G0_CHAMFER", "Lead": "LEAD", "CurvatureArc": "CURVATURE_ARC", "Bias": "BIAS", "CurvatureSide1": "G2_CURVATURE"}
+    o = {"trim_type": "OFF", "variable": variable, "variable_section" if variable else "section": names[sec],
+         "form": 1.0 if kind == "radius" else 0.5}
+    if kind in ("radius", "center"):
+        o["variable_specify" if variable else "specify"] = kind.upper()
+        o.update({"radius": 5 * k, "end_radius": 5 * k} if variable else {"center_radius" if kind == "center" else "radius": 5 * k})
+    else:
+        o.update(construction={"Arc": "ARC_CHORD", "Theo": "BUILD_THEO"}[kind], chordal_type={"Chord": "CHORD", "TanLen": "TANGENT"}[ref_tag.split("_")[2]])
+        o.update({"radius": 8 * k, "end_radius": 8 * k} if variable else {"chord_distance": 8 * k})
+    if sec in ("Lead", "Bias"):
+        o["knee_ratio"] = 1.0 if kind == "Theo" else 0.5
+    if sec == "CurvatureSide1":
+        o["curvature"] = "SIDE1"
+    return obs[0], obs[1], o
+
+
+def _drop(obs):
+    for o in obs:
+        if o.name in bpy.data.objects:
+            for ch in list(o.children):
+                bpy.data.objects.remove(ch)
+            bpy.data.objects.remove(o)
+
+
+def t_fillet_twisted_alias():
+    """Surface Fillet between a wall that leans from -20 to +20 degrees and a flat or curved floor against Alias 2027.1
+    (alias_check/fillet_variable_sections_2027.json, 2026-12-23): Center Radius held at every station (one ball for the whole fillet was
+    1.94 mm off), Build Theoretical with every Section Type, as many CV rows along as Alias at most (the chamfer took 29). Alias
+    fits its surfaces within about 0.01 mm. Curvature-Arc: near its ends only (between them, where the corner stops having an arc, the
+    section turns sharply and Alias' 4 spans round that off)."""
+    tree = os.environ.get("SC_TREE") or os.path.join(os.path.expanduser("~"), "Documents", "surfcore")
+    with open(os.path.join(tree, "alias_check", "fillet_variable_sections_2027.json"), encoding="utf-8") as f:
+        ref = json.load(f)["cases"]
+    res, bad = {}, []
+    for tag, variable, tol in (("K_center_Curvature", False, 0.03), ("K_center_Curvature", True, 0.03), ("K_radius_Chamfer", False, 0.01),
+                               ("T_Theo_TanLen_Curvature", False, 0.001), ("K_Theo_Chord_Curvature", True, 0.015),
+                               ("K_Theo_Chord_G3Curvature", False, 0.015), ("K_Theo_Chord_Chamfer", False, 0.015),
+                               ("K_Theo_Chord_Lead", False, 0.015), ("K_Theo_Chord_Bias", False, 0.015),
+                               ("K_Theo_Chord_CurvatureSide1", False, 0.015), ("K_Theo_Chord_CurvatureArc", False, 0.05)):
+        du, dv, nu, nv, ku, P = ref[tag]
+        P = np.array(P).reshape(-1, nv, 3) / 1e4
+        F, W, o = _twisted_fillet(tag, variable)
+        new = []
+        try:
+            pick([F, W])
+            r, new = _new_surface(bpy.ops.surfcore.surface_fillet, **o)
+            G = st.surface_world(new[0].name) if r == {'FINISHED'} and len(new) == 1 else None
+            if G is None or (G[0], G[1], G[5]) not in ((du, dv, nv), (dv, du, nu)) and (G[1], G[0], G[4]) != (du, dv, nv):
+                got = (str(r), len(new), G and (G[0], G[1], G[4], G[5]))
+                off, rows = 1e9, 99
+            else:
+                rows = G[4] if G[5] == nv and G[0] == du else G[5]
+                kv = [0.0] * (dv + 1) + ([1 / 3, 2 / 3] if tag.endswith("Arc") else []) + [1.0] * (dv + 1)
+                if len(P) == 2:                                # the sections at the two ends, as curves
+                    X = []
+                    for q in (P[0], P[-1]):
+                        c = (dv, kv, [tuple(map(float, x * k)) for x in q], None)
+                        X += [sc.curve_eval(c, i / 8, 0)[0] for i in range(9)]
+                else:
+                    a, b = ku[0], ku[-1]
+                    A = (du, dv, [a] + ku + [b], kv, nu, nv, [tuple(map(float, q * k)) for q in P.reshape(-1, 3)], None)
+                    along = (0.03, 0.2, 0.97) if tag.endswith("Arc") else np.linspace(0.03, 0.97, 13)
+                    X = sc.surface_eval(A, [(a + (b - a) * x, y) for x in along for y in np.linspace(0, 1, 7)])[0]
+                off = max(sc.surface_closest(G, tuple(map(float, x)))[2] for x in X) / k
+                got = (round(off, 4), rows)
+            res[tag + (" variable" if variable else "")] = got
+            if off > tol or rows > nu and not tag.endswith("Arc"):
+                bad.append(tag)
+        finally:
+            _drop(new + [F, W])
+    check("Surface Fillet, leaning wall on a curved floor as Alias 2027.1: Center Radius with G2 Curvature 0.03 mm, Build Theoretical "
+          "with G2, G3, Side 1, Chamfer, Lead, Bias 0.015 mm (Curvature-Arc near its ends 0.05 mm), no more CV rows than Alias", not bad, (bad, res))
+
+
+def t_fillet_theoretical_sections_sets():
+    """Build Theoretical with the G2 Curvature, G0 Chamfer and Curvature-Arc sections where the wall is two surfaces: the same place
+    as with the wall in one piece (plain geometry); its history follows the wall as if built there; Query Edit's stored options
+    build it again."""
+    hi = sys.modules[M + ".history"]
+    res, bad = {}, []
+    for sec, extra in (("G2_CURVATURE", {}), ("G0_CHAMFER", {}), ("CURVATURE_ARC", {"form": 1.0})):
+        F, W, o = _twisted_fillet("T_Theo_Chord_Curvature", False)
+        o.update(section=sec, **extra)
+        obs = [F, W]
+        try:
+            S = st.surface_world(W.name)
+            parts = sc.surface_split(S, "v", 0.4) if hasattr(sc, "surface_split") else None
+            if parts is None:
+                P = [np.array(q) for q in S[6]]
+                mid = [P[0] + 0.4 * (P[1] - P[0]), P[2] + 0.4 * (P[3] - P[2])]
+                parts = [(1, 1, S[2], S[3], 2, 2, [tuple(map(float, q)) for q in qs], None)
+                         for qs in ((P[0], mid[0], P[2], mid[1]), (mid[0], P[1], mid[1], P[3]))]
+            halves = []
+            for i, p in enumerate(parts):
+                ob = root.create_cage(f"SMOKE_ftw_half{i}", p, [ctx.collection])
+                root.rebuild_display(ob)
+                halves.append(ob)
+            obs += halves
+            ctx.view_layer.update()
+            pick([F, W])
+            r1, one = _new_surface(bpy.ops.surfcore.surface_fillet, **o)
+            obs += one
+            r2, two = _new_surface(bpy.ops.surfcore.surface_fillet, set_a=json.dumps([F.name]), set_b=json.dumps([h.name for h in halves]), **o)
+            obs += two
+
+            def apart(names, base):
+                """Largest distance (mm) of the surfaces `names` from the surface `base`."""
+                worst = 0.0
+                for n in names:
+                    G = st.surface_world(n)
+                    (u0, u1), (v0, v1) = (G[2][0], G[2][-1]), (G[3][0], G[3][-1])
+                    X = sc.surface_eval(G, [(u0 + (u1 - u0) * a, v0 + (v1 - v0) * b) for a in np.linspace(0, 1, 9) for b in np.linspace(0, 1, 9)])[0]
+                    worst = max(worst, max(sc.surface_closest(base, tuple(x))[2] for x in X) / k)
+                return round(worst, 4)
+            row = {"built": (r1 == {'FINISHED'}, len(one), r2 == {'FINISHED'}, len(two))}
+            if len(one) == 1 and len(two) >= 1:
+                row["sets"] = apart([q.name for q in two], st.surface_world(one[0].name))
+                # Query Edit: the stored options again, 1 mm longer, then back
+                rec = json.loads(one[0][hi.TOOL_KEY])
+                was = st.surface_world(one[0].name)
+                data = {"ob": one[0].name, "first": False, "gone": rec.get("gone", []), **{q: rec.get(q) for q in ("obs", "edges", "order", "where")}}
+                call = hi.to_call(rec["op"], rec["options"])
+                row["options"] = (call.get("section"), call.get("construction"))
+                bpy.ops.surfcore.surface_fillet('EXEC_DEFAULT', sc_reopen=json.dumps(data), **{**call, "chord_distance": 9 * k})
+                row["longer"] = apart([one[0].name], was)
+                bpy.ops.surfcore.surface_fillet('EXEC_DEFAULT', sc_reopen=json.dumps(data), **{**call, "chord_distance": 8 * k})
+                row["back"] = apart([one[0].name], was)
+                # the wall moved: the fillet follows, as one built there
+                W.location.x += 15 * k
+                ctx.view_layer.update()
+                st.update_builds_using([W.name])
+                pick([F, W])
+                r3, fresh = _new_surface(bpy.ops.surfcore.surface_fillet, **o)
+                obs += fresh
+                row["moved"] = (apart([one[0].name], was), apart([one[0].name], st.surface_world(fresh[0].name)) if fresh else None)
+                if not (row["sets"] < 0.02 and row["options"] == (sec, "BUILD_THEO") and 0.3 < row["longer"] < 2 and row["back"] < 1e-4
+                        and row["moved"][0] > 5 and row["moved"][1] is not None and row["moved"][1] < 1e-3):
+                    bad.append(sec)
+            else:
+                bad.append(sec)
+            res[sec] = row
+        finally:
+            _drop(obs)
+    check("Surface Fillet Build Theoretical with G2 Curvature, Chamfer and Curvature-Arc: a wall in two pieces gives the same place (0.02 mm), "
+          "Query Edit and history (wall moved) as built fresh", not bad, (bad, res))
+
+
+def t_fillet_center_rule_alias():
+    """Surface Fillet's Center Radius on curved inputs (alias_check/fillet_center_radius_2027.json, a plane and a pipe R 50 running along each other):
+    G1 Tangent, G2 and G3 Curvature, both sides or one side matched, several sizes, Form Factors and corners: every section CV within 0.0005 mm of
+    Alias 2027.1's; G3 also with a given ball radius."""
+    tree = os.environ.get("SC_TREE") or os.path.join(os.path.expanduser("~"), "Documents", "surfcore")
+    with open(os.path.join(tree, "alias_check", "fillet_center_radius_2027.json"), encoding="utf-8") as fh:
+        ref = json.load(fh)["sections"]
+    kinds = {"Curvature": ("G2_CURVATURE", "BOTH"), "CurvatureSide1": ("G2_CURVATURE", "SIDE1"), "Tangent": ("G1_TANGENT", "BOTH"),
+             "G3Curvature": ("G3_CURVATURE", "BOTH"), "G3CurvatureSide1": ("G3_CURVATURE", "SIDE1")}
+    want = [("Curvature", "Center", 4, 0.5), ("Curvature", "Center", 8, 1.0), ("CurvatureSide1", "Center", 6, 0.5), ("Tangent", "Center", 4, 0.5),
+            ("G3Curvature", "Center", 4, 0.5), ("G3Curvature", "Radius", 10, 0.5), ("G3CurvatureSide1", "Center", 4, 0.5)]
+    w = math.sqrt(0.5)
+    ring = [(1, 0, 1), (1, 1, w), (0, 1, 1), (-1, 1, w), (-1, 0, 1), (-1, -1, w), (0, -1, 1), (1, -1, w), (1, 0, 1)]
+    pipe = (2, 1, [0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0], [0.0, 0.0, 1.0, 1.0], 9, 2,
+            [(50.0 * x, 50.0 * y, z) for x, y, _ in ring for z in (0.0, 100.0)], [q for *_, q in ring for _ in range(2)])
+    off = {}
+    for cz in (0, 25):
+        for kind, how, size, form in want:
+            row = np.array(next(q["cvs"] for q in ref if (q["cz"], q["section"], q["specify"], q["size"], q["form"]) == (cz, kind, how, size, form)))
+            a = _sw_surface("plane", (1, 1, [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 1.0, 1.0], 2, 2, [(x, y, 0.0) for x in (0.0, 200.0) for y in (0.0, 100.0)], None))
+            b = _sw_surface("pipe", (*pipe[:6], [(x, z, cz + y) for x, y, z in pipe[6]], pipe[7]))
+            section, side = kinds[kind]
+            size_of = dict(specify="CENTER", center_radius=size * k) if how == "Center" else dict(specify="RADIUS", radius=size * k)
+            # (the pick order says which side is the first; the side of the plane where Alias built it)
+            for o in ctx.selected_objects:
+                o.select_set(False)
+            ctx.view_layer.update()
+            pick([a, b])
+            r, new = _new_surface(bpy.ops.surfcore.surface_fillet, section=section, curvature=side, form=form, trim_type="OFF", flip_a=cz == 0, **size_of)
+            tag = f"{cz} {kind} {how} {size} {form}"
+            off[tag] = str(r)
+            if len(new) == 1:
+                F = st.surface_world(new[0].name)
+                G = np.array(F[6]).reshape(F[4], F[5], 3)[:, :, [0, 2]] / k
+                rows = [h for g in (G[0], G[:, 0]) if len(g) == len(row) for h in (g, g[::-1])]
+                off[tag] = round(min([float(abs(h - row).max()) for h in rows] or [9.0]), 6)
+            for o in [a, b] + new:
+                bpy.data.objects.remove(o, do_unlink=True)
+    check("Surface Fillet Center Radius on curved inputs as Alias: G1, G2, G3, one or both sides matched, every CV within 0.0005 mm",
+          all(isinstance(x, float) and x < 5e-4 for x in off.values()), off)
+
+
 def t_fillet_curved_radius_alias():
     """Surface Fillet, Construction Type Radius, on a curved floor as Alias 2027.1 (alias_check/FILLET_2027.md): floor
     degree 2 (z = 120 t (1 - t), x 5500 .. 5800), wall at x 5700. G1 Tangent Center Radius 5 (Form 0.5), G1 Circular
@@ -33218,6 +33570,18 @@ def t_fillet_curved_radius_alias():
         ("G2 TO10", dict(section="G2_CURVATURE", specify="RADIUS", radius=10 * k),
          [(5688.96646, 27.97549), (5694.18664, 27.43305), (5698.09141, 26.93647), (5700, 28.73742), (5700, 32.67364),
           (5700, 37.92193)]),
+        ("G2 CR5", dict(section="G2_CURVATURE", specify="CENTER", center_radius=5 * k),
+         [(5685.53847, 28.31602), (5692.38712, 27.66698), (5697.51443, 27.02472), (5700, 29.42512), (5700, 34.5925),
+          (5700, 41.47185)]),
+        ("G2 CR10 form 1", dict(section="G2_CURVATURE", specify="CENTER", center_radius=10 * k, form=1.0),
+         [(5680.89129, 28.72764), (5687.89108, 28.15102), (5694.88877, 27.41125), (5700, 32.26677), (5700, 39.30346),
+          (5700, 46.32696)]),
+        ("G2 CR3 form 0.3", dict(section="G2_CURVATURE", specify="CENTER", center_radius=3 * k, form=0.3),
+         [(5688.62834, 28.01047), (5694.73266, 27.38167), (5698.68714, 26.85011), (5700, 28.14425), (5700, 32.1343),
+          (5700, 38.27091)]),
+        ("G2 CR10", dict(section="G2_CURVATURE", specify="CENTER", center_radius=10 * k),
+         [(5671.83783, 29.36415), (5685.27429, 28.58168), (5695.33501, 27.39401), (5700, 32.34422), (5700, 42.47481),
+          (5700, 55.93402)]),
     ]
     res, worst = {}, 0.0
     for tag, kw, want in cases:
@@ -33228,7 +33592,7 @@ def t_fillet_curved_radius_alias():
         new = []
         try:
             pick([F, W])
-            r, new = _new_surface(bpy.ops.surfcore.surface_fillet, construction="RADIUS", form=0.5, trim=False, **kw)
+            r, new = _new_surface(bpy.ops.surfcore.surface_fillet, construction="RADIUS", trim=False, **{"form": 0.5, **kw})
             if r == {'FINISHED'} and len(new) == 1:
                 S = st.surface_world(new[0].name)
                 G = np.array(S[6]).reshape(S[4], S[5], 3) / k
@@ -46875,6 +47239,10 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Panel gap closed curve", t_panel_gap_closed),
     ("Panel Gap tooled", t_panel_gap_tooled),
     ("Panel Gap tooled alone", t_panel_gap_tooled_alone),
+    ("Panel Gap crease", t_panel_gap_crease),
+    ("Panel Gap crease more", t_panel_gap_crease_more),
+    ("Panel Gap crease closed", t_panel_gap_crease_closed),
+    ("Query Edit crease", t_query_edit_crease),
     ("Project Single Span", t_project_single_span),
     ("STEP close trim points", t_step_close_trim_points),
     ("Query Edit tooled gap", t_query_edit_tooled),
@@ -47015,7 +47383,10 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Chamfer crown", t_chamfer_crown),
     ("Chamfer crown Alias", t_chamfer_crown_alias),
     ("Fillet Build Theoretical Alias", t_fillet_build_theoretical_alias),
+    ("Fillet twisted Alias", t_fillet_twisted_alias),
+    ("Fillet theoretical sections sets", t_fillet_theoretical_sections_sets),
     ("Fillet curved radius Alias", t_fillet_curved_radius_alias),
+    ("Fillet Center Radius rule Alias", t_fillet_center_rule_alias),
     ("Fillet sections Alias", t_fillet_sections_alias),
     ("Combine smooth", t_combine_smooth),
     ("Profile blend G2", t_profile_blend_g2),

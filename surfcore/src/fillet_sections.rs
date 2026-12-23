@@ -88,7 +88,11 @@ fn arc_legs(range: f64) -> P2 {
 /// G2 Curvature section with the same contacts and Form Factor; P3 (and its mirror P4) makes the curvature at t = 0.4
 /// and 0.6 the same. Where no P3 does, Alias comes as near as it can; P3 never goes beyond the line from P2 to P5.
 pub fn curvature_arc_shape(form: f64, range: f64, theta: f64) -> (Vec<P2>, f64) {
-    let radius = crate::build::shape_mid_radius(&crate::build::curvature_shape(form.clamp(0.1, 2.0), 2, theta), theta);
+    arc_shape_of_radius(crate::build::shape_mid_radius(&crate::build::curvature_shape(form.clamp(0.1, 2.0), 2, theta), theta), range, theta)
+}
+
+/// [`curvature_arc_shape`] for a middle `radius` of curvature (contact distance 1).
+fn arc_shape_of_radius(radius: f64, range: f64, theta: f64) -> (Vec<P2>, f64) {
     let (p1, p2) = arc_legs(range);
     // P3 = (x, y) by w = x - y and s = x + y; the section turns clockwise: curvature -1 / radius
     let oblique = |w: f64, s: f64| {
@@ -148,38 +152,45 @@ pub fn curvature_arc_shape(form: f64, range: f64, theta: f64) -> (Vec<P2>, f64) 
     (oblique(w, sum(w)).to_vec(), 1.0 + off(w))
 }
 
-/// The Curvature-Arc section between the contacts `fa`, `fb` (`d` from the corner of the tangent lines along the unit
+/// The Curvature-Arc section between the contacts `fa`, `fb` (`arms` from the corner of the tangent lines along the unit
 /// directions `ta`, `tb`), with the surfaces' curvature vectors `ka`, `kb` along the section; `base` = the G2 Curvature
 /// section there, whose middle curvature it takes (as Alias, also on curved surfaces). A curved side's third CV leaves
 /// its tangent line by 5/2 |k| arm^2 (G2; as Alias). There Alias' two ends differ in length by 1 .. 2 % by a rule not
 /// found; here both keep the planar distances, the curvature at t = 0.4, 0.5 and 0.6 is the arc's as in Alias
 /// (measured: the curves within 0.041 and 0.011 mm at radius 10 mm, floor radius 200 mm).
 #[allow(clippy::too_many_arguments)]
-pub fn curvature_arc_section(form: f64, range: f64, fa: Vec3, fb: Vec3, ta: Vec3, tb: Vec3, d: f64, ka: Vec3, kb: Vec3, base: &NurbsCurve) -> Result<NurbsCurve, Error> {
-    let corner = (fa + ta * d + fb + tb * d) * 0.5;
+pub fn curvature_arc_section(form: f64, range: f64, fa: Vec3, fb: Vec3, ta: Vec3, tb: Vec3, arms: (f64, f64), ka: Vec3, kb: Vec3, base: &NurbsCurve) -> Result<NurbsCurve, Error> {
+    let d = 0.5 * (arms.0 + arms.1);
+    let corner = (fa + ta * arms.0 + fb + tb * arms.1) * 0.5;
     let ex = -ta;
     let ey = (-tb - ex * ex.dot(-tb)).normalized(1e-12).ok_or_else(|| Error::Invalid("degenerate fillet section".into()))?;
     let theta = ex.dot(-tb).clamp(-1.0, 1.0).acos();
-    let (shape, ratio) = curvature_arc_shape(form, range, theta);
+    let curved = ka.norm().max(kb.norm()) * d > 1e-9;
+    // (on curved inputs the flat shape of the curved G2 section's own middle radius, not of the flat one's: from there P3 and P4 have
+    // next to nothing left to do)
+    let middle = || {
+        let b = base.derivatives(0.5, 2);
+        curvature((b[1].dot(ex), b[1].dot(ey)), (b[2].dot(ex), b[2].dot(ey)))
+    };
+    let (shape, ratio) = if curved { arc_shape_of_radius(1.0 / (middle().abs() * d), range, theta) } else { curvature_arc_shape(form, range, theta) };
     let mut p = [(0.0, 0.0); 8];
     for (q, &s) in p.iter_mut().zip(&shape) {
-        let (x, y) = plane(s, theta);
-        *q = (x * d, y * d);
+        *q = plane((s.0 * arms.0, s.1 * arms.1), theta);
     }
-    if ka.norm().max(kb.norm()) * d > 1e-9 {
-        let lift = 2.5 * (2.0 / 9.0 * d).powi(2);
-        p[2] = add(p[2], (ka.dot(ex), ka.dot(ey)), lift);
-        p[5] = add(p[5], (kb.dot(ex), kb.dot(ey)), lift);
-        let b = base.derivatives(0.5, 2);
-        let k = curvature((b[1].dot(ex), b[1].dot(ey)), (b[2].dot(ex), b[2].dot(ey)));
+    if curved {
+        let lift = |arm: f64| 2.5 * (2.0 / 9.0 * arm).powi(2);
+        p[2] = add(p[2], (ka.dot(ex), ka.dot(ey)), lift(arms.0));
+        p[5] = add(p[5], (kb.dot(ex), kb.dot(ey)), lift(arms.1));
+        let k = middle();
         let want = [k * ratio, k, k * ratio];
-        // P3, P4: the least change that gives the three curvatures (damped Gauss-Newton)
+        // P3, P4: the least change that gives the three curvatures. The middle one holds; the outer two give way where only a long
+        // way round would reach them: a corner with no arc has them at their largest, there they hardly answer to P3 at all (they
+        // ran 0.9 mm off at a contact distance of 8 mm, 2026-12-23)
         let res = |p: &[P2; 8]| -> [f64; 3] { std::array::from_fn(|j| arc_curvature(p, j) / want[j] - 1.0) };
-        for _ in 0..40 {
+        let start = [p[3].0, p[3].1, p[4].0, p[4].1];
+        let (weight, stay) = ([1.0, 1e6, 1.0], 3e-3 / (d * d));
+        for _ in 0..60 {
             let r = res(&p);
-            if r.iter().all(|x| x.abs() < 1e-12) {
-                break;
-            }
             let h = 1e-6 * d;
             let col = |v: usize| {
                 let moved = |s: f64| {
@@ -191,22 +202,19 @@ pub fn curvature_arc_section(form: f64, range: f64, fa: Vec3, fb: Vec3, ta: Vec3
                 [(a[0] - b[0]) / (2.0 * h), (a[1] - b[1]) / (2.0 * h), (a[2] - b[2]) / (2.0 * h)]
             };
             let jac: [[f64; 3]; 4] = std::array::from_fn(col);
-            let mut m = vec![vec![0.0; 3]; 3];
-            for (i, row) in m.iter_mut().enumerate() {
-                for (j, x) in row.iter_mut().enumerate() {
-                    *x = jac.iter().map(|c| c[i] * c[j]).sum();
-                }
-            }
-            let damp = 1e-7 * (m[0][0] + m[1][1] + m[2][2]);
-            for (i, row) in m.iter_mut().enumerate() {
-                row[i] += damp;
-            }
-            let Some(y) = crate::arc::solve_small(m, r.iter().map(|x| -x).collect()) else { break };
-            let dz: [f64; 4] = std::array::from_fn(|v| (0..3).map(|i| jac[v][i] * y[i]).sum());
+            let now = [p[3].0, p[3].1, p[4].0, p[4].1];
+            let m: Vec<Vec<f64>> = (0..4)
+                .map(|i| (0..4).map(|k| (0..3).map(|c| weight[c] * jac[i][c] * jac[k][c]).sum::<f64>() + if i == k { stay } else { 0.0 }).collect())
+                .collect();
+            let rhs: Vec<f64> = (0..4).map(|i| -(0..3).map(|c| weight[c] * jac[i][c] * r[c]).sum::<f64>() - stay * (now[i] - start[i])).collect();
+            let Some(dz) = crate::arc::solve_small(m, rhs) else { break };
             let len = dz.iter().map(|x| x * x).sum::<f64>().sqrt();
             let f = (0.05 * d / len.max(1e-300)).min(1.0);
             p[3] = add(p[3], (dz[0], dz[1]), f);
             p[4] = add(p[4], (dz[2], dz[3]), f);
+            if len < 1e-10 * d {
+                break;
+            }
         }
     }
     let mut pts: Vec<Vec3> = p.iter().map(|q| corner + ex * q.0 + ey * q.1).collect();

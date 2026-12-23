@@ -241,4 +241,28 @@ Radius (5.0000 / 10.0000 / 3.0000), but its arms are evenly stepped at a slightl
 1.00376 (1.0), 0.30041 (0.3), so the ball differs from Surfcore's (which keeps the Form Factor and solves the ball):
 contacts 0.04 (CR 5), 0.04 (CR 10, Form 1), 0.007 (CR 3, Form 0.3), 0.18 mm (CR 10, Form 0.5) off. Not found: the
 planar relation centre radius -> ball at some corner angle (the angles that would give Alias' balls, 79.4 .. 81.7
-degrees, are not a fixed angle of the inputs). Rule open.
+degrees, are not a fixed angle of the inputs). Solved below (2026-12-23).
+
+## Center Radius with G2 Curvature: the rule (2026-12-23)
+
+Data: `fillet_center_radius_2027.json`: a plane and a cylinder R 50 running along each other (the section is the same everywhere, so no fit noise), corner 90 and 60
+degrees, Center Radius 0.5 .. 12, Form Factor 0.25 .. 1.0, both sides matched or one; and a pipe R 20 on a pipe R 50. T = the UI's Center Radius:
+1. R = T / Form Factor (the API's `radius`). The ball of radius R rolls between the inputs; its G2 section (with the inputs' curvature there) has some radius
+   of curvature r at its middle, t = 0.5.
+2. The fillet's ball is R x T / r. (One step only: on flat inputs that is the answer already.)
+3. At the contacts of that ball the Form Factor is changed until the section's smallest radius of curvature is T. That is the 0.5023 / 0.5037 seen before.
+All CVs of 29 sections within 0.00002 mm. (Form Factor 0.25 at 90 degrees was outside the script's own search of the arms.)
+G1 Tangent and G3 Curvature follow the same rule. In Radius mode the form is kept.
+
+G3 Curvature on curved inputs (both sides or one side matched; Radius and Center Radius): the arms on each side are a, then evenly stepped down to form x a
+across the corner (form 0.5: 1, 5/6, 2/3, 1/2), and keep these lengths; the second CV leaves the tangent line by 7/6 |k| a^2 (degree 7), the third
+stands where the section also has the surface's change of curvature along it. a is solved so that the arm across the corner is form x a.
+
+Limit in Surfcore: where the Form Factor would differ by more than 0.2 x form along one fillet (a pipe R 20 inside a pipe R 50 from 4.5 mm on: 0.5 .. 0.66,
+within a few degrees), the former way is used, which holds the radius at the given form; the rule left a kink of 9 degrees at the ring's seam there. Alias is
+recorded up to a spread of 0.18 (4 mm).
+
+Surfcore with this (core `center_ball`, `center_form`, `curvature_section_g3`): the 62 sections of the file: G2 within 0.000012, G3 within 0.000022, G1
+within 0.00015 mm (its table). Before: G2 up to 0.47, G3 up to 3.5, G1 up to 0.0057 mm. Every station has its own ball and form, so the radius also
+holds between stations (pipe R 20 on a pipe R 50, 4 mm, outer side: 3.57 .. 4.05 before, 3.998 .. 4.004 now; the surface within 0.028 / 0.078 mm of Alias',
+1.21 before; the other pipe cases within 0.002 .. 0.05 mm, Alias' own radius there is up to 0.002 mm off).

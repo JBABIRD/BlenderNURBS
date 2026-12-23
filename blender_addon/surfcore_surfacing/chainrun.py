@@ -61,12 +61,12 @@ def _ends(sc, c):
     return out
 
 
-def link(sc, curves):
-    """The curves as runs [([(index, reversed)], closed)]: joined end to end and tangent (chain_of's tolerances). Where
-    several go on, the first of them in the list."""
+def link(sc, curves, angle=ANGLE):
+    """The curves as runs [([(index, reversed)], closed)]: joined end to end and tangent (chain_of's tolerances; angle: up to so many
+    degrees apart). Where several go on, the first of them in the list."""
     E = [_ends(sc, c) for c in curves]
     size = max([1e-6] + [float(np.ptp(np.array(c[2], dtype=np.float64), axis=0).max()) for c in curves])
-    cos = math.cos(math.radians(ANGLE))
+    cos = math.cos(math.radians(angle))
 
     def meets(a, b):
         return np.linalg.norm(a[0] - b[0]) <= 1e-4 * size and float(a[1] @ -b[1]) >= cos
@@ -136,9 +136,9 @@ def surface_of(context, crv_ob, surfs, search=False):
     return next((o for o in [*surfs, *more] if _lies_on(sc, w, o, _tol())), None)
 
 
-def picked_runs(context, curves, surfs, chain):
+def picked_runs(context, curves, surfs, chain, angle=ANGLE):
     """The picked curves with what Chain Select adds, as runs of two or more: ([[(curve, its surface)]], the picked curves
-    that are in none of them)."""
+    that are in none of them). angle: see link."""
     from . import sc
     from .surfedit import COS_KEY
     from .surftools import curve_world
@@ -154,7 +154,7 @@ def picked_runs(context, curves, surfs, chain):
             if of[c] is not None:
                 cand.append(c)
     runs, used = [], set()
-    for members, _closed in link(sc, [curve_world(c) for c in cand]):
+    for members, _closed in link(sc, [curve_world(c) for c in cand], angle):
         obs = [cand[i] for i, _r in members]
         if len(obs) > 1 and any(c in curves for c in obs):
             runs.append([(c, of[c]) for c in obs])
@@ -162,19 +162,27 @@ def picked_runs(context, curves, surfs, chain):
     return runs, [c for c in curves if c not in used]
 
 
-def base_spec(tool, run, others=(), **more):
-    """The history of what is built from a run [(curve, surface)]; `others`: further surfaces its contacts may lie on.
-    Every piece adds its "k" (the member; None: one surface for all)."""
+SHARP = 60.0            # degrees: a run over sharp edges (Panel Gap, gapcrease.py) may turn so much at each
+
+
+def base_spec(tool, run, others=(), crease=False, **more):
+    """The history of what is built from a run [(curve, surface)]; `others`: further surfaces its contacts may lie on. Every piece adds
+    its "k" (the member; None: one surface for all). crease: the run goes over sharp edges ("part": which stretch between them each
+    curve belongs to)."""
     from . import sc
     from .importing import TRIM_KEY
     from .surfedit import sworld
     from .surftools import curve_world
     surfs = list(dict.fromkeys([s for _c, s in run] + list(others)))
     R = Run(sc, [curve_world(c) for c, _s in run], [sworld(s) for s in surfs], [surfs.index(s) for _c, s in run],
-            names=[c.name for c, _s in run])
-    order = [m.idx for m in R.members]
+            names=[c.name for c, _s in run], angle=SHARP if crease else ANGLE)
+    order, more_run = [m.idx for m in R.members], {}
+    if crease:
+        from .gapcrease import parts_of
+        part = {m.idx: i for i, p in enumerate(parts_of(R)[0]) for m in p.members}
+        more_run = {"crease": True, "part": [part[i] for i in order]}
     return {"tool": tool, "curves": [run[i][0].name for i in order], "surfaces": [s.name for s in surfs],
-            "run": {"of": [surfs.index(run[i][1]) for i in order], "flags": [[bool(m.rev), m.sign < 0] for m in R.members]},
+            "run": {"of": [surfs.index(run[i][1]) for i in order], "flags": [[bool(m.rev), m.sign < 0] for m in R.members], **more_run},
             "loops": {s.name: json.loads(s[TRIM_KEY])["loops"] if TRIM_KEY in s else None for s in surfs}, **more}
 
 
@@ -251,10 +259,10 @@ class Run:
     """The run of `curves` (CurveT in any order), curve i on surface of[i] of `surfs`. flags: [(reversed, normal turned)]
     per curve as the history keeps it; without it most of the length decides (names: which counts when alike)."""
 
-    def __init__(self, sc, curves, surfs, of, loops=None, flags=None, names=None):
+    def __init__(self, sc, curves, surfs, of, loops=None, flags=None, names=None, angle=ANGLE):
         self.sc, self.set = sc, SurfaceSet(sc, surfs, loops)
-        self.here, self.only = 0.0, None
-        runs = link(sc, curves)
+        self.here, self.only, self.before, self.after = 0.0, None, None, None     # (before, after: see gapcrease.parts_of)
+        runs = link(sc, curves, angle)
         if len(runs) != 1:
             raise ValueError("the curves do not run on into each other tangentially")
         order, self.closed = runs[0]
@@ -775,7 +783,7 @@ def result(sc, spec, curves=None, surfs=None):
     if _cache.get("key") != key:
         rn = spec["run"]
         na = spec.get("n_a", len(surfs))                        # (Symmetric Fillet: then the second set)
-        R = Run(sc, curves, surfs[:na], rn["of"], [loops[n] for n in spec["surfaces"][:na]], rn["flags"])
+        R = Run(sc, curves, surfs[:na], rn["of"], [loops[n] for n in spec["surfaces"][:na]], rn["flags"], angle=SHARP if rn.get("crease") else ANGLE)
         _cache["res"] = _maker(spec["tool"])(sc, R, spec, surfs[na:], [loops[n] for n in spec["surfaces"][na:]])
         _cache["key"] = key
     return _cache["res"]

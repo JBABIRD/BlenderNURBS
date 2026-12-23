@@ -47,3 +47,23 @@ and (0.5, 0, 0.866), from -50 to 100 mm along it), radius 5, Trim Off, the API's
   control window calls it "Default Tangent Offset" for this section).
 Surfcore: its Variable fillet (default section G1 Circular) and the constant G1 Circular give these CVs exactly (all digits
 printed); its constant G1 Tangent at Form Factor 1.0 is up to 0.006 mm off them (contacts 691.333344 and 697.113218).
+
+## Every section, Center Radius, Arc (Chord), Build Theoretical (2026-12-23, over the API)
+Data: `fillet_variable_sections_2027.json` (its note says how each case was made). A wall that leans from -20 to +20 degrees along y 0 .. 300 on a
+flat floor (T) and on a floor curved both ways (K, degree 2 x 3); corner 62 to 101 degrees. API defaults kept unless said: Lead and Bias of the K_radius
+cases have Knee Ratio 0.5, those of K_Theo 1.0.
+- **Variable Fillets on without radius points = Variable Fillets off**: the same CVs (0.0 mm) in all 47 cases compared. So the constant
+  sections' data stands for the variable ones of one radius. Further points with other sections than Tangent were not recorded.
+- **Center Radius holds at every station**: on K with G2 Curvature the section's middle radius is 5.000 +- 0.007 mm all along (the noise of Alias' fit)
+  while the ball goes from 14.4 to 12.1 mm. Surfcore took one ball for the whole fillet: 1.94 mm off. Now 0.022 mm.
+- **Build Theoretical takes every Section Type**, and draws between its contacts the section that Construction Type Radius draws, in the frame of the
+  two tangent lines there (G1 Tangent and G1 Circular: Arc (Chord)'s). G2, G3, Side 1, Lead, Bias, Chamfer: within 0.013 mm on K (all of it at the
+  contacts, as with the G1 sections), 0.0005 mm at T's ends.
+- **Curvature-Arc on curved inputs**: the flat rule with the curved G2 section's own middle radius. In a corner that has no arc (here below about 95
+  degrees at Form Factor 0.5) P3 stands where the curvature at t = 0.4 is largest; the correction for the curved floor used to run away along that flat maximum
+  (0.36 mm). Now 0.04 mm but for the stretch about 94 degrees, 0.25 mm: there the rule's P3 turns sharply and Alias' 4 spans round it off (its ratio of
+  curvatures runs 0.945, 0.972, 0.993, 1.002 where the rule has a corner). Surfcore follows the rule with 22 CV rows, Alias has 9.
+- CV rows along: the chamfer took 29 (Alias 9): a straight section cannot follow a cut that runs obliquely over the stations, whatever the spans; only its contact
+  lines are measured now (8 or 9 rows). Center Radius with G2 on K took 22: stations beyond the end, where the ball had rolled off the wall. Now 8.
+- Left: Bias under Construction Type Radius on K is 0.019 mm off across the middle (0.006 at the contacts), not explained; Lead there takes
+  29 rows with Variable on (its edge angle stays at 0.105 degrees with fewer, over the 0.1 asked for), 9 with it off.

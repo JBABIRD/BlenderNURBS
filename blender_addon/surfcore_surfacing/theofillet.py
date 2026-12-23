@@ -6,7 +6,7 @@ they only meet at an edge). At every station along it, in the plane square to th
 on its surface at the same straight distance d from the intersection point: Tangent Length: d = the length; Chordal
 Length: d such that the two contacts are the length apart. Between the contacts the section of the Section Type is
 drawn in the frame of the two tangent lines (the surfaces' directions in that plane at the contacts), as Arc (Chord)
-does. On planar faces this is Arc (Chord) exactly (both measure from the same corner); on curved faces Arc measures
+does; every Section Type (compared with Alias 2027.1 on 2026-12-23, alias_check/fillet_variable_sections_2027.json). On planar faces this is Arc (Chord) exactly (both measure from the same corner); on curved faces Arc measures
 from the tangent lines' corner, Build Theoretical from the surfaces' own intersection.
 """
 
@@ -123,8 +123,8 @@ def fillet_theoretical(sc, A, B, spec, sa, sb, ends=None):
         return radius_law(pts, (s - frame[0]) / max(frame[1] - frame[0], 1e-300))
     section = spec.get("section", "G1_TANGENT")
     form = float(spec.get("form", 0.5))
-    if section not in SECTIONS:
-        raise ValueError("Build Theoretical is built for the G1 Tangent and G1 Circular sections")
+    section = SECTIONS.get(section, section)     # (the others: the same as under Construction Type Radius)
+    across = [None, None]                        # degree and knots across
     if not length > 0.0:
         raise ValueError("the length must be positive")
     size = float(np.linalg.norm(np.ptp(np.array(A[6]), axis=0)) + np.linalg.norm(np.ptp(np.array(B[6]), axis=0)))
@@ -206,12 +206,8 @@ def fillet_theoretical(sc, A, B, spec, sa, sb, ends=None):
         M = np.column_stack([tan_a, -tan_b])
         (al, be), *_ = np.linalg.lstsq(M, cb - ca, rcond=None)
         Kt = 0.5 * ((ca + al * tan_a) + (cb + be * tan_b))
-        la, lb = ca - Kt, cb - Kt
-        theta = math.acos(float(np.clip((la @ lb) / max(np.linalg.norm(la) * np.linalg.norm(lb), 1e-300), -1.0, 1.0)))
-        shape = sc.fillet_section_shape(SECTIONS[section], form, theta)   # as Arc (Chord) (FILLET_THEO_2027.md)
-        cvs = np.array([Kt + x * la + y * lb for x, y in shape])
-        if np.linalg.norm(cvs[0] - ca) > np.linalg.norm(cvs[-1] - ca):
-            cvs = cvs[::-1]
+        across[0], across[1], cvs = sc.fillet_section_between(Ae, Be, section, form, *(tuple(map(float, x)) for x in (Kt, ca, cb)), uva, uvb)
+        cvs = np.array(cvs, dtype=np.float64)
         da = sc.surface_closest(A, tuple(map(float, ca)))
         db = sc.surface_closest(B, tuple(map(float, cb)))
         inside = da[2] < 1e-6 * (1.0 + size) and db[2] < 1e-6 * (1.0 + size)
@@ -284,8 +280,7 @@ def fillet_theoretical(sc, A, B, spec, sa, sb, ends=None):
         if ring:
             ua, ub = _seam_ends(ua, dom[0], ca_), _seam_ends(ub, dom[1], cb_)
         nsec = C.shape[1]
-        dsec = nsec - 1
-        ksec = [0.0] * nsec + [1.0] * nsec
+        dsec, ksec = across
         G = C.transpose(1, 0, 2)                # U across (the section), V along
         f = (dsec, du, ksec, list(knots), nsec, C.shape[0], [tuple(map(float, q)) for q in G.reshape(-1, 3)], None)
         if ends and not ring:
@@ -296,7 +291,7 @@ def fillet_theoretical(sc, A, B, spec, sa, sb, ends=None):
 
     def over(res):
         gap, angle = sc.surface_fillet_miss(res[0], A, B)
-        return max(gap / limit, angle / 0.1)
+        return max(gap / limit, 0.0 if section.startswith("G0_") else angle / 0.1)     # (a chamfer is not tangent)
     best = built(5.0 * _tol(), False)
     was = least = over(best)
     for share in (0.5, 0.1):

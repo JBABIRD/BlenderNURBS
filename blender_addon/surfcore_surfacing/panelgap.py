@@ -191,7 +191,7 @@ def clearance(P, S):
 
 
 def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41, center=False, flip_gap=False,
-              closeout=False, sides=None, run=None, single=False, style=None, patches=None, ang=0.1, fit_tol=None, mm=1.0):
+              closeout=False, sides=None, run=None, single=False, style=None, patches=None, ang=0.1, fit_tol=None, mm=1.0, halves=None):
     """The two fillet + flange pairs of a panel gap along the uv polyline `uv` on surface S, as Alias 2027.1
     (alias_check/PANEL_GAP_2027.md). sides: {"primary": ..., "secondary": ...}, each with kind (G1_CIRCULAR /
     G1_TANGENT / G2_CURVATURE, Fillet Flange's sections), radius, center_radius, form, sweep (degrees), length,
@@ -212,7 +212,9 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
     style (with a run): the options that are not Alias' (gapdraft.style_of): where and along what the gap is measured, draft from the
     pull vector, Single Span; patches: where its pieces are divided ({"1" / "-1": {member: [q]}}, None: as needed), ang and
     fit_tol: its tolerances. A piece's further patches are numbered 5, 10 ... above it. The largest deviation is then
-    (deviation, as a part of what is allowed, the divisions)."""
+    (deviation, as a part of what is allowed, the divisions).
+    halves (a part of a run that ends at a sharp edge, gapcrease.py): True: only its two sides are returned, {side: gapcrease.Half}; given
+    back with their ends filled in, they are built."""
     from .fflange import Section
     if sides is None:
         sides = legacy_sides(center_radius, form, length)
@@ -249,6 +251,11 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
         """Point, unit tangent and unit normal of the (extended) centre line at arc length s."""
         if run is not None:
             run.here = min(max(s, 0.0), L)
+            if s != run.here and (run.before or run.after):
+                from .gapcrease import beyond, drop
+                far = beyond(run, s, sty.pull)
+                if far is not None:
+                    return drop(run, *far, sty.pull)
             p, t = (np.array(x, dtype=np.float64) for x in run.at(run.here)[:2])
             t /= np.linalg.norm(t)
             q, n = run.foot(p + t * (s - run.here), own=True)
@@ -405,6 +412,13 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
             lines_at.update(E)
             return both(s)
         station = sty.stations(raw)
+    if halves is True:
+        from .gapcrease import Half
+        return {side: Half(run, sty, station, side, _Geo) for side in (1.0, -1.0)}
+    if halves:                                  # (as they were set up: the same stations)
+        station = halves[1.0].station
+    mitred = {side: h.ends for side, h in (halves or {}).items()}
+    side_at = (lambda s, side: halves[side].at(s)) if halves else (lambda s, side: station(s)[side])
 
     def crossing(side, s_in, s_out):
         for _ in range(32):
@@ -426,6 +440,13 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
         k0, k1 = inside[0], inside[-1]
         sa = crossing(side, float(probe[k0]), float(probe[k0 - 1])) if k0 > 0 else float(probe[0])
         sb = crossing(side, float(probe[k1]), float(probe[k1 + 1])) if k1 < len(probe) - 1 else float(probe[-1])
+        over = mitred.get(side, {})             # (ends at a sharp edge)
+        sa, sb = over[0]["at"] if 0 in over else sa, over[1]["at"] if 1 in over else sb
+        hard = ()
+        if over:                                # (a patch ends at the edge where the picked curves' curvature jumps)
+            from .gapcrease import jump
+            hard = [x for e, x in ((0, 0.0), (1, L)) if e in over and sa < x < sb and e not in run.own
+                    and math.degrees(float(np.linalg.norm(jump(run, e, sty.pull))) * (gap + big)) > 0.2 * ang]
         rg = (sides["primary"] if side == p_side else sides["secondary"]).get("range")
         if rg is not None:                      # Modify range: fractions of the curve's length (Alias)
             if rg[0] > 0.0:
@@ -439,20 +460,21 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
             bands = [bezier(range(6))] + ([bezier([5, 6])] if lens[side] > 0.0 else [])
 
             def row(s, side=side):                  # (also asked after this loop: the closeout)
-                g = station(s)[side][2]
+                g = side_at(s, side)[2]
                 return np.vstack([g.cvs, g.flange[1]]) if g.flange is not None else g.cvs
 
             def contact(s):
-                key, on, g = station(s)[side]
+                key, on, g = side_at(s, side)
                 return key, g.cvs[0], on
             at = 0 if side > 0 else 2
             if style is not None and style["single"]:
                 fixed = (patches or {}).get(str(int(side)))
 
-                def one(member, r, length, slope, a, side=side, fixed=fixed):
+                def one(member, r, length, slope, a, side=side, fixed=fixed, over=over, hard=hard):
                     cuts = None if fixed is None else fixed.get(str(member.idx), [])
                     return gapdraft.OneEach(member, r, length, slope, bands, fit_tol or tol, gapdraft.checker(sty, side, run, member, 0.8 * ang), cuts,
-                                            [(x - a) / length for x in (0.0, L)])
+                                            [(x - a) / length for e, x in ((0, 0.0), (1, L)) if e not in over],
+                                            [(x - a) / length for x in hard])
                 each[side] = run.build(row, sa, sb, bands, tol, piece=one)
                 for p in each[side]:
                     for cols, dv, i in [(range(6), 5, at)] + ([([5, 6], 1, at + 1)] if lens[side] > 0.0 else []):
@@ -526,19 +548,39 @@ def run_build(sc, run, spec, _more, _loops):
             run.closed = True
         more = {"style": style, "patches": spec.get("patches"), "ang": max(float(scene.surfcore_tol_angle), 1e-3),
                 "fit_tol": 0.4 * max(float(scene.surfcore_tol_position), 1e-9), "mm": 1000.0 * scene.unit_settings.scale_length}
-    pieces, lines, worst = panel_gap(sc, None, None, spec["gap"], spec["center_radius"], spec["form"], spec["length"], spec["down"],
-                                     center=spec["center"], flip_gap=spec["flip_gap"], closeout=spec["closeout"],
-                                     sides=spec["sides"], run=run, single=spec.get("surface_type") == "SINGLE", **more)
-    bad, div = 0.0, None
-    if isinstance(worst, tuple):
-        worst, bad, div = worst
-    C = np.array([run.at(s)[0] for s in np.linspace(0.0, run.length, 40 * len(run.members) + 1)])
-    cuts = {}
-    for side, tag in ((1.0, "A"), (-1.0, "B")):
-        for j, uv, pts in lines[side]:                          # the side holding the gap's curve goes
-            c = C[int(np.argmin(np.linalg.norm(C - pts[len(pts) // 2], axis=1)))]
-            away = sc.surface_closest(run.set.S[j], tuple(map(float, c)))[:2]
-            cuts.setdefault(spec["surfaces"][j], {}).setdefault(tag, []).append((uv, tuple(away)))
+    build = lambda part, **k: panel_gap(sc, None, None, spec["gap"], spec["center_radius"], spec["form"], spec["length"], spec["down"],
+                                        center=spec["center"], flip_gap=spec["flip_gap"], closeout=spec["closeout"],
+                                        sides=spec["sides"], run=part, single=spec.get("surface_type") == "SINGLE", **more, **k)
+    parts, halves = [run], [None]
+    if spec["run"].get("crease"):                               # over sharp edges: each part on its own surface, mitred there
+        from .gapcrease import mitre, parts_of, sliver
+        parts, joints = parts_of(run)
+        if joints:
+            if any(o.get("range") for o in spec["sides"].values()):
+                raise ValueError("Modify range is not built over a sharp edge between two surfaces")
+            halves = [build(p, halves=True) for p in parts]
+            for i, k in joints:
+                both = lambda: [mitre(halves[i][side], halves[k][side]) for side in (1.0, -1.0)]
+                if sliver(both()):                          # (the curves are carried on otherwise: once more)
+                    both()
+    pieces, cuts, worst, bad, div = {}, {}, 0.0, 0.0, None
+    for part, h in zip(parts, halves):
+        got, lines, off = build(part, halves=h)
+        if isinstance(off, tuple):
+            off, b, d = off
+            bad, div = max(bad, b), div or {}
+            for side, of in d.items():
+                div.setdefault(side, {}).update(of)
+        worst = max(worst, off)
+        # (Single surface: one for each part, named after its first member)
+        pieces.update({(part.members[0].idx if k is None and len(parts) > 1 else k, i): F for (k, i), F in got.items()})
+        C = np.array([part.at(s)[0] for s in np.linspace(0.0, part.length, 40 * len(part.members) + 1)])
+        names = [spec["surfaces"][j] for j in getattr(part, "js", range(len(spec["surfaces"])))]
+        for side, tag in ((1.0, "A"), (-1.0, "B")):
+            for j, uv, pts in lines[side]:                      # the side holding the gap's curve goes
+                c = C[int(np.argmin(np.linalg.norm(C - pts[len(pts) // 2], axis=1)))]
+                away = sc.surface_closest(part.set.S[j], tuple(map(float, c)))[:2]
+                cuts.setdefault(names[j], {}).setdefault(tag, []).append((uv, tuple(away)))
     return {"pieces": pieces, "cuts": cuts, "dev": worst, "bad": bad, "patches": div, "note": note_of(bad)}
 
 
@@ -689,14 +731,14 @@ class SURFCORE_OT_panel_gap(bpy.types.Operator):
         parting = "PARTING" in (self.primary_flange_type, self.secondary_flange_type)
         return style_of(self.measure_at, self.measure_along, self.true_draft and parting, self.single_span, self.primary_pull_vector)
 
-    def _chain(self, context, run, others):
-        """The gap along a run of curves [(curve, surface)]; `others`: surfaces beside them it may reach."""
+    def _chain(self, context, run, others, crease=False):
+        """The gap along a run of curves [(curve, surface)]; `others`: surfaces beside them it may reach; crease: over sharp edges."""
         from . import create_cage, rebuild_display, remember_selection, sc
         from .chainrun import base_spec, make, members, record_cuts, result
         from .surfedit import sworld
         from .surftools import BUILD_KEY
         try:
-            spec = base_spec("PANELGAP", run, others, gap=self.gap, center_radius=self.center_radius, form=self.form, length=self.length,
+            spec = base_spec("PANELGAP", run, others, crease, gap=self.gap, center_radius=self.center_radius, form=self.form, length=self.length,
                              down=-1.0 if self.flip else 1.0, center=self.center, flip_gap=self.flip_gap,
                              closeout=self.closeout and self.flange_a and self.flange_b, sides=self.sides(),
                              surface_type=self.surface_type, chain_select=self.chain_select)
@@ -748,6 +790,21 @@ class SURFCORE_OT_panel_gap(bpy.types.Operator):
         filletcheck.warn(self, made)
         return {'FINISHED'}
 
+    def _edge(self, run):
+        """Where the curves meet at an angle, in words."""
+        from . import sc
+        from .chainrun import ANGLE, SHARP, Run
+        from .gapcrease import corner_of
+        from .surfedit import sworld
+        from .surftools import curve_world
+        from .units import mm_per_unit
+        surfs = list(dict.fromkeys(s for _c, s in run))
+        R = Run(sc, [curve_world(c) for c, _s in run], [sworld(s) for s in surfs], [surfs.index(s) for _c, s in run], names=[c.name for c, _s in run], angle=SHARP)
+        ms = R.members
+        _turn, angle, p = max((corner_of(R, a, b) for a, b in zip(ms, ms[1:] + (ms[:1] if R.closed else []))), key=lambda c: c[0])
+        x, y, z = (p * mm_per_unit()).tolist()
+        return f"the surfaces meet at an angle of {angle:.3g} degrees at ({x:.4g}, {y:.4g}, {z:.4g}) mm"
+
     def execute(self, context):
         from . import create_cage, is_surface, rebuild_display, sc
         from .curves import is_sc_curve
@@ -761,6 +818,16 @@ class SURFCORE_OT_panel_gap(bpy.types.Operator):
             if len(runs) == 1 and not rest:
                 own = {s for _c, s in runs[0]}
                 return self._chain(context, runs[0], [o for o in surfs if o not in own])
+            # curves that meet on a sharp edge between two surfaces (gapcrease.py)
+            from .chainrun import SHARP
+            runs, rest = picked_runs(context, curves, surfs, False, SHARP)
+            if len(runs) == 1 and not rest and len({s for _c, s in runs[0]}) > 1:
+                if self.measure_along != "PULL":
+                    self.report({'WARNING'}, "Panel Gap: " + self._edge(runs[0]) + ". Over a sharp edge the gap is built with "
+                                                                                  "Gap measured along: Pull vector")
+                    return {'CANCELLED'}
+                own = {s for _c, s in runs[0]}
+                return self._chain(context, runs[0], [o for o in surfs if o not in own], True)
         if len(curves) != 1:
             self.report({'INFO'}, "Panel Gap: pick one curve on a surface (and the surface), or curves that run on into each other")
             return {'CANCELLED'}

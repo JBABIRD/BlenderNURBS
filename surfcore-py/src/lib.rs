@@ -436,6 +436,16 @@ fn fillet_section_shape(kind: &str, form: f64, theta: f64) -> PyResult<Vec<(f64,
     }
 }
 
+/// The section of a Build Theoretical fillet between the contacts ca on a (at uva) and cb on b (at uvb), the tangent lines there
+/// meeting at `corner`: (degree, knots, CVs from ca to cb). `section`, `form`: as in `section_of` ("G1_TANGENT_ARC" and
+/// "G1_CIRCULAR_ARC" for the G1 sections).
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn fillet_section_between(a: SurfT, b: SurfT, section: &str, form: f64, corner: P3, ca: P3, cb: P3, uva: (f64, f64), uvb: (f64, f64)) -> PyResult<(usize, Vec<f64>, Vec<P3>)> {
+    let c = surfcore::build::section_between(&section_of(section, form), &to_surface(a)?, &to_surface(b)?, Vec3::from_array(corner), Vec3::from_array(ca), Vec3::from_array(cb), uva, uvb).map_err(err)?;
+    Ok((c.degree, c.knots.clone(), c.points.iter().map(|p| [p.x, p.y, p.z]).collect()))
+}
+
 /// Keypoint arc from a through b to c (Alias defaults: degree 6, one span).
 #[pyfunction]
 #[pyo3(signature = (a, b, c, degree=6, spans=1))]
@@ -1514,6 +1524,7 @@ fn surfcore_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(surface_split, m)?)?;
     m.add_function(wrap_pyfunction!(surface_join, m)?)?;
     m.add_function(wrap_pyfunction!(surface_extend, m)?)?;
+    m.add_function(wrap_pyfunction!(fillet_section_between, m)?)?;
     m.add_function(wrap_pyfunction!(surface_offset, m)?)?;
     m.add_function(wrap_pyfunction!(surface_rebuild, m)?)?;
     m.add_function(wrap_pyfunction!(surface_to_bezier, m)?)?;

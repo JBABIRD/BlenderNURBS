@@ -24,3 +24,16 @@ the new one (an emptied shell collection is removed). Smoke test "Shell Stitch A
 
 Not built: Keep Originals (Surfcore moves the surfaces into the shell instead of copying them), the detach
 options.
+
+## The detach options (Alias 2027.1, over the API, 2026-12-23)
+
+Inputs: a cylinder R 50 (degree 2 x 1, closed in u) and a 300 mm plate, joined by a 5 mm Surface Fillet with Trim Automatic (the plate has a round hole,
+the cylinder is trimmed, the fillet is a closed ring). Stitched alone and together with each option on and off, then `ShellUnStitch` to read the pieces.
+- Detach periodic surfaces (on by default): each surface closed in a direction becomes two faces: the surface itself unchanged (CVs, knots, still closed),
+  trimmed to 0 .. 0.5 and 0.5 .. 1 of its parameter range, i.e. cut at its seam and opposite. Cylinder, fillet ring alone and all three together: 2, 2 and
+  5 faces. The first piece is the 0 .. 0.5 one; the pieces follow one another in the place of the surface. Off: one face each.
+- Detach single curves (on by default): the plate with the hole stays one face with the same CVs; per the API's text the hole's one trim curve is cut in
+  two edges. No difference in the faces.
+Not read (Alias crashed in the second round, dev/UI_TESTING.md): torus and sphere, uneven knots (middle of the range or of the knots), a closed surface
+trimmed lengthwise.
+Not built in Surfcore yet.

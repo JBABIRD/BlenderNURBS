@@ -560,7 +560,93 @@ pub(crate) fn ball_at(a: &NurbsSurface, b: &NurbsSurface, c0: Vec3, rho: f64) ->
     Some((cc, ga?, gb?))
 }
 
-/// Specify = Center Radius on curved inputs (Alias 2027.1, 2026-12-06, alias_check/FILLET_2027.md): the
+/// The radius of curvature of a section at `s`.
+fn section_radius(sec: &NurbsCurve, s: f64) -> f64 {
+    let d = sec.derivatives(s, 2);
+    d[1].norm().powi(3) / d[1].cross(d[2]).norm().max(1e-300)
+}
+
+/// The smallest radius of curvature in the middle part of a section.
+fn section_mid_radius(sec: &NurbsCurve) -> f64 {
+    let (mut x0, mut x1) = (0.3, 0.7);
+    let g = 0.5 * (5f64.sqrt() - 1.0);
+    for _ in 0..30 {
+        let (p, q) = (x1 - g * (x1 - x0), x0 + g * (x1 - x0));
+        if section_radius(sec, p) < section_radius(sec, q) {
+            x1 = q;
+        } else {
+            x0 = p;
+        }
+    }
+    section_radius(sec, 0.5 * (x0 + x1))
+}
+
+/// The Form Factor of a section whose Center Radius follows [`center_ball`] and [`center_form`]: G1 Tangent, G2 and G3 Curvature.
+pub(crate) fn center_rule_form(section: &Section) -> Option<f64> {
+    match section {
+        Section::Curvature { form, m: 2 | 3, .. } | Section::G1Tangent { form } if *form > 0.0 => Some(*form),
+        _ => None,
+    }
+}
+
+/// Alias' Center Radius with G1 Tangent, G2 and G3 Curvature on curved inputs (2027.1, exact to 0.00002 mm on 29 G2 sections, 2026-12-23,
+/// alias_check/FILLET_2027.md), first step: the ball of radius R = `target` / form has a section with some radius of curvature at
+/// its middle (t = 0.5); the fillet's ball is R x `target` / that radius (on flat inputs that is already the answer). `c`, `f`, `uv`:
+/// the ball of radius `r` = R, its contacts and their uv. Returns the fillet's ball radius.
+fn center_ball(section: &Section, a: &NurbsSurface, b: &NurbsSurface, target: f64, c: Vec3, r: f64, f: (Vec3, Vec3), uv: ((f64, f64), (f64, f64))) -> Option<f64> {
+    let sec = section_curve(section, a, b, c, r, f.0, f.1, uv.0, uv.1).ok()?;
+    let ball = r * target / section_radius(&sec, 0.5);
+    (ball.is_finite() && ball > 0.0).then_some(ball)
+}
+
+/// The second step of [`center_ball`]: with the contacts of the fillet's ball the Form Factor is changed (by a few per cent) until
+/// the section's smallest radius of curvature is `target`. Returns the section with that form (the given one where none is found).
+#[allow(clippy::too_many_arguments)]
+fn center_form(section: &Section, a: &NurbsSurface, b: &NurbsSurface, target: f64, c: Vec3, r: f64, f: (Vec3, Vec3), uv: ((f64, f64), (f64, f64))) -> Section {
+    let Some(form) = center_rule_form(section) else { return section.clone() };
+    let with = |x: f64| match section {
+        Section::Curvature { m, match_a, match_b, .. } => Section::Curvature { form: x, m: *m, match_a: *match_a, match_b: *match_b },
+        _ => Section::G1Tangent { form: x },
+    };
+    let miss = |x: f64| section_curve(&with(x), a, b, c, r, f.0, f.1, uv.0, uv.1).ok().map(|s| section_mid_radius(&s) / target - 1.0);
+    let (mut x0, mut x1) = (form, form * 1.02);
+    let (Some(mut y0), Some(mut y1)) = (miss(x0), miss(x1)) else { return section.clone() };
+    for _ in 0..30 {
+        if y0.abs() < 1e-11 {
+            return with(x0);
+        }
+        if (y1 - y0).abs() < 1e-300 {
+            break;
+        }
+        let x = (x1 - y1 * (x1 - x0) / (y1 - y0)).clamp(0.5 * form, 2.0 * form);
+        let Some(y) = miss(x) else { return section.clone() };
+        (x0, y0, x1, y1) = if y.abs() < y0.abs() { (x, y, x0, y0) } else { (x0, y0, x, y) };
+        if (x1 - x0).abs() < 1e-14 * form {
+            break;
+        }
+    }
+    if y0.abs() < 1e-6 { with(x0) } else { section.clone() }
+}
+
+/// How much (part of the given one) the Form Factors of [`center_form`] may differ along a fillet. Alias' recordings match up to 0.1 (0.18:
+/// within 0.08 mm); in tighter corners, where the form runs up within a few degrees and leaves a kink, the former way
+/// ([`ball_radius_for_center`]) holds the radius. One corner all along: any form (G3 Curvature: matched far beyond this).
+const CENTER_FORM_SPREAD: f64 = 0.2;
+
+/// The balls of a Center Radius fillet differ by more than this part along it: one ball per station.
+pub(crate) const CENTER_VARIES: f64 = 2e-4;
+
+/// [`center_ball`] and [`center_form`] for the one ball near the centre `c0`: (ball radius, the section with its form).
+pub(crate) fn center_at(a: &NurbsSurface, b: &NurbsSurface, section: &Section, target: f64, c0: Vec3) -> Option<(f64, Section)> {
+    let r = target / center_rule_form(section)?;
+    let ball = |c0: Vec3, r: f64| ball_at(a, b, c0, r).map(|(c, pa, pb)| (c, (a.point(pa.0, pa.1), b.point(pb.0, pb.1)), (pa, pb)));
+    let (c, f, uv) = ball(c0, r)?;
+    let rho = center_ball(section, a, b, target, c, r, f, uv)?;
+    let (c, f, uv) = ball(c, rho)?;
+    Some((rho, center_form(section, a, b, target, c, rho, f, uv)))
+}
+
+/// Specify = Center Radius on curved inputs for the other sections (2026-12-06, alias_check/FILLET_2027.md): the
 /// ball radius whose actual section (with the surfaces' curvature, as `section` takes it) has its smallest
 /// radius of curvature `target` (in the middle part), for the ball near the centre `c0` (radius `rho0`, a first guess).
 pub(crate) fn ball_radius_for_center(a: &NurbsSurface, b: &NurbsSurface, section: &Section, target: f64, c0: Vec3, rho0: f64) -> Option<f64> {
@@ -593,9 +679,22 @@ pub(crate) fn ball_radius_for_center(a: &NurbsSurface, b: &NurbsSurface, section
         Some(r(0.5 * (x0 + x1)))
     };
     let (mut lo, mut hi) = (0.5 * rho0, 2.0 * rho0);
-    let (flo, fhi) = (mid_radius(lo)?, mid_radius(hi)?);
-    if !(flo < target && fhi > target) {
-        return None;
+    if !(mid_radius(lo).is_some_and(|x| x < target) && mid_radius(hi).is_some_and(|x| x > target)) {
+        // (in a tight corner a ball of half or twice the size has no section: by small steps from the first guess)
+        let up = mid_radius(rho0)? < target;
+        let step = if up { 1.05 } else { 1.0 / 1.05 };
+        let mut last = rho0;
+        loop {
+            let next = last * step;
+            if !(0.5 * rho0..=2.0 * rho0).contains(&next) {
+                return None;
+            }
+            if (mid_radius(next)? < target) != up {
+                (lo, hi) = if up { (last, next) } else { (next, last) };
+                break;
+            }
+            last = next;
+        }
     }
     for _ in 0..60 {
         let mid = (lo * hi).sqrt();
@@ -629,6 +728,21 @@ pub fn fillet_g1_tangent_flow(a: &NurbsSurface, b: &NurbsSurface, center_radius:
     let (f0, _, _) = fillet_core(a, b, center_radius, side_a, side_b, FILLET_TOL_PER_RADIUS * center_radius, 1, &Section::Circular)?;
     let (u0, u1) = f0.domain_u();
     let (v0, v1) = f0.domain_v();
+    // Alias' Center Radius rule at stations along: one ball where the corner stays the same, else one per station
+    let section = Section::G1Tangent { form };
+    let ball = |t: f64| {
+        let v = v0 + (v1 - v0) * t;
+        center_at(a, b, &section, center_radius, (f0.point(u0, v) + f0.point(u1, v)) * 0.5)
+    };
+    if let Some((rho, own)) = ball(0.5) {
+        if [0.02, 0.25, 0.75, 0.98].iter().any(|&t| ball(t).is_some_and(|x| (x.0 / rho - 1.0).abs() > CENTER_VARIES)) {
+            let r = fillet_variable_kind(a, b, &[(0.0, center_radius), (1.0, center_radius)], VariableKind::Center, &section, side_a, side_b, ends);
+            if let Ok((f, ua, ub, _)) = r {
+                return Ok((f, ua, ub));
+            }
+        }
+        return fillet_shaped(a, b, rho, side_a, side_b, FILLET_TOL_PER_RADIUS * center_radius, 1, &own, ends);
+    }
     let vm = 0.5 * (v0 + v1);
     let (pa, pm, pb) = (f0.point(u0, vm), f0.point(0.5 * (u0 + u1), vm), f0.point(u1, vm));
     let chord = pb.distance(pa);
@@ -700,6 +814,11 @@ pub fn built_closer<T>(share: f64, f: impl FnOnce() -> T) -> T {
 /// Whether this is the second build of [`closer`].
 pub(crate) fn is_closer() -> bool {
     CLOSER.get() > 0.0
+}
+
+/// Whether the fits follow their sections as closely as those stand: the second build of [`closer`], or [`finely`] (Surface Type Strips).
+pub(crate) fn is_fine() -> bool {
+    is_closer() || FINE_CORE.get()
 }
 
 /// The tolerance of a fit: `tol`, in [`closer`]'s second build no more than half the limit, times its share.
@@ -1361,11 +1480,16 @@ fn curvature_section_g2(form: f64, fa: Vec3, fb: Vec3, ta: Vec3, tb: Vec3, d: f6
     let g = (ta - tb).norm().max(1e-12);
     let a0 = d / (fac[0] + fac[1] + fac[2] / g);
     let (mut lo, mut hi) = (0.25 * a0, a0);
-    while gap(hi) > 0.0 && hi < 4.0 * d {
-        hi *= 1.25;
-    }
     while gap(lo) < 0.0 && lo > 1e-9 * d {
         lo *= 0.5;
+    }
+    if gap(hi) > 0.0 {
+        // (by small steps: with a small form the arms pass each other soon after, and the gap opens again)
+        hi = lo;
+        while gap(hi) > 0.0 && hi < 4.0 * d {
+            lo = hi;
+            hi *= 1.02;
+        }
     }
     for _ in 0..100 {
         let mid = 0.5 * (lo + hi);
@@ -1377,6 +1501,45 @@ fn curvature_section_g2(form: f64, fa: Vec3, fb: Vec3, ta: Vec3, tb: Vec3, d: f6
     }
     let ((a1, a2), (b1, b2)) = legs(0.5 * (lo + hi));
     NurbsCurve::bezier(vec![fa, a1, a2, b2, b1, fb])
+}
+
+/// Alias' G3 Curvature section on curved surfaces (2027.1, 2026-12-23, alias_check/FILLET_2027.md): as [`curvature_section_g2`]
+/// with one more arm. The arms on each side are `arm`, then evenly stepped down to form x `arm` across the corner (1, f1, f2,
+/// form), and keep their lengths; the second CV leaves the tangent line by 7/6 |k| arm^2, the third so that the section also has
+/// the surface's change of curvature. `ca` / `cb`: the surfaces' normal sections y = c2 x^2 + c3 x^3 along `na` / `nb`.
+#[allow(clippy::too_many_arguments)]
+fn curvature_section_g3(form: f64, fa: Vec3, fb: Vec3, ta: Vec3, tb: Vec3, d: f64, na: Vec3, nb: Vec3, ca: (f64, f64), cb: (f64, f64)) -> Result<NurbsCurve, Error> {
+    let f = [1.0 + (form - 1.0) / 3.0, 1.0 + (form - 1.0) * 2.0 / 3.0];
+    let leg = |p: Vec3, e: Vec3, n: Vec3, (c2, c3): (f64, f64), arm: f64| {
+        let along = |len: f64, off: f64| (len * len - off * off).max(0.0).sqrt();
+        let y2 = 7.0 / 6.0 * 2.0 * c2 * arm * arm;
+        let x2 = arm + along(f[0] * arm, y2);
+        // (from the change of curvature along the length at the start of a curve of degree 7, 6 c3 on the surface's section)
+        let y3 = 3.0 * y2 + 49.0 / 30.0 * arm.powi(3) * (6.0 * c3 + 108.0 / 49.0 * y2 * (x2 - 2.0 * arm) / arm.powi(4));
+        let x3 = x2 + along(f[1] * arm, y3 - y2);
+        [p + e * arm, p + e * x2 + n * y2, p + e * x3 + n * y3]
+    };
+    let gap = |arm: f64| leg(fa, ta, na, ca, arm)[2].distance(leg(fb, tb, nb, cb, arm)[2]) - form * arm;
+    let a0 = d / (1.0 + f[0] + f[1] + form / (ta - tb).norm().max(1e-12));
+    let mut lo = 0.25 * a0;
+    while gap(lo) < 0.0 && lo > 1e-9 * d {
+        lo *= 0.5;
+    }
+    let mut hi = lo;
+    while gap(hi) > 0.0 && hi < 4.0 * d {
+        lo = hi;
+        hi *= 1.02;
+    }
+    for _ in 0..100 {
+        let mid = 0.5 * (lo + hi);
+        if gap(mid) > 0.0 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let (p, q) = (leg(fa, ta, na, ca, 0.5 * (lo + hi)), leg(fb, tb, nb, cb, 0.5 * (lo + hi)));
+    NurbsCurve::bezier(vec![fa, p[0], p[1], p[2], q[2], q[1], q[0], fb])
 }
 
 fn curvature_side(planar: &[Vec3], t: Vec3, n: Vec3, c2: f64, c3: f64, deg: usize) -> Vec<Vec3> {
@@ -1610,68 +1773,77 @@ fn ball_line(a: &NurbsSurface, b: &NurbsSurface, radius: f64, side_a: f64, side_
 /// `pa`) and `fb` on `b` (at `pb`).
 #[allow(clippy::too_many_arguments)]
 fn section_curve(section: &Section, a: &NurbsSurface, b: &NurbsSurface, c: Vec3, radius: f64, fa: Vec3, fb: Vec3, pa: (f64, f64), pb: (f64, f64)) -> Result<NurbsCurve, Error> {
-    let c = &c;
-    let mid_dir = ((fa - *c) + (fb - *c)).normalized(1e-300).unwrap_or_else(|| any_perp((fb - fa).normalized(1e-300).unwrap_or(Vec3::new(1.0, 0.0, 0.0))));
-    let sec = match section {
-            Section::Circular => fillet_arc(fa, *c + mid_dir * radius, fb)?,
-            Section::Curvature { .. } | Section::CurvatureArc { .. } | Section::Degree { kind: "CURVATURE", .. } => {
-                let (form, m, match_a, match_b) = match section {
-                    Section::Curvature { form, m, match_a, match_b } => (form, m, match_a, match_b),
-                    Section::Degree { form, match_a, match_b, .. } => (form, &2, match_a, match_b),
-                    Section::CurvatureArc { form, .. } => (form, &2, &true, &true),
-                    _ => unreachable!(),
-                };
-                let (ra, rb) = match ((fa - *c).normalized(1e-300), (fb - *c).normalized(1e-300)) {
-                    (Some(x), Some(y)) => (x, y),
-                    _ => return Err(Error::Invalid("degenerate fillet section".into())),
-                };
-                let half = 0.5 * ra.dot(rb).clamp(-1.0, 1.0).acos();
-                if half < 1e-6 || half > std::f64::consts::FRAC_PI_2 - 1e-6 {
-                    return Err(Error::Invalid("degenerate fillet section".into()));
-                }
-                let k = *c + mid_dir * (radius / half.cos());
-                let d = radius * half.tan();
-                let (e1, e2) = ((fa - k) / d, (fb - k) / d);
-                let h = 0.25 * d;
-                let (ta, tb) = (-e1, -e2); // from the contacts toward the corner
-                let (na, nb) = (-ra, -rb); // from the contacts toward the ball's centre
-                let (a2, a3) = if *match_a { normal_section(a, fa, pa, ta, na, h) } else { (0.0, 0.0) };
-                let (b2, b3) = if *match_b { normal_section(b, fb, pb, tb, nb, h) } else { (0.0, 0.0) };
-                let (ka, kb) = (na * (2.0 * a2), nb * (2.0 * b2));
-                if let Section::CurvatureArc { range, .. } = section {
-                    let base = curvature_section_g2(*form, fa, fb, ta, tb, d, ka, kb)?;
-                    crate::fillet_sections::curvature_arc_section(*form, *range, fa, fb, ta, tb, d, ka, kb, &base)?
-                } else if matches!(section, Section::Curvature { m: 2, .. }) {
-                    curvature_section_g2(*form, fa, fb, ta, tb, d, ka, kb)?
-                } else {
-                    let sh = section.shape(std::f64::consts::PI - 2.0 * half).unwrap();
-                    let cvs: Vec<Vec3> = sh.iter().map(|&(x, y)| k + e1 * (x * d) + e2 * (y * d)).collect();
-                    let deg = cvs.len() - 1;
-                    let side_a = curvature_side(&cvs[..=*m], ta, na, a2, a3, deg);
-                    let rev: Vec<Vec3> = cvs.iter().rev().copied().collect();
-                    let side_b = curvature_side(&rev[..=*m], tb, nb, b2, b3, deg);
-                    let mut out = cvs; // (a CV in the middle, degree 6, stays)
-                    out[..=*m].copy_from_slice(&side_a);
-                    out[deg - m..].copy_from_slice(&side_b.into_iter().rev().collect::<Vec<_>>());
-                    NurbsCurve::bezier(out)?
-                }
-            }
-            Section::Fixed(_) | Section::G1Tangent { .. } | Section::ArcG1 { .. } | Section::ArcCircular | Section::Lead { .. } | Section::Bias { .. } | Section::Degree { .. } => {
-                // corner of the two tangent lines: on the bisector, radius / cos(phi / 2) from the centre
-                let (ra, rb) = ((fa - *c).normalized(1e-300), (fb - *c).normalized(1e-300));
-                let (ra, rb) = match (ra, rb) { (Some(x), Some(y)) => (x, y), _ => return Err(Error::Invalid("degenerate fillet section".into())) };
-                let half = 0.5 * ra.dot(rb).clamp(-1.0, 1.0).acos();
-                if half < 1e-6 || half > std::f64::consts::FRAC_PI_2 - 1e-6 {
-                    return Err(Error::Invalid("degenerate fillet section".into()));
-                }
-                let k = *c + mid_dir * (radius / half.cos());
-                let d = radius * half.tan();
-                let (e1, e2) = ((fa - k) / d, (fb - k) / d);
-                let sh = section.shape(std::f64::consts::PI - 2.0 * half).unwrap();
-                NurbsCurve::bezier(sh.iter().map(|&(x, y)| k + e1 * (x * d) + e2 * (y * d)).collect())?
-            }
-        };
-    Ok(sec)
+    let mid_dir = ((fa - c) + (fb - c)).normalized(1e-300).unwrap_or_else(|| any_perp((fb - fa).normalized(1e-300).unwrap_or(Vec3::new(1.0, 0.0, 0.0))));
+    if matches!(section, Section::Circular) {
+        return fillet_arc(fa, c + mid_dir * radius, fb);
+    }
+    let (ra, rb) = match ((fa - c).normalized(1e-300), (fb - c).normalized(1e-300)) {
+        (Some(x), Some(y)) => (x, y),
+        _ => return Err(Error::Invalid("degenerate fillet section".into())),
+    };
+    let half = 0.5 * ra.dot(rb).clamp(-1.0, 1.0).acos();
+    if half < 1e-6 || half > std::f64::consts::FRAC_PI_2 - 1e-6 {
+        return Err(Error::Invalid("degenerate fillet section".into()));
+    }
+    // corner of the two tangent lines: on the bisector, radius / cos(phi / 2) from the centre
+    let k = c + mid_dir * (radius / half.cos());
+    let d = radius * half.tan();
+    section_at_corner(section, a, b, k, (d, d), std::f64::consts::PI - 2.0 * half, (fa, fb), (pa, pb), (-ra, -rb))
+}
+
+/// The section between the contacts `f` on `a` and `b` (at `uv`) whose tangent lines meet at `k` under the angle `theta`, the
+/// contacts `d` from it, `n` the unit normals there toward the inside of the corner. Every section but Circular, which needs its
+/// ball (Construction Type Radius); the two arms are the same there, under Build Theoretical they differ a little on curved inputs.
+#[allow(clippy::too_many_arguments)]
+fn section_at_corner(section: &Section, a: &NurbsSurface, b: &NurbsSurface, k: Vec3, d: (f64, f64), theta: f64, f: (Vec3, Vec3), uv: ((f64, f64), (f64, f64)), n: (Vec3, Vec3)) -> Result<NurbsCurve, Error> {
+    let ((fa, fb), (pa, pb), (na, nb)) = (f, uv, n);
+    let (e1, e2) = ((fa - k) / d.0, (fb - k) / d.1);
+    let placed = || -> Result<Vec<Vec3>, Error> {
+        let sh = section.shape(theta).ok_or_else(|| Error::Invalid("this section needs its ball".into()))?;
+        Ok(sh.iter().map(|&(x, y)| k + e1 * (x * d.0) + e2 * (y * d.1)).collect())
+    };
+    let (form, m, match_a, match_b) = match section {
+        Section::Curvature { form, m, match_a, match_b } => (*form, *m, *match_a, *match_b),
+        Section::Degree { kind: "CURVATURE", form, match_a, match_b, .. } => (*form, 2, *match_a, *match_b),
+        Section::CurvatureArc { form, .. } => (*form, 2, true, true),
+        _ => return NurbsCurve::bezier(placed()?),
+    };
+    let (ta, tb) = (-e1, -e2); // from the contacts toward the corner
+    let (a2, a3) = if match_a { normal_section(a, fa, pa, ta, na, 0.25 * d.0) } else { (0.0, 0.0) };
+    let (b2, b3) = if match_b { normal_section(b, fb, pb, tb, nb, 0.25 * d.1) } else { (0.0, 0.0) };
+    let (ka, kb) = (na * (2.0 * a2), nb * (2.0 * b2));
+    if let Section::CurvatureArc { range, .. } = section {
+        let base = curvature_section_g2(form, fa, fb, ta, tb, 0.5 * (d.0 + d.1), ka, kb)?;
+        return crate::fillet_sections::curvature_arc_section(form, *range, fa, fb, ta, tb, d, ka, kb, &base);
+    }
+    if matches!(section, Section::Curvature { m: 2, .. }) {
+        return curvature_section_g2(form, fa, fb, ta, tb, 0.5 * (d.0 + d.1), ka, kb);
+    }
+    if matches!(section, Section::Curvature { m: 3, .. }) {
+        return curvature_section_g3(form, fa, fb, ta, tb, 0.5 * (d.0 + d.1), na, nb, (a2, a3), (b2, b3));
+    }
+    let cvs = placed()?;
+    let deg = cvs.len() - 1;
+    let side_a = curvature_side(&cvs[..=m], ta, na, a2, a3, deg);
+    let rev: Vec<Vec3> = cvs.iter().rev().copied().collect();
+    let side_b = curvature_side(&rev[..=m], tb, nb, b2, b3, deg);
+    let mut out = cvs; // (a CV in the middle, degree 6, stays)
+    out[..=m].copy_from_slice(&side_a);
+    out[deg - m..].copy_from_slice(&side_b.into_iter().rev().collect::<Vec<_>>());
+    NurbsCurve::bezier(out)
+}
+
+/// The section of Build Theoretical between the contacts `ca` on `a` and `cb` on `b` (at `pa`, `pb`), the tangent lines there
+/// along `ta` / `tb` (unit, toward the corner) meeting at `k` (by least squares: they lie in one plane up to the surfaces' twist).
+#[allow(clippy::too_many_arguments)]
+pub fn section_between(section: &Section, a: &NurbsSurface, b: &NurbsSurface, k: Vec3, ca: Vec3, cb: Vec3, pa: (f64, f64), pb: (f64, f64)) -> Result<NurbsCurve, Error> {
+    let bad = || Error::Invalid("degenerate fillet section".into());
+    let (la, lb) = (ca - k, cb - k);
+    let (ea, eb) = (la.normalized(1e-300).ok_or_else(bad)?, lb.normalized(1e-300).ok_or_else(bad)?);
+    let cos = ea.dot(eb).clamp(-1.0, 1.0);
+    // toward the inside of the corner, square to each tangent line
+    let (na, nb) = ((eb - ea * cos).normalized(1e-9).ok_or_else(bad)?, (ea - eb * cos).normalized(1e-9).ok_or_else(bad)?);
+    section_at_corner(section, a, b, k, (la.norm(), lb.norm()), cos.acos(), (ca, cb), (pa, pb), (na, nb))
 }
 
 /// Unit normal of `s` at (u, v) (d/du x d/dv, the side `surface_offset` uses).
@@ -1866,28 +2038,55 @@ pub fn radius_law(pts: &[(f64, f64)], s: f64) -> f64 {
     RadiusLaw::new(pts).at(s)
 }
 
-/// Cubic Hermite with Catmull-Rom slopes through (s, value) points, constant beyond the outer ones: joins solver factors
-/// between stations (Surfcore's own, not Alias' radius law).
-fn catmull_law(pts: &[(f64, f64)], s: f64) -> f64 {
-    let n = pts.len();
-    if n == 1 {
-        return pts[0].1;
+/// The points (s, value) of something that runs round (s 0 and 1 are one place), carried on by three points beyond both ends.
+fn wrapped(q: &[(f64, f64)]) -> Vec<(f64, f64)> {
+    let n = q.len();
+    let mut p = q.to_vec();
+    let twice = p[n - 1].0 - p[0].0 > 1.0 - 1e-6; // (both ends are there: one point)
+    if twice {
+        let mean = 0.5 * (p[0].1 + p[n - 1].1);
+        (p[0].1, p[n - 1].1) = (mean, mean);
     }
-    let slope = |k: usize| -> f64 {
-        let (i, j) = (k.saturating_sub(1), (k + 1).min(n - 1));
-        (pts[j].1 - pts[i].1) / (pts[j].0 - pts[i].0).max(1e-12)
-    };
-    if s <= pts[0].0 {
-        return pts[0].1;
+    let x = twice as usize;
+    let before: Vec<_> = p[n - 3 - x..n - x].iter().map(|x| (x.0 - 1.0, x.1)).collect();
+    let after: Vec<_> = p[x..3 + x].iter().map(|x| (x.0 + 1.0, x.1)).collect();
+    [before, p, after].concat()
+}
+
+/// The cubic spline with continuous curvature through (s, value) points (no knot at the second and the last but one: with four or
+/// more points), straight on beyond the outer ones: joins solver factors between stations (Surfcore's own, not Alias' radius law).
+fn smooth_join(pts: &[(f64, f64)]) -> impl Fn(f64) -> f64 {
+    let p = pts.to_vec();
+    let n = p.len();
+    // the second derivatives at the points
+    let mut m = vec![0.0; n];
+    if n >= 4 {
+        let h = |k: usize| p[k + 1].0 - p[k].0;
+        let mut a = vec![vec![0.0; n + 1]; n];
+        (a[0][0], a[0][1], a[0][2]) = (h(1), -h(0) - h(1), h(0));
+        (a[n - 1][n - 3], a[n - 1][n - 2], a[n - 1][n - 1]) = (h(n - 2), -h(n - 3) - h(n - 2), h(n - 3));
+        for k in 1..n - 1 {
+            (a[k][k - 1], a[k][k], a[k][k + 1]) = (h(k - 1), 2.0 * (h(k - 1) + h(k)), h(k));
+            a[k][n] = 6.0 * ((p[k + 1].1 - p[k].1) / h(k) - (p[k].1 - p[k - 1].1) / h(k - 1));
+        }
+        m = solve_augmented(a).unwrap_or(m);
     }
-    if s >= pts[n - 1].0 {
-        return pts[n - 1].1;
+    move |s: f64| {
+        if n == 1 {
+            return p[0].1;
+        }
+        // (beyond the ends with the slope there, so that there is no kink where the fillet is cut)
+        if s < p[0].0 || s > p[n - 1].0 {
+            let (k, e, o, side) = if s < p[0].0 { (0, 0, 1, -1.0) } else { (n - 2, n - 1, n - 2, 1.0) };
+            let h = p[k + 1].0 - p[k].0;
+            let slope = (p[k + 1].1 - p[k].1) / h + side * h / 6.0 * (2.0 * m[e] + m[o]);
+            return (p[e].1 + slope * (s - p[e].0)).clamp(0.5 * p[e].1, 2.0 * p[e].1);
+        }
+        let k = (0..n - 1).find(|&k| s <= p[k + 1].0).unwrap_or(n - 2);
+        let h = p[k + 1].0 - p[k].0;
+        let (x, y) = ((p[k + 1].0 - s) / h, (s - p[k].0) / h);
+        x * p[k].1 + y * p[k + 1].1 + h * h / 6.0 * ((x.powi(3) - x) * m[k] + (y.powi(3) - y) * m[k + 1])
     }
-    let k = (0..n - 1).find(|&k| s <= pts[k + 1].0).unwrap_or(n - 2);
-    let h = (pts[k + 1].0 - pts[k].0).max(1e-12);
-    let f = (s - pts[k].0) / h;
-    let (h00, h10, h01, h11) = (2.0 * f.powi(3) - 3.0 * f * f + 1.0, f.powi(3) - 2.0 * f * f + f, -2.0 * f.powi(3) + 3.0 * f * f, f.powi(3) - f * f);
-    h00 * pts[k].1 + h10 * h * slope(k) + h01 * pts[k + 1].1 + h11 * h * slope(k + 1)
 }
 
 /// [`fillet_variable`] with radii at several positions along the fillet (0 = the start edge, 1 = the
@@ -1975,7 +2174,7 @@ pub(crate) struct CenterFix<'a> {
 }
 
 /// The factor (ball radius for the section's own middle radius / the planar rule's) along s, solved at up to 13 stations
-/// spread over 0 .. 1 and joined as a radius law ([`radius_law`]); 1 where the solve finds nothing.
+/// spread over 0 .. 1 and joined by [`smooth_join`]; no point where the solve finds nothing.
 fn center_factors(ae: &NurbsSurface, be: &NurbsSurface, fix: &CenterFix, sk: &[f64], moved: &[Vec3], radii: &[f64], inner: bool) -> Vec<(f64, f64)> {
     const M: usize = 12;
     let mut out: Vec<(f64, f64)> = Vec::with_capacity(M + 1);
@@ -1987,8 +2186,9 @@ fn center_factors(ae: &NurbsSurface, be: &NurbsSurface, fix: &CenterFix, sk: &[f
             continue;
         }
         let target = radius_law(fix.pts, sk[k]);
-        let q = ball_radius_for_center(ae, be, fix.section, target, moved[k], radii[k]).map(|r| r / radii[k]).unwrap_or(1.0);
-        out.push((sk[k], q));
+        if let Some(r) = ball_radius_for_center(ae, be, fix.section, target, moved[k], radii[k]) {
+            out.push((sk[k], r / radii[k]));
+        }
     }
     if out.is_empty() {
         out.push((0.0, 1.0));
@@ -2006,7 +2206,7 @@ fn sorted_radii(radii: &[(f64, f64)]) -> Result<Vec<(f64, f64)>, Error> {
 }
 
 /// [`fillet_variable_section`] whose points give the ball radius as `kind` says (Center Radius, Arc (Chord) widths: plain
-/// geometry, not compared with Alias). `Ball` is [`fillet_variable_section`] itself. Returns also the smallest and the largest
+/// geometry, compared with Alias for one value all along, alias_check/FILLET_VARIABLE_2027.md). `Ball` is [`fillet_variable_section`] itself. Returns also the smallest and the largest
 /// ball radius.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn fillet_variable_kind(a: &NurbsSurface, b: &NurbsSurface, radii: &[(f64, f64)], kind: VariableKind, section: &Section, side_a: f64, side_b: f64, ends: Option<Ends>) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>, (f64, f64)), Error> {
@@ -2141,6 +2341,8 @@ struct LawStations {
     radii: Vec<f64>,
     contacts: Vec<(Vec3, Vec3)>,
     uvs: Vec<((f64, f64), (f64, f64))>,
+    /// Per station the section with its own Form Factor ([`center_form`]); empty: the same section everywhere.
+    sections: Vec<Section>,
 }
 
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
@@ -2222,7 +2424,26 @@ fn law_stations_on(a: &NurbsSurface, b: &NurbsSurface, ae: NurbsSurface, be: Nur
         (re + (s - e) * (re - rf) / (e - f)).clamp(0.5 * re, 2.0 * re)
     };
     let (moved, radii, contacts, uvs) = move_onto(&ae, &be, &centers, ring, &sk, &on, rmin, side_a, side_b, fix, true)?;
-    Ok(LawStations { ring, ae, be, t, t0, t1, moved, radii, contacts, uvs })
+    let sections = center_sections(&ae, &be, fix, ring, &sk, &moved, &radii, &contacts, &uvs);
+    Ok(LawStations { ring, ae, be, t, t0, t1, moved, radii, contacts, uvs, sections })
+}
+
+/// The Center Radius of the points `pts` at `s`, beyond the ends going on with the slope there.
+fn center_size(pts: &[(f64, f64)], s: f64, ring: bool) -> f64 {
+    const H: f64 = 1e-3;
+    if ring || (0.0..=1.0).contains(&s) {
+        return radius_law(pts, s);
+    }
+    let (e, f) = if s < 0.0 { (0.0, H) } else { (1.0, 1.0 - H) };
+    let (re, rf) = (radius_law(pts, e), radius_law(pts, f));
+    (re + (s - e) * (re - rf) / (e - f)).clamp(0.5 * re, 2.0 * re)
+}
+
+/// The sections of the stations with their own Form Factor where the Center Radius rule changes it, else none.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn center_sections(ae: &NurbsSurface, be: &NurbsSurface, fix: Option<&CenterFix>, ring: bool, sk: &[f64], moved: &[Vec3], radii: &[f64], contacts: &[(Vec3, Vec3)], uvs: &[((f64, f64), (f64, f64))]) -> Vec<Section> {
+    let Some(fix) = fix.filter(|f| center_rule_form(f.section).is_some()) else { return Vec::new() };
+    (0..sk.len()).map(|k| center_form(fix.section, ae, be, center_size(fix.pts, sk[k], ring), moved[k], radii[k], contacts[k], uvs[k])).collect()
 }
 
 /// The ball centres `centers` (a centre line) each moved in its normal plane onto the ball of radius `law(sk[k], na, nb)` that
@@ -2230,15 +2451,59 @@ fn law_stations_on(a: &NurbsSurface, b: &NurbsSurface, ae: NurbsSurface, be: Nur
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn move_onto(ae: &NurbsSurface, be: &NurbsSurface, centers: &[Vec3], ring: bool, sk: &[f64], law: &dyn Fn(f64, Vec3, Vec3) -> f64, rmin: f64, side_a: f64, side_b: f64,
              fix: Option<&CenterFix>, inner: bool) -> Result<(Vec<Vec3>, Vec<f64>, Vec<(Vec3, Vec3)>, Vec<((f64, f64), (f64, f64))>), Error> {
+    if let Some((fix, form)) = fix.and_then(|f| center_rule_form(f.section).map(|x| (f, x))) {
+        // G1 Tangent, G2 and G3 Curvature: Alias' own rule, at every station by itself
+        let size = |s: f64| center_size(fix.pts, s, ring);
+        let one = move_once(ae, be, centers, ring, sk, &|s: f64, _: Vec3, _: Vec3| size(s) / form, rmin, side_a, side_b)?;
+        let found: Vec<Option<f64>> = (0..sk.len())
+            .map(|k| {
+                let (c, r, f, uv) = (one.0[k], one.1[k], one.2[k], one.3[k]);
+                // (beyond the ends a ball may have rolled off the inputs made longer)
+                let on = (c.distance(f.0) - r).abs().max((c.distance(f.1) - r).abs()) < 1e-5 * r;
+                if on { center_ball(fix.section, ae, be, size(sk[k]), c, r, f, uv).map(|x| x / r) } else { None }
+            })
+            .collect();
+        let known: Vec<usize> = (0..sk.len()).filter(|&k| found[k].is_some()).collect();
+        if !known.is_empty() {
+            let factor = |k: usize| found[*known.iter().min_by_key(|&&x| x.abs_diff(k)).unwrap()].unwrap();
+            let balls: Vec<f64> = (0..sk.len()).map(|k| one.1[k] * factor(k)).collect();
+            let own = |s: f64, _: Vec3, _: Vec3| balls[sk.iter().position(|&x| x == s).unwrap_or(0)];
+            let out = move_once(ae, be, centers, ring, sk, &own, rmin, side_a, side_b)?;
+            let forms = center_sections(ae, be, Some(fix), ring, sk, &out.0, &out.1, &out.2, &out.3);
+            let (lo, hi) = sk
+                .iter()
+                .zip(&forms)
+                .filter(|(s, _)| (-1e-9..=1.0 + 1e-9).contains(*s))
+                .filter_map(|(_, x)| center_rule_form(x))
+                .fold((f64::MAX, 0f64), |(lo, hi), x| (lo.min(x), hi.max(x)));
+            if hi - lo <= CENTER_FORM_SPREAD * form {
+                return Ok(out);
+            }
+        }
+    }
     let first = move_once(ae, be, centers, ring, sk, law, rmin, side_a, side_b)?;
     let Some(fix) = fix else { return Ok(first) };
-    // Center Radius on curved inputs: the planar rule's balls, then every one scaled by its station's factor
-    let q = center_factors(ae, be, fix, sk, &first.0, &first.1, inner);
-    if q.iter().all(|p| (p.1 - 1.0).abs() < 1e-12) {
-        return Ok(first);
+    // Center Radius on curved inputs: the planar rule's balls, then every one scaled by its station's factor; the corner's angle
+    // changes with the ball there, so the factors are found again for the balls they give
+    let mut q = center_factors(ae, be, fix, sk, &first.0, &first.1, inner);
+    let mut out = first;
+    for _ in 0..8 {
+        if q.iter().all(|p| (p.1 - 1.0).abs() < 1e-12) {
+            break;
+        }
+        // (round a pipe with the same radius at both ends: the factors go on over the seam)
+        let whole = ring && q.len() >= 5 && (radius_law(fix.pts, 0.0) - radius_law(fix.pts, 1.0)).abs() < 1e-9 * rmin;
+        let join = smooth_join(&if whole { wrapped(&q) } else { q.clone() });
+        let fixed = |s: f64, na: Vec3, nb: Vec3| law(s, na, nb) * join(s);
+        out = move_once(ae, be, centers, ring, sk, &fixed, rmin, side_a, side_b)?;
+        let more = center_factors(ae, be, fix, sk, &out.0, &out.1, inner);
+        let left = more.iter().map(|p| (p.1 - 1.0).abs()).fold(0.0, f64::max);
+        if more.len() != q.len() || q.iter().zip(&more).any(|(x, y)| (x.0 - y.0).abs() > 1e-9) || left < 1e-6 {
+            break;
+        }
+        q.iter_mut().zip(&more).for_each(|(x, y)| x.1 *= y.1);
     }
-    let fixed = |s: f64, na: Vec3, nb: Vec3| law(s, na, nb) * catmull_law(&q, s);
-    move_once(ae, be, centers, ring, sk, &fixed, rmin, side_a, side_b)
+    Ok(out)
 }
 
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
@@ -2299,7 +2564,8 @@ pub(crate) fn law_strip(ae: &NurbsSurface, be: &NurbsSurface, centers: &[Vec3], 
     if centers.len() < 6 || sk.len() != centers.len() {
         return Err(Error::Invalid("fillet spine too short".into()));
     }
-    let (moved, radii, mut contacts, mut uvs) = move_onto(ae, be, centers, false, sk, law, rmin, side_a, side_b, fix, false)?;
+    let ring = centers[0].distance(centers[centers.len() - 1]) < 1e-6 * rmin;
+    let (moved, radii, mut contacts, mut uvs) = move_onto(ae, be, centers, ring, sk, law, rmin, side_a, side_b, fix, false)?;
     if let Some((tangent, pts)) = theo {
         // Build Theoretical: the ball only places the station; contacts and section measured from the surfaces' intersection
         let n = moved.len();
@@ -2309,10 +2575,10 @@ pub(crate) fn law_strip(ae: &NurbsSurface, be: &NurbsSurface, centers: &[Vec3], 
             let tan = (centers[(k + 1).min(n - 1)] - centers[k.saturating_sub(1)]).normalized(1e-300).ok_or_else(|| Error::Invalid("degenerate fillet spine".into()))?;
             let got = theo_station(ae, be, moved[k], tan, contacts[k], uvs[k], radius_law(pts, sk[k]), tangent, section, side_a, side_b, 1e-9 * (1.0 + moved[k].norm()));
             let sec = match got {
-                Some((cvs, ca, cb, pa, pb)) => {
+                Some((sec, ca, cb, pa, pb)) => {
                     contacts[k] = (ca, cb);
                     uvs[k] = (pa, pb);
-                    NurbsCurve::bezier(cvs)?
+                    sec
                 }
                 // (far beyond the ends, on the inputs carried on, where it is cut away: the ball's section)
                 None if !(-0.02..=1.02).contains(&sk[k]) => section_curve(section, ae, be, moved[k], radii[k], contacts[k].0, contacts[k].1, uvs[k].0, uvs[k].1)?,
@@ -2327,7 +2593,14 @@ pub(crate) fn law_strip(ae: &NurbsSurface, be: &NurbsSurface, centers: &[Vec3], 
     }
     let stations = (0..moved.len()).map(|k| (moved[k], contacts[k].0, contacts[k].1, radii[k])).collect();
     let t = crate::ops::chord_params(&moved);
-    let st = LawStations { ring: false, ae: ae.clone(), be: be.clone(), t, t0: 0.0, t1: 1.0, moved, radii, contacts, uvs };
+    // (the part that must stay: the stations of this strip between the chain's ends)
+    let ins: Vec<usize> = (0..sk.len()).filter(|&k| (-1e-9..=1.0 + 1e-9).contains(&sk[k])).collect();
+    let (t0, t1) = match (ins.first(), ins.last()) {
+        (Some(&x), Some(&y)) => (t[x], t[y]),
+        _ => (0.0, 1.0),
+    };
+    let sections = center_sections(ae, be, fix, ring, sk, &moved, &radii, &contacts, &uvs);
+    let st = LawStations { ring, ae: ae.clone(), be: be.clone(), t, t0, t1, moved, radii, contacts, uvs, sections };
     let (f, _) = law_surface(&st, section, tol)?;
     Ok((f, stations))
 }
@@ -2417,17 +2690,39 @@ fn fillet_law_once(a: &NurbsSurface, b: &NurbsSurface, rmin: f64, rmax: f64, law
 
 /// The surface through the stations' sections, and the smallest and largest radius between the ends on the originals.
 fn law_surface(st: &LawStations, section: &Section, tol: f64) -> Result<(NurbsSurface, (f64, f64)), Error> {
-    let LawStations { ae, be, t, t0, t1, moved, radii, contacts, uvs, .. } = st;
+    let LawStations { ae, be, t, t0, t1, moved, radii, contacts, uvs, sections: own, .. } = st;
     let n = moved.len();
+    // beyond the ends a grown ball can roll off the inputs made longer: its contact stays at their border, the section there is
+    // none (1.9 mm off, and the fit bent well inside the ends). Such stations are left out
+    let touches = |k: usize| {
+        let (c, r, (fa, fb)) = (moved[k], radii[k], contacts[k]);
+        (c.distance(fa) - r).abs() < 1e-5 * r && (c.distance(fb) - r).abs() < 1e-5 * r
+    };
+    let within = |k: &usize| t[*k] >= *t0 - 1e-12 && t[*k] <= *t1 + 1e-12;
+    let (mut lo, mut hi) = ((0..n).find(within).unwrap_or(0), (0..n).rev().find(within).unwrap_or(n - 1));
+    while lo > 0 && touches(lo - 1) {
+        lo -= 1;
+    }
+    while hi + 1 < n && touches(hi + 1) {
+        hi += 1;
+    }
+    // between the ends it has to touch both, else it does not fit there
+    let off = |k: usize| (moved[k].distance(contacts[k].0) - radii[k]).abs().max((moved[k].distance(contacts[k].1) - radii[k]).abs());
+    if (0..n).filter(within).any(|k| off(k) > 1e-3 * radii[k]) {
+        return Err(Error::Invalid("the ball does not fit between the surfaces (try the other sides)".into()));
+    }
+    if st.ring || hi < lo + 5 {
+        (lo, hi) = (0, n - 1);
+    }
     let mut sections = Vec::with_capacity(n);
     let mut proto = None;
-    for k in 0..n {
+    for k in lo..=hi {
         let (c, r, (fa, fb), (pa, pb)) = (moved[k], radii[k], contacts[k], uvs[k]);
-        let sec = section_curve(section, ae, be, c, r, fa, fb, pa, pb)?;
+        let sec = section_curve(own.get(k).unwrap_or(section), ae, be, c, r, fa, fb, pa, pb)?;
         sections.push(sec.points.clone());
         proto = Some(sec);
     }
-    let f = loft_within(&sections, &proto.unwrap(), moved, tol)?;
+    let f = loft_within(&sections, &proto.unwrap(), &moved[lo..=hi], tol)?;
     // the radii between the ends on the originals
     let used: Vec<f64> = (0..n).filter(|&k| t[k] >= *t0 - 1e-12 && t[k] <= *t1 + 1e-12).map(|k| radii[k]).collect();
     let rr = (used.iter().copied().fold(f64::MAX, f64::min), used.iter().copied().fold(0.0, f64::max));
@@ -2439,10 +2734,11 @@ fn loft_within(sections: &[Vec<Vec3>], proto: &NurbsCurve, moved: &[Vec3], tol: 
     let n = moved.len();
     let tm = crate::ops::chord_params(moved);
     let deg = 5.min(n - 1);
-    let max_spans = (n - deg).clamp(1, if is_closer() { (n / 3).clamp(24, 160) } else { 24 });
+    let max_spans = (n - deg).clamp(1, if is_fine() { (n / 3).clamp(24, 160) } else { 24 });
+    let next = |m: usize| if FINE_CORE.get() { (2 * m).min(max_spans.max(m + 1)) } else { more_spans(m) };
     let samples: Vec<f64> = (0..=8).map(|i| i as f64 / 8.0).collect();
     let mut best = None;
-    for spans in std::iter::successors(Some(1), |&m| Some(more_spans(m))).take_while(|&m| m <= max_spans) {
+    for spans in std::iter::successors(Some(if FINE_CORE.get() { 6.min(max_spans) } else { 1 }), |&m| Some(next(m))).take_while(|&m| m <= max_spans) {
         let s = loft_sections(sections, None, proto, &tm, deg, spans)?;
         let mut dev: f64 = 0.0;
         for (k, sec) in sections.iter().enumerate() {
@@ -2463,10 +2759,10 @@ fn loft_within(sections: &[Vec<Vec3>], proto: &NurbsCurve, moved: &[Vec3], tol: 
 /// K, the surfaces' intersection point in the plane through `c` square to `tan`; in the plane through K square to the
 /// intersection both contacts at the same straight distance d from K (`tangent`: d = `len`, else the contacts `len` apart);
 /// the section drawn in the frame of the contacts' tangent lines (their corner by least squares). `ball` / `uv`: the ball's
-/// contacts there (the start). Returns (section CVs from a to b, contact a, contact b, their uv); None when nothing is found.
+/// contacts there (the start). Returns (section from a to b, contact a, contact b, their uv); None when nothing is found.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn theo_station(ae: &NurbsSurface, be: &NurbsSurface, c: Vec3, tan: Vec3, ball: (Vec3, Vec3), uv: ((f64, f64), (f64, f64)), len: f64, tangent: bool, section: &Section,
-                side_a: f64, side_b: f64, tol: f64) -> Option<(Vec<Vec3>, Vec3, Vec3, (f64, f64), (f64, f64))> {
+                side_a: f64, side_b: f64, tol: f64) -> Option<(NurbsCurve, Vec3, Vec3, (f64, f64), (f64, f64))> {
     let (cla, clb) = (closed_directions(ae), closed_directions(be));
     let toward = |t: Vec3, to: Vec3| if t.dot(to) >= 0.0 { t } else { -t };
     let corner = |pa: Vec3, ta: Vec3, pb: Vec3, tb: Vec3| {
@@ -2557,14 +2853,7 @@ fn theo_station(ae: &NurbsSurface, be: &NurbsSurface, c: Vec3, tan: Vec3, ball: 
     let tan_a = toward(t.cross(unit_normal(ae, pa.0, pa.1)?).normalized(1e-12)?, k - ca);
     let tan_b = toward(t.cross(unit_normal(be, pb.0, pb.1)?).normalized(1e-12)?, k - cb);
     let kt = corner(ca, tan_a, cb, tan_b)?;
-    let (la, lb) = (ca - kt, cb - kt);
-    let theta = (la.dot(lb) / (la.norm() * lb.norm()).max(1e-300)).clamp(-1.0, 1.0).acos();
-    let shape = section.shape(theta)?;
-    let mut cvs: Vec<Vec3> = shape.iter().map(|&(x, y)| kt + la * x + lb * y).collect();
-    if cvs[0].distance(ca) > cvs[cvs.len() - 1].distance(ca) {
-        cvs.reverse();
-    }
-    Some((cvs, ca, cb, pa, pb))
+    Some((section_between(section, ae, be, kt, ca, cb, pa, pb).ok()?, ca, cb, pa, pb))
 }
 
 /// Round a pipe with a radius at the end other than at the start: the contact line ends beside its start; the step between
@@ -2801,7 +3090,9 @@ pub(crate) fn fit_along(grid: &[Vec3], rows: usize, cols: usize, du: usize, dv: 
             level_edges(&mut g, normals)?;
         }
         let mut dev: f64 = 0.0;
-        for i in (0..rows).step_by(2) {
+        // (a straight section is all in its two contact lines: between them it cannot follow a cut that runs obliquely over the
+        // stations, whatever the spans, and took the most there are)
+        for i in (0..rows).step_by(if du == 1 { rows - 1 } else { 2 }) {
             for j in (0..cols).step_by(3) {
                 let (uu, vv) = (i as f64 / (rows - 1) as f64, j as f64 / (cols - 1) as f64);
                 dev = dev.max(g.point(uu, vv).distance(grid[i * cols + j]));

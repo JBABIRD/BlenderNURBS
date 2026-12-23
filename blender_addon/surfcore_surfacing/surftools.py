@@ -6665,9 +6665,6 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
             ex = self.explicit_control and self.construction == "RADIUS"
             sec = self._section(vs) if ex else self._section(vs).split(":V")[0]
             if self.construction == "BUILD_THEO":
-                if vs not in ("G1_TANGENT", "G1_CIRCULAR"):
-                    self.report({'WARNING'}, "Surface Fillet: Build Theoretical is built for the G1 Tangent and G1 Circular sections")
-                    return {'CANCELLED'}
                 extra["theoretical"] = self.chordal_type
             elif self.construction == "ARC_CHORD":
                 extra["width"] = self.chordal_type
@@ -6692,9 +6689,6 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
         if self.construction in ("ARC_CHORD", "BUILD_THEO"):
             if not one_each or self.single_span or (self.construction == "ARC_CHORD" and self.surface_type == "BEZIER"):
                 return self._variable_sets(context, A, B, trim, constant=True)
-            if self.construction == "BUILD_THEO" and self.section not in ("G1_TANGENT", "G1_CIRCULAR"):
-                self.report({'WARNING'}, "Surface Fillet: Build Theoretical is built for the G1 Tangent and G1 Circular sections")
-                return {'CANCELLED'}
             extra = {"width": self.chordal_type} if self.construction == "ARC_CHORD" else {"theoretical": self.chordal_type}
             if self.use_min_radius and self.section in FORM_SECTIONS and self.construction == "ARC_CHORD":
                 extra["min_radius"] = self.min_radius
@@ -6736,9 +6730,6 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
         there. constant: Arc (Chord) or Build Theoretical (not Variable) with several surfaces on a side, the Length all along."""
         vs = self.section if constant else self.variable_section
         theo = self.construction == "BUILD_THEO"
-        if theo and vs not in ("G1_TANGENT", "G1_CIRCULAR"):
-            self.report({'WARNING'}, "Surface Fillet: Build Theoretical is built for the G1 Tangent and G1 Circular sections")
-            return {'CANCELLED'}
         chord = self.construction == "ARC_CHORD"
         ex = self.explicit_control and not (chord or theo)
         sec = self._section(vs) if ex else self._section(vs).split(":V")[0]

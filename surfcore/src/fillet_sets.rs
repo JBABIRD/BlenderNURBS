@@ -13,7 +13,7 @@
 //! joins (Multiple) or at every knot (Bezier).
 
 use crate::arc::circle_through;
-use crate::build::{close_tol, closer, contact_miss, extend_open, is_closer, ball_radius_for_center, fillet_core_ex, law_strip, more_spans, most_spans, shape_mid_radius, unit_normal, variable_law, CenterFix, FilletStation, Section, VariableKind,
+use crate::build::{close_tol, closer, contact_miss, extend_open, is_closer, is_fine, ball_radius_for_center, center_at, CENTER_VARIES, fillet_core_ex, law_strip, more_spans, most_spans, shape_mid_radius, unit_normal, variable_law, CenterFix, FilletStation, Section, VariableKind,
                    FILLET_ANGLE_TOL_DEG, FILLET_TOL_PER_RADIUS, CLOSE_COLS, SEEK_CORE, SHORT};
 use crate::diagnose::Loops;
 use crate::fillet_flow::{at, leave, reach, valid_run, Face, Flow, Flows, Part, Track, ROWS};
@@ -237,30 +237,45 @@ fn sets(a: &[NurbsSurface], b: &[NurbsSurface], sides_a: &[f64], sides_b: &[f64]
     let tol = if o.tol > 0.0 { o.tol } else if let Some((rmin, _)) = span { FILLET_TOL_PER_RADIUS * rmin } else { FILLET_TOL_PER_RADIUS * o.radius };
     // (built again for the angle tolerance: the fits along test positions only)
     let tol = close_tol(if SEEK_CORE.get() { 0.2 * tol } else { tol });
-    let first = if law.is_some() { Section::Circular } else { o.section.clone() };
+    let mut first = if law.is_some() { Section::Circular } else { o.section.clone() };
     // the ball radius: with Center Radius from the corner angle in the middle (as G1 Tangent)
     let rho = if let Some((rmin, rmax)) = span {
         0.5 * (rmin + rmax)
     } else if shaped && o.center {
         let raws = pieces(&fa, &fb, sides_a, sides_b, o.radius, &Section::Circular, tol, 5)?;
+        // the ball that gives the Center Radius at `t` along a piece
+        let ball = |r: &Raw, t: f64| -> Option<(f64, Option<Section>)> {
+            let (pa, pm, pb) = (at(&r.f, 0.0, t), at(&r.f, 0.5, t), at(&r.f, 1.0, t));
+            let chord = pb.distance(pa);
+            let sag = pm.distance((pa + pb) * 0.5);
+            let phi = 4.0 * (2.0 * sag / chord.max(1e-300)).atan();
+            if !(phi > 1e-3 && phi < std::f64::consts::PI - 1e-3) {
+                return None;
+            }
+            let theta = std::f64::consts::PI - phi;
+            let d = o.radius / shape_mid_radius(&o.section.shape(theta)?, theta);
+            let planar = d / (phi / 2.0).tan();
+            // on curved inputs the section's own middle radius (Alias 2027.1): solved at the station
+            if let Some((x, sec)) = center_at(fa[r.i].s, fb[r.j].s, &o.section, o.radius, (pa + pb) * 0.5) {
+                return Some((x, Some(sec)));
+            }
+            Some((ball_radius_for_center(fa[r.i].s, fb[r.j].s, &o.section, o.radius, (pa + pb) * 0.5, planar).unwrap_or(planar), None))
+        };
         let r = raws
             .iter()
             .max_by(|x, y| (x.t1 - x.t0).total_cmp(&(y.t1 - y.t0)))
             .ok_or_else(|| Error::Invalid("the ball does not fit between the surfaces (try the other sides)".into()))?;
-        let tm = 0.5 * (r.t0 + r.t1);
-        let (pa, pm, pb) = (at(&r.f, 0.0, tm), at(&r.f, 0.5, tm), at(&r.f, 1.0, tm));
-        let chord = pb.distance(pa);
-        let sag = pm.distance((pa + pb) * 0.5);
-        let phi = 4.0 * (2.0 * sag / chord.max(1e-300)).atan();
-        if !(phi > 1e-3 && phi < std::f64::consts::PI - 1e-3) {
-            return Err(Error::Invalid("the surfaces meet almost tangentially: no fillet with this section".into()));
+        let (middle, own) = ball(r, 0.5 * (r.t0 + r.t1)).ok_or_else(|| Error::Invalid("the surfaces meet almost tangentially: no fillet with this section".into()))?;
+        // Alias 2027.1 holds the Center Radius at every station (2026-12-23, alias_check/FILLET_VARIABLE_2027.md): where the corner's
+        // angle changes the ball does too
+        {
+            let varies = raws.iter().any(|r| [0.02, 0.25, 0.5, 0.75, 0.98].iter().any(|q| ball(r, r.t0 + (r.t1 - r.t0) * q).is_some_and(|x| (x.0 / middle - 1.0).abs() > CENTER_VARIES)));
+            if varies {
+                return sets(a, b, sides_a, sides_b, o, Some((&[(0.0, o.radius), (1.0, o.radius)], VariableKind::Center)));
+            }
         }
-        let theta = std::f64::consts::PI - phi;
-        let shape = o.section.shape(theta).unwrap();
-        let d = o.radius / shape_mid_radius(&shape, theta);
-        let planar = d / (phi / 2.0).tan();
-        // on curved inputs the section's own middle radius (Alias 2027.1): solved at the middle station
-        ball_radius_for_center(fa[r.i].s, fb[r.j].s, &o.section, o.radius, (pa + pb) * 0.5, planar).unwrap_or(planar)
+        first = own.unwrap_or(first);
+        middle
     } else {
         o.radius
     };
@@ -440,7 +455,23 @@ fn sets(a: &[NurbsSurface], b: &[NurbsSurface], sides_a: &[f64], sides_b: &[f64]
             }
         }
     }
+    // (where the tangent planes at the contacts are almost one, their corner lies hundreds of radii away and so does the section)
+    if out.iter().any(|x| strays(&x.surface, a.iter().chain(b))) {
+        return Err(Error::Invalid("the ball does not fit between the surfaces (try the other sides)".into()));
+    }
     Ok((out, stations))
+}
+
+/// Does `f` reach farther out of the box round the surfaces `inputs` than that box is large?
+fn strays<'a>(f: &NurbsSurface, inputs: impl Iterator<Item = &'a NurbsSurface>) -> bool {
+    let (mut lo, mut hi) = ([f64::MAX; 3], [f64::MIN; 3]);
+    for p in inputs.flat_map(|s| s.points.iter()) {
+        for (k, x) in [p.x, p.y, p.z].into_iter().enumerate() {
+            (lo[k], hi[k]) = (lo[k].min(x), hi[k].max(x));
+        }
+    }
+    let size = (0..3).map(|k| (hi[k] - lo[k]).powi(2)).sum::<f64>().sqrt();
+    (0..=40).flat_map(|i| [0.0, 0.5, 1.0].map(|u| at(f, u, i as f64 / 40.0))).any(|p| [p.x, p.y, p.z].into_iter().enumerate().any(|(k, x)| x < lo[k] - size || x > hi[k] + size))
 }
 
 /// Where a piece ends at a crease: per piece and end its along parameter at every row across.
@@ -494,7 +525,7 @@ fn vary_chain(fa: &[Face], fb: &[Face], sides_a: &[f64], sides_b: &[f64], raws: 
     let (law, _) = variable_law(pts, kind, section);
     let fix = CenterFix { section, pts };
     let fix = if kind == VariableKind::Center { Some(&fix) } else { None };
-    let steps: usize = if is_closer() { 360 } else { 120 };
+    let steps: usize = if is_fine() { 360 } else { 120 };
     let ts: Vec<f64> = (0..=steps).map(|m| m as f64 / steps as f64).collect();
     // the ball centres of each piece (its sections are circular) and the arc length along them
     let mut centres: Vec<Vec<Vec3>> = Vec::with_capacity(chain.len());
@@ -734,7 +765,8 @@ fn fit_strip(sample: &dyn Fn(usize, f64, f64) -> Vec3, np: usize, du: usize, dv:
             if t < bounds[k] - 1e-12 || t > bounds[k + 1] + 1e-12 {
                 continue;
             }
-            for i in (0..rows).step_by(2) {
+            // (a straight section is all in its two contact lines, see `build::fit_along`)
+            for i in (0..rows).step_by(if du == 1 { rows - 1 } else { 2 }) {
                 dev = dev.max(g.point(tu[i], t).distance(colpts[jc][i]));
             }
         }

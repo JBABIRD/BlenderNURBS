@@ -6,7 +6,8 @@ not count spans within Alias' fixed 0.01 mm tolerance should still pass. Not a s
     python dev/run_checks.py --script dev/stress_fillet_scale.py
     (STRESS_SCALE=0.001,1000 to choose; STRESS_CHECKS=t_a,t_b to choose the checks)
 
-Prints STRESS PASS / FAIL per check and scale, and what each scale left behind."""
+Prints STRESS PASS / FAIL per check and scale, and what each scale left behind; STRESS_LOG=file: each check as it starts and ends
+(run_checks.py prints only when Blender has quit)."""
 import os
 import time
 
@@ -24,6 +25,14 @@ SCALES = [float(x) for x in os.environ.get("STRESS_SCALE", "0.01,100").split(","
 G = {"__name__": "__smoke__", "SMOKE_ONLY": ["__none__"]}
 exec(compile(open(os.path.join(TREE, "dev", "smoke_test.py"), encoding="utf-8").read(), "smoke_test.py", "exec"), G)
 k0 = G["k"]
+
+
+def note(text):
+    if os.environ.get("STRESS_LOG"):
+        with open(os.environ["STRESS_LOG"], "a", encoding="utf-8") as f_:
+            f_.write(text + "\n")
+
+
 for f in SCALES:
     G["k"] = k0 * f
     before = {o.name for o in bpy.data.objects}
@@ -34,10 +43,12 @@ for f in SCALES:
             continue
         n0 = len(G["results"])
         t = time.time()
+        note(f"x{f} {name} start")
         G["run"](name, fn)
         for n_, ok_, i_ in G["results"][n0:]:
             print(("STRESS PASS " if ok_ else "STRESS FAIL ") + f"x{f} {name}: {n_}" + ("" if ok_ else f"  [{str(i_)[:900]}]"))
         print(f"STRESS TIME x{f} {name} {time.time() - t:.1f} s")
+        note(f"x{f} {name} {time.time() - t:.1f} s")
     left = sorted(o.name for o in bpy.data.objects if o.name not in before)
     print(f"STRESS x{f}: left behind {len(left)}: {left[:40]}")
     for o in [o for o in bpy.data.objects if o.name not in before]:
