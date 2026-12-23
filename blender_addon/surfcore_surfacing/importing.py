@@ -22,6 +22,7 @@ right click removes one. Grow / Shrink add or remove one ring of neighbours.
 """
 import json
 import os
+import re
 
 import bpy
 from bpy.props import BoolProperty, FloatProperty, StringProperty
@@ -334,7 +335,9 @@ class _ImportCAD(ImportOptions):
             msg += f", {len({m.name for m in mats.values()})} colours"
         if all_warn:
             reason, n = warning_summary(all_warn)
-            msg += f" ({len(all_warn)} warnings, {n} x {reason}; all in the system console)"
+            named = list(dict.fromkeys(re.findall(r"surface '(.+?)', edge curve", "\n".join(all_warn))))
+            of = f" ({', '.join(named[:3])}{' ...' if len(named) > 3 else ''})" if named else ""
+            msg += f" ({len(all_warn)} warnings, {n} x {reason}{of}; all in the system console)"
         self.report({'WARNING' if all_warn else 'INFO'}, msg)
         return {'FINISHED'}
 

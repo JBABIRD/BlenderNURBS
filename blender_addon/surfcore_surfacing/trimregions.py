@@ -188,6 +188,23 @@ def join_ends(polys, reach):
 
 # --------------------------------------------------------------------------- the arrangement
 
+def apart(lp, near=1e-9):
+    """A loop (range 0..1) without points that lie on the one before; one on the border stays."""
+    on = lambda p: min(abs(p[0]), abs(p[0] - 1.0), abs(p[1]), abs(p[1] - 1.0)) < 1e-15
+    out = []
+    for p in lp:
+        if out and np.hypot(*(p - out[-1])) <= near:
+            if on(p) and not on(out[-1]):
+                out[-1] = p
+            continue
+        out.append(p)
+    while len(out) > 3 and np.hypot(*(out[0] - out[-1])) <= near:
+        if on(out[-1]) and not on(out[0]):
+            out[0] = out[-1]
+        out.pop()
+    return np.array(out)
+
+
 class Regions:
     """The regions of one surface. `loops`: its current trim loops in uv (outer first, then holes; any
     number of regions), `curves`: trim curves as uv polylines (closed when the ends meet), `domain`:
@@ -485,7 +502,7 @@ class Regions:
                 owner = min((x for x in outers if inside_poly(tuple(hl[0]), x)), key=signed_area, default=None)
                 if owner is o:
                     res.append(hl)
-        return [self._d(lp) for lp in res]
+        return [self._d(apart(lp)) for lp in res]
 
     def markers(self):
         """Display markers in uv: ('ok', p) where a curve meets an edge or another curve, ('open', p) at a

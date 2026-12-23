@@ -486,7 +486,7 @@ def _family(ob, mine=()):
         sides = (every[:na], every[na:])
     elif tool == "BRIDGEFILLET":                                     # (from the first to the third surface, over the second)
         sides = ([0], [2])
-    elif tool == "SYMFILLET" or (tool == "FILLETFLANGE" and spec.get("piece") == "fillet") or (tool == "PANELGAP" and spec.get("piece") in (0, 2)) \
+    elif tool == "SYMFILLET" or (tool == "FILLETFLANGE" and spec.get("piece") == "fillet") or (tool == "PANELGAP" and spec.get("piece") is not None and spec["piece"] % 5 in (0, 2)) \
             or (tool == "TFLANGE" and spec.get("part") == "tube" and spec.get("rule") == "STATIONS"):
         sides = (every, None)
     else:

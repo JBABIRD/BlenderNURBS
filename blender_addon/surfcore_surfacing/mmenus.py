@@ -303,6 +303,9 @@ def register():
                            ('RIGHTMOUSE', "surfcore.view_dolly")):
             kmi = km.keymap_items.new(op, button, 'PRESS', shift=True, alt=True)
             _keymaps.append((km, kmi))
+        # the Point of Interest is shown while both keys are held, in whichever order they go down
+        for key, held in (('LEFT_ALT', "shift"), ('LEFT_SHIFT', "alt")):
+            _keymaps.append((km, km.keymap_items.new("surfcore.view_poi", key, 'PRESS', **{held: True})))
         # Blender's View Selected frames a surface without its CVs much too far away: Look At in its place
         _keymaps.append((km, km.keymap_items.new("surfcore.look_at", 'NUMPAD_PERIOD', 'PRESS')))
 

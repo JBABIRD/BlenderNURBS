@@ -27,12 +27,18 @@ cursor.
 Orthographic views tumble, twist and dolly the same way and stay orthographic (user request 2026-12-13; a Top /
 Front / Side view becomes a user view, as after Blender's own rotate); in an orthographic view the dolly zooms.
 Camera views keep Blender's own rotate / zoom.
+Measured 2026-12-23, with a Point of Interest (poi.py: a Shift+Alt+left or right click on geometry): the view turns about it, also after a
+track; the dolly in perspective moves the eye on its line to the point, which stays where it is on the screen: the distance times
+1 + (0.01605 per pixel + 0.0004) of each mouse step (- for in), so it never gets past the point; an orthographic view zooms about it at
+the usual rate. The track over the whole view was 0.28 to 0.43 of the distance to the point in five recordings (no rule found): TRACK_POI.
 """
 
 import math
 
 import bpy
 from mathutils import Quaternion, Vector
+
+from . import poi
 
 TWIST_DEG_PER_PX = 28.21 / 200.0
 DOLLY_PER_PX = 0.004                # of the distance at the last Look At
@@ -41,6 +47,11 @@ ZOOM_PER_PX = 0.005                 # orthographic: of the view's width, for eve
 TRACK = 1.5                         # of the distance at the last Look At, for a drag over the whole view
 TRACK_UP = 0.46875                  # orthographic: of the view's width, for a drag over the view's whole height
 NEAREST = 0.1                       # Blender's view distance is at least this part of that distance
+DOLLY_POI, DOLLY_POI_STEP = 0.016052, 0.0004        # to the Point of Interest: of the distance, for a pixel and for a mouse step
+POI_STEP_PX = 10.0                  # longer mouse steps count as several (Alias recorded for 2, 5 and 10 px)
+CLOSEST = 1e-4                      # the dolly stops at this part of the distance the view had at the point
+TRACK_POI = 0.35                    # of the distance to the Point of Interest, for a drag over the whole view
+CLICK_PX = 3                        # moved less: a click, not a drag
 _looks = {}                         # view -> {"pivot", "size": the point looked at and its distance, "left": the view as left}
 
 
@@ -98,8 +109,35 @@ def look(rv3d):
             s = None
     if s is None:
         s = _looks[rv3d.as_pointer()] = {"pivot": at[0], "size": at[2]}
-    s["left"] = at
+    s["left"], s["poi"] = at, poi.point()
     return s
+
+
+def about(s):
+    """The point the view turns about: the Point of Interest, else the point looked at."""
+    return s["pivot"] if s.get("poi") is None else s["poi"]
+
+
+def sit(rv3d):
+    """The same perspective view with Blender's view distance ending at the Point of Interest's depth."""
+    p = poi.point()
+    if p is None or not rv3d.is_perspective:
+        return
+    ahead = rv3d.view_rotation @ Vector((0.0, 0.0, -1.0))
+    _aim(rv3d, rv3d.view_location - ahead * rv3d.view_distance, p)
+
+
+def _aim(rv3d, eye, p):
+    """Eye there, the view's direction kept, the view distance ending at the depth of p (at least a tenth of its distance)."""
+    ahead = rv3d.view_rotation @ Vector((0.0, 0.0, -1.0))
+    depth = max((p - eye).dot(ahead), NEAREST * (p - eye).length, 1e-6)
+    rv3d.view_location, rv3d.view_distance = eye + ahead * depth, depth
+
+
+def to_point(amount):
+    """What a mouse step of amount pixels (positive = in) makes of the distance to the Point of Interest."""
+    n = max(math.ceil(abs(amount) / POI_STEP_PX), 1)
+    return (1.0 - math.copysign(DOLLY_POI * abs(amount) / n + DOLLY_POI_STEP, amount)) ** n if amount else 1.0
 
 
 def forget(rv3d):
@@ -116,8 +154,19 @@ def turn(rv3d, q, pivot):
 
 def dolly(rv3d, amount, s, slow=False):
     """The view moved amount pixels in (perspective: along its axis, else its zoom); s: its `look`; slow: see `slowing`."""
+    p = s.get("poi")
     if not rv3d.is_perspective:
-        rv3d.view_distance = s["size"] = rv3d.view_distance * max(1.0 - ZOOM_PER_PX * amount, 0.1)
+        f = max(1.0 - ZOOM_PER_PX * amount, 0.1)
+        rv3d.view_distance = s["size"] = rv3d.view_distance * f
+        if p is not None:
+            rv3d.view_location = p + (rv3d.view_location - p) * f
+        return
+    if p is not None:
+        eye = rv3d.view_location + rv3d.view_rotation @ Vector((0.0, 0.0, rv3d.view_distance))
+        f = math.exp(-amount / SLOWING_PX) if slow else to_point(amount)
+        if f < 1.0:                                 # (never onto the point: there is no way back from there)
+            f = max(f, min(CLOSEST * s["size"] / max((eye - p).length, 1e-30), 1.0))
+        _aim(rv3d, p + (eye - p) * f, p)
         return
     if slow:
         rv3d.view_distance *= math.exp(-amount / SLOWING_PX)
@@ -133,6 +182,10 @@ def track(rv3d, dx, dy, width, height, s, slow=False):
     span = 2.0 / abs(rv3d.window_matrix[0][0])           # the view's width; in perspective at depth 1
     if slow:
         a = b = span * (rv3d.view_distance if rv3d.is_perspective else 1.0) / width
+    elif rv3d.is_perspective and s.get("poi") is not None:
+        eye = rv3d.view_location + rv3d.view_rotation @ Vector((0.0, 0.0, rv3d.view_distance))
+        a = TRACK_POI * (eye - s["poi"]).length / width
+        b = a * width / height
     elif rv3d.is_perspective:
         a, b = TRACK * s["size"] / width, TRACK * s["size"] / height
     else:
@@ -152,9 +205,23 @@ def _leave_side_view(rv3d):
         rv3d.is_orthographic_side_view = False
 
 
+def click(context, mouse):
+    """A Shift+Alt+click: on an arrow of the jack the view looks from there, else the Point of Interest goes to the geometry there."""
+    rv3d = context.region_data
+    k = poi.grabbed(context.region, rv3d, mouse)
+    if k in {"n", "u", "v"}:
+        _leave_side_view(rv3d)
+        poi.look_along(rv3d, k)
+        forget(rv3d)
+        context.area.tag_redraw()
+    elif poi.place(context, mouse):
+        poi.show()
+
+
 class _NavBase:
     bl_options = {'BLOCKING'}
     button = 'LEFTMOUSE'
+    places = True                                   # a click without a drag puts the Point of Interest
 
     @classmethod
     def poll(cls, context):
@@ -165,24 +232,37 @@ class _NavBase:
             self.fallback()             # Blender's own modal rotate / zoom runs on by itself
             return {'FINISHED'}
         rv3d = context.region_data
+        sit(rv3d)
         self.look = look(rv3d)
+        self.moved = self.moves_point = False
         self.view0 = (*_as_is(rv3d), self.look["size"])
         self.side0 = rv3d.is_orthographic_side_view
         self.start = (event.mouse_x, event.mouse_y)
         self.last = self.start
         self.nav, self.slow = mode(context), slowing(context)
+        if self.look["poi"] is not None:
+            poi.show()
+            self.moves_point = self.places and poi.grabbed(context.region, rv3d, (event.mouse_region_x, event.mouse_region_y)) == "centre"
         context.window_manager.modal_handler_add(self)
         return {'RUNNING_MODAL'}
 
     def modal(self, context, event):
         rv3d = context.region_data
         if event.type == 'MOUSEMOVE':
+            if not self.moved and max(abs(event.mouse_x - self.start[0]), abs(event.mouse_y - self.start[1])) < CLICK_PX:
+                return {'RUNNING_MODAL'}
+            self.moved = True
+            if self.moves_point:                    # (a drag that starts on the jack's circle)
+                poi.place(context, (event.mouse_region_x, event.mouse_region_y))
+                return {'RUNNING_MODAL'}
             dx, dy = event.mouse_x - self.last[0], event.mouse_y - self.last[1]
             self.last = (event.mouse_x, event.mouse_y)
             self.step(context, rv3d, dx, dy)
             self.look["left"] = _as_is(rv3d)
             context.area.tag_redraw()
         elif event.type == self.button and event.value == 'RELEASE':
+            if self.places and not self.moved:
+                click(context, (event.mouse_region_x, event.mouse_region_y))
             return {'FINISHED'}
         elif event.type == 'ESC':
             rv3d.view_location, rv3d.view_rotation, rv3d.view_distance, self.look["size"] = self.view0
@@ -194,7 +274,8 @@ class _NavBase:
 
 
 class SURFCORE_OT_view_tumble(_NavBase, bpy.types.Operator):
-    """Tumble the view as Alias (Shift+Alt+left) about the point looked at: horizontal about the view's up axis (Azimuth/Twist) or world Z
+    """Tumble the view as Alias (Shift+Alt+left) about the Point of Interest (a Shift+Alt+click on a surface or curve puts it there), else
+    about the point looked at: horizontal about the view's up axis (Azimuth/Twist) or world Z
     (Tumble/Zoom), vertical about the view's right axis; Settings > Navigate"""
     bl_idname = "surfcore.view_tumble"
     bl_label = "Tumble"
@@ -206,12 +287,13 @@ class SURFCORE_OT_view_tumble(_NavBase, bpy.types.Operator):
     def step(self, context, rv3d, dx, dy):
         r = context.region
         _leave_side_view(rv3d)
-        turn(rv3d, tumble(rv3d.view_rotation, dx, dy, r.width, r.height, self.nav), self.look["pivot"])
+        turn(rv3d, tumble(rv3d.view_rotation, dx, dy, r.width, r.height, self.nav), about(self.look))
 
 
 class SURFCORE_OT_view_dolly(_NavBase, bpy.types.Operator):
     """Dolly the view as Alias (Shift+Alt+right); with Navigate Azimuth/Twist a horizontal drag twists the view
-    (rolls it about the view axis) and a vertical one dollies, with Tumble/Zoom both dolly; Settings > Navigate"""
+    (rolls it about the view axis) and a vertical one dollies, with Tumble/Zoom both dolly; to the Point of Interest when there is one
+    (a Shift+Alt+click on a surface or curve); Settings > Navigate"""
     bl_idname = "surfcore.view_dolly"
     bl_label = "Dolly / Twist"
     button = 'RIGHTMOUSE'
@@ -234,6 +316,7 @@ class SURFCORE_OT_view_track(_NavBase, bpy.types.Operator):
     bl_idname = "surfcore.view_track"
     bl_label = "Track"
     button = 'MIDDLEMOUSE'
+    places = False
 
     def fallback(self):
         return bpy.ops.view3d.move('INVOKE_DEFAULT')
@@ -283,6 +366,7 @@ class SURFCORE_OT_look_at(bpy.types.Operator):
 
     def execute(self, context):
         rv3d = context.region_data
+        poi.clear()                                 # (as Alias)
         forget(rv3d)
         box = None if rv3d.view_perspective == 'CAMERA' or rv3d.lock_rotation else picked_box(context)
         if box is None:
@@ -295,6 +379,7 @@ CLASSES = (SURFCORE_OT_view_tumble, SURFCORE_OT_view_dolly, SURFCORE_OT_view_tra
 
 
 def register():
+    poi.register()
     for c in CLASSES:
         bpy.utils.register_class(c)
 
@@ -302,3 +387,4 @@ def register():
 def unregister():
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)
+    poi.unregister()

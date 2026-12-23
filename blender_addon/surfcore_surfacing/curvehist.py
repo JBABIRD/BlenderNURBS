@@ -64,6 +64,12 @@ def _signature(spec):
     return json.dumps([keys, {k: v for k, v in spec.items() if k not in ("piece", "of")}], sort_keys=True)
 
 
+def single_options(spec):
+    """Project's Single Span for surfedit.project_pieces, with the scene's position tolerance; None when it is off."""
+    one = spec.get("single")
+    return one and {**one, "tol": max(float(getattr(bpy.context.scene, "surfcore_tol_position", 1e-5)), 1e-9)}
+
+
 def pieces(spec):
     """The pieces the inputs give now: [(kind, ...)] as surfedit.project_pieces; Intersect: ("LINE", points, uv)."""
     from .curveedit import world
@@ -76,7 +82,7 @@ def pieces(spec):
         c, s = _object(spec["curves"][0], "curve"), _object(spec["surfaces"][0], "surface")
         d = tuple(spec["dir"]) if spec.get("dir") else None
         return project_pieces(world(c), sworld(s), d, spec["create"], spec["curve_method"], spec["degree"], spec["spans"],
-                              spec["samples"])
+                              spec["samples"], single_options(spec))
     a, b = (_object(n, "surface") for n in spec["surfaces"])
     Sa, Sb = sworld(a), sworld(b)
     loops = spec.get("loops") or {}
@@ -124,7 +130,7 @@ def _write(ob, g, so):
         return
     tol = max(float(getattr(bpy.context.scene, "surfcore_tol_position", 1e-5)), 1e-9)
     P = [tuple(map(float, p)) for p in g[1]]
-    replace_curve(ob, (straight(P, 1e-3 * tol) if g[0] == "LINE" else None) or cos_fit(P, tol))
+    replace_curve(ob, (g[3] if len(g) > 3 else None) or (straight(P, 1e-3 * tol) if g[0] == "LINE" else None) or cos_fit(P, tol))
     ob[COS_KEY] = json.dumps({"surface": so.name, "uv": [list(p) for p in g[2]]})
 
 
@@ -133,7 +139,7 @@ def _new(ob, g, so):
     from .surfedit import _make_cos
     if g[0] == "CURVE":
         return new_curve(bpy.context, ob.name, g[1])
-    c = _make_cos(bpy.context, ob.name, [tuple(map(float, p)) for p in g[1]], g[2], so, line=g[0] == "LINE")
+    c = _make_cos(bpy.context, ob.name, [tuple(map(float, p)) for p in g[1]], g[2], so, line=g[0] == "LINE", crv=g[3] if len(g) > 3 else None)
     if "sc_eval_curve" in ob:
         c["sc_eval_curve"] = ob["sc_eval_curve"]
     return c

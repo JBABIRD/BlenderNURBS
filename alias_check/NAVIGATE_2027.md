@@ -79,3 +79,31 @@ The dolly with 20 degrees: again 0.00400 x D per pixel.
 
 Surfcore (`surfcore.view_track`, navigate.py, 2026-12-17): this rule; the smoke test has the five perspective moves and the two zooms of the Top window. All orthographic views go by the Top window's rule (concluded). The point looked at and D
 stay as they were (D recorded, the turning point after a track concluded from "also after a dolly"). The preference "Slower near the model" keeps the former track: what lies at the depth of the point looked at stays under the cursor.
+
+## Point of Interest (Alias 2027.1, 2026-12-23)
+
+Settings found (preference files): Point of Interest Persistent (`rp_qt_centreofinterest` 2), Dolly to Point on, Dolly to Mouse off, Allow Axis Constrained Tumble on; the same as in Alias' default preferences.
+Mapping Tumble/Zoom. Persp and Top window about 2297 x 1397 px, angle of view 44 across the width, Shift+Alt held, drags in mouse steps; the camera read over the API (cm). Autodesk's help (Point of interest, 2025) names click-release on geometry, left or right button.
+
+- **Click** (left, once or twice: the same; press and release without a drag) on a surface: the point is under the cursor, eye, view and up do not change. On empty space (also twice): the point stays where it was. Right button and curves: from the help, not tried.
+- **Jack**: a small circle and arrows along the normal (blue line; circle and head light blue where the geometric normal looks at the viewer, else yellow), U (red), V (green); arrows about 76 px at a distance of 981 and of 518 cm.
+  Drawn while Shift+Alt are held, also during a drag; hidden when they are let go; there again with the next Shift+Alt. The point set in Persp is there in the Top window too.
+- **Tumble** goes about the point: the axes of a horizontal and a vertical drag meet in one point (residual 2e-4 cm), which the click's pixel shows too (within 1 px); the same after a track and a dolly. Rates and axes as before.
+- **Dolly**: the eye moves on the line eye - point (off it by 1e-3 cm), so the point keeps its pixel; view point moved along with it. The distance to the point changes by a factor for every mouse step, the same out (1 + f) and in (1 - f), at any distance:
+  | mouse step | f | f per px |
+  |---|---|---|
+  | 2 px (20 steps) | 0.0325138 | 0.016257 |
+  | 5 px (20 steps, out and in) | 0.0806723 | 0.016134 |
+  | 10 px (10 steps, out and in) | 0.1609289 | 0.016093 |
+
+  f = 0.016052 x px + 0.0004 fits all three within 1.3e-5. One window size only. This is also the rule of the two dolly recordings of 2026-12-13 that fitted nothing (forward and back differ because it is a factor).
+- **Top window**: the zoom goes about the point (its pixel stayed), rate as before (10 steps of 5 px: 1.025^10 = 1.280, measured 1.278 on the picture).
+- **Track** with a point set: not the 1.5 x D of a Look At. Moved over the whole view width / distance to the point: 0.292 (981 cm), 0.325 (801), 0.343 (708), 0.388 (518), 0.425 (423). No rule found. A track before any point, after Look At: 147.30 cm = 1.5 x D x 200 / 2297 exactly.
+- **Look At** takes the point away.
+- **Click on an arrow's head**: the eye goes to that arrow's side of the point (normal and V tried), the view point becomes the point (middle of the view), the distance stays (514.5 cm), up = world Z.
+- **Drag that starts on the circle**: the camera stays, the point moves along the surface.
+
+### In Surfcore (2026-12-23, poi.py, navigate.py)
+All of the above with either Mouse Button Mapping (the help says the point belongs to Tumble/Zoom; the 2026-12-13 dolly with Azimuth/Twist fits the same rule). The track uses 0.35 x the distance (up to 21 % off Alias' five values).
+The recorded cameras come out within 0.001 cm (turns) and 3e-4 of the distance (dolly). Surfcore's own: the dolly stops at 1e-4 of the distance; steps over 10 px count as several; on a curve the jack has the tangent only, on a mesh the normal only.
+Not built: the modes None and Dynamic, Show Jack off, Lock Point of Interest.

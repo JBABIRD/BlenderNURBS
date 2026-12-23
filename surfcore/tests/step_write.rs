@@ -283,3 +283,53 @@ fn step_groups_are_read() {
     let m = read_step(&t.replace("ENDSEC;\nEND-ISO", &format!("#900000=GROUP('A',$);\n#900001=GROUP('B',$);\n#900002=APPLIED_GROUP_ASSIGNMENT(#900000,({h},#900001));\n#900003=APPLIED_GROUP_ASSIGNMENT(#900001,({l},#900000));\nENDSEC;\nEND-ISO"))).unwrap();
     assert_eq!(m.faces.len(), 4);
 }
+
+fn shoelace(l: &[(f64, f64)]) -> f64 {
+    (0..l.len()).map(|k| (l[k], l[(k + 1) % l.len()])).map(|(a, b)| a.0 * b.1 - a.1 * b.0).sum::<f64>().abs() / 2.0
+}
+
+/// Two trim points 1.6e-9 mm apart on an edge metres long gave a degree 1 edge with a double knot inside, which no reader takes:
+/// the surface came back empty.
+#[test]
+fn trim_points_almost_on_each_other() {
+    let (a, b) = (3400.0, 900.0);
+    // rough enough that no curve fits it: the edge is a polyline
+    let ripple = |k: usize| 0.4 + 2e-4 * ((k * 7919 % 101) as f64 / 101.0 - 0.5);
+    let mut rough: Vec<(f64, f64)> = vec![(0.1, 0.1), (0.9, 0.1)];
+    rough.extend((0..=900).map(|k| (0.9 - 0.8 * k as f64 / 900.0, ripple(k))));
+    for gap in [1.6e-9, 1e-10, 1e-7] {
+        let mut l = rough.clone();
+        for k in [650, 300, 2, l.len() - 1] {
+            let p = l[k];
+            l.insert(k + 1, (p.0 - gap / a, p.1));
+        }
+        let start = l[0];
+        l.push((start.0 + gap / a, start.1));
+        let (m, _, t) = turn(&doc(vec![face("door", plane(v(0.0, 0.0, 0.0), v(a, 0.0, 0.0), v(0.0, b, 0.0)), vec![l])]));
+        assert!(m.warnings.is_empty(), "{gap}: {:?}", m.warnings);
+        assert!(t.contains("B_SPLINE_CURVE_WITH_KNOTS('',1,("), "no polyline: this tests nothing");
+        let got = shoelace(&m.faces[0].loops[0]);
+        assert!((got / shoelace(&rough) - 1.0).abs() < 1e-5, "{gap}: {got}");
+    }
+}
+
+/// Such an edge of an older file is read all the same.
+#[test]
+fn old_edge_with_a_double_knot() {
+    let rough: Vec<(f64, f64)> = [(0.1, 0.1), (0.9, 0.1)].into_iter().chain((0..=60).map(|k| (0.9 - 0.8 * k as f64 / 60.0, 0.5 + 0.0008 * ((k * 37 % 11) as f64 - 5.0)))).collect();
+    let (_, _, t) = turn(&doc(vec![face("door", plane(v(0.0, 0.0, 0.0), v(3400.0, 0.0, 0.0), v(0.0, 900.0, 0.0)), vec![rough.clone()])]));
+    let line = t.match_indices("B_SPLINE_CURVE_WITH_KNOTS('',1,(").map(|(at, _)| &t[at..at + t[at..].find(");").unwrap()]).find(|l| l.contains(",(2,1,1,")).expect("a polyline");
+    // its third control point and knot twice
+    let points: Vec<&str> = line[line.find("1,(").unwrap() + 3..line.find(')').unwrap()].split(',').collect();
+    let mut two = points.clone();
+    two.insert(3, points[2]);
+    let mult = &line[line.find(",(2,1,1,").expect("knots") + 2..];
+    let bad = line.replacen(&points.join(","), &two.join(","), 1).replacen(&format!("({}", &mult[..6]), "(2,1,2,", 1);
+    let m = read_step(&t.replacen(line, &bad, 1)).unwrap();
+    assert!(m.warnings.is_empty(), "{:?}", m.warnings);
+    assert!((shoelace(&m.faces[0].loops[0]) / shoelace(&rough) - 1.0).abs() < 1e-5);
+    // one that cannot be read names its surface
+    let worse = line.replacen(&format!("({}", &mult[..6]), "(2,1,2,", 1);
+    let m = read_step(&t.replacen(line, &worse, 1)).unwrap();
+    assert!(m.warnings.iter().any(|w| w.starts_with("surface 'door', edge curve #") && w.contains("taken as a straight line")), "{:?}", m.warnings);
+}

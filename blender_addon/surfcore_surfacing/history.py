@@ -501,8 +501,9 @@ def _write(op, obs, idname, picks, run=None, gone=(), also=(), cuts=None):
     if not obs:
         return
     import uuid
-    if run is None and len(obs) > MANY and not all((link_of(o)[1] or {}).get("tool") == "ARRAYCOPY" for o in obs):
-        # (hundreds of offsets in one run: each one opens for itself; an array is one thing)
+    specs = [link_of(o)[1] or {} for o in obs] if run is None and len(obs) > MANY else []
+    if specs and not all(s.get("tool") == "ARRAYCOPY" for s in specs) and not any("run" in s for s in specs):
+        # (hundreds of offsets in one run: each one opens for itself; an array and a chain of curves are one thing)
         for o in obs:
             mine = _strings(link_of(o)[1] or _json(o, "sc_align") or {}) | {o.name}
             one = {"obs": [n for n in picks["obs"] if n in mine], "edges": [e for e in picks["edges"] if e[0] in mine],

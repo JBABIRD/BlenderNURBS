@@ -255,7 +255,7 @@ impl Block {
             self.point("''", *p);
         }
         let pts = Self::refs(first..self.next);
-        let (mult, knots) = multiplicities(&c.knots);
+        let (mult, knots) = multiplicities(&c.knots, c.degree);
         let closed = flag(c.points[0].distance(c.points[c.points.len() - 1]) <= 1e-9);
         let deg = c.degree;
         if c.is_rational() {
@@ -276,7 +276,7 @@ impl Block {
         let (nu, nv) = (s.count_u, s.count_v);
         let rows: Vec<String> = (0..nu).map(|i| format!("({})", Self::refs(first + i * nv..first + (i + 1) * nv))).collect();
         let rows = rows.join(",");
-        let ((mu, ku), (mv, kv)) = (multiplicities(&s.knots_u), multiplicities(&s.knots_v));
+        let ((mu, ku), (mv, kv)) = (multiplicities(&s.knots_u, s.degree_u), multiplicities(&s.knots_v, s.degree_v));
         let cu = flag((0..nv).all(|j| s.cp(0, j).distance(s.cp(nu - 1, j)) <= 1e-9));
         let cv = flag((0..nu).all(|i| s.cp(i, 0).distance(s.cp(i, nv - 1)) <= 1e-9));
         let (du, dv) = (s.degree_u, s.degree_v);
@@ -334,12 +334,14 @@ fn reals(v: &[f64]) -> String {
     s
 }
 
-/// The knots as STEP wants them: each once, and how often it stands there.
-fn multiplicities(knots: &[f64]) -> (String, String) {
+/// The knots as STEP wants them: each once, and how often it stands there; inside never more often than the degree (knots that only
+/// nearly agree are written apart then).
+fn multiplicities(knots: &[f64], degree: usize) -> (String, String) {
     let eps = 1e-12 * (knots[knots.len() - 1] - knots[0]).abs();
     let (mut m, mut k): (Vec<usize>, Vec<f64>) = (vec![1], vec![knots[0]]);
     for &x in &knots[1..] {
-        if x - k[k.len() - 1] <= eps {
+        let last = k[k.len() - 1];
+        if x == last || x - last <= eps && (*m.last().unwrap() < degree || k.len() == 1 || knots[knots.len() - 1] - last <= eps) {
             *m.last_mut().unwrap() += 1;
         } else {
             k.push(x);
@@ -406,8 +408,37 @@ impl Domain {
     }
 }
 
+/// A trim's points without those that lie on the one before: closer than 1e-6 mm, or 1e-9 of the loop's length. Only where (u, v)
+/// agrees too: along a collapsed edge the points are one in space.
+fn apart(s: &NurbsSurface, d: &Domain, p: Vec<Uv>, closed: bool) -> Vec<Uv> {
+    let (su, sv) = d.size();
+    let q: Vec<Vec3> = p.iter().map(|p| s.point(p.0, p.1)).collect();
+    let near = (1e-9 * q.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>()).max(1e-6);
+    let on = |p: Uv| p.0 == d.u.0 || p.0 == d.u.1 || p.1 == d.v.0 || p.1 == d.v.1;
+    let same = |a: usize, b: usize| (p[a].0 - p[b].0).abs() <= 1e-6 * su && (p[a].1 - p[b].1).abs() <= 1e-6 * sv && q[a].distance(q[b]) <= near;
+    let mut keep: Vec<usize> = Vec::with_capacity(p.len());
+    for k in 0..p.len() {
+        match keep.last() {
+            Some(&l) if same(l, k) => {
+                // the surface's border, and an open trim's own end, are kept
+                if on(p[k]) && !on(p[l]) || !closed && k + 1 == p.len() && keep.len() > 1 {
+                    *keep.last_mut().unwrap() = k;
+                }
+            }
+            _ => keep.push(k),
+        }
+    }
+    while closed && keep.len() > 1 && same(keep[0], keep[keep.len() - 1]) {
+        let l = keep.pop().unwrap();
+        if on(p[l]) && !on(p[keep[0]]) {
+            keep[0] = l;
+        }
+    }
+    keep.into_iter().map(|k| p[k]).collect()
+}
+
 /// The trim's points on the border where they are next to it, each once, without those in the middle of a straight stretch.
-fn clean(d: &Domain, uv: &[Uv], closed: bool) -> Vec<Uv> {
+fn clean(s: &NurbsSurface, d: &Domain, uv: &[Uv], closed: bool) -> Vec<Uv> {
     let (su, sv) = d.size();
     let mut p: Vec<Uv> = Vec::with_capacity(uv.len());
     for &q in uv {
@@ -421,6 +452,7 @@ fn clean(d: &Domain, uv: &[Uv], closed: bool) -> Vec<Uv> {
             p.pop();
         }
     }
+    let p = apart(s, d, p, closed);
     let straight = |a: Uv, b: Uv, c: Uv| {
         let (x, y) = (((b.0 - a.0) / su, (b.1 - a.1) / sv), ((c.0 - b.0) / su, (c.1 - b.1) / sv));
         let (cross, dot) = (x.0 * y.1 - x.1 * y.0, x.0 * y.0 + x.1 * y.1);
@@ -689,12 +721,18 @@ fn banded(q: &[Vec3], t: &[f64], knots: Vec<f64>) -> Option<NurbsCurve> {
     NurbsCurve::new(3, knots, pts, None).ok()
 }
 
+/// The points joined by lines; without points that lie on the one before (their knots would be one: 1e-9 of the length), both ends kept.
 fn polyline(pts: Vec<Vec3>) -> Option<NurbsCurve> {
+    let near = (1e-9 * pts.windows(2).map(|w| w[0].distance(w[1])).sum::<f64>()).max(1e-9);
+    let end = pts.last().copied();
     let mut q: Vec<Vec3> = Vec::with_capacity(pts.len());
     for p in pts {
-        if q.last().is_none_or(|l| l.distance(p) > 1e-9) {
+        if q.last().is_none_or(|l| l.distance(p) > near) {
             q.push(p);
         }
+    }
+    if let (true, Some(l), Some(e)) = (q.len() > 1, q.last_mut(), end) {
+        *l = if l.distance(e) <= near { e } else { *l };
     }
     if q.len() < 2 {
         return None;
@@ -787,7 +825,7 @@ fn face_topology(s: &NurbsSurface, loops: &[Vec<Uv>]) -> Result<Topology, String
     };
     let mut borders: Vec<(u8, f64, f64, usize)> = Vec::new(); // border, from, to, edge
     for (k, l) in loops.iter().enumerate() {
-        let mut l = clean(&d, l, true);
+        let mut l = clean(s, &d, l, true);
         if l.len() < 2 {
             continue;
         }
@@ -846,7 +884,7 @@ fn shell_topology(sh: &Shell, items: &[Item]) -> (Topology, Vec<Vec<Vec<(usize, 
         if let Shape::Face { surface, .. } = &items[sh.faces[e.face]].shape {
             let d = Domain::of(surface);
             let mut ps = Vec::new();
-            let uv = clean(&d, &e.uv, false);
+            let uv = clean(surface, &d, &e.uv, false);
             if uv.len() >= 2 {
                 open_runs(surface, &d, &uv).iter().for_each(|r| pieces(surface, &d, r, &mut ps));
             }
@@ -1194,7 +1232,10 @@ mod tests {
         }
         assert_eq!(quoted("it's a \\ T\u{fc}r\u{df}"), "'it''s a \\\\ T\\X2\\00FC\\X0\\r\\X2\\00DF\\X0\\'");
         assert_eq!(quoted("\u{4e00}\u{4e01}"), "'\\X2\\4E004E01\\X0\\'");
-        assert_eq!(multiplicities(&[0.0, 0.0, 0.5, 1.0, 1.0]), ("2,1,2".to_string(), "0.,0.5,1.".to_string()));
+        let near = 0.5 + 4e-13;
+        assert_eq!(multiplicities(&[0.0, 0.0, 0.5, near, 1.0, 1.0], 1).0, "2,1,1,2");
+        assert_eq!(multiplicities(&[0.0, 0.0, 0.0, 0.5, near, 1.0 - 4e-13, 1.0, 1.0], 2).0, "3,2,3");
+        assert_eq!(multiplicities(&[0.0, 0.0, 0.5, 1.0, 1.0], 1), ("2,1,2".to_string(), "0.,0.5,1.".to_string()));
     }
 
     #[test]

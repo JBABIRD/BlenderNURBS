@@ -114,4 +114,9 @@ for e in (0.0, 1e-7, -1e-7):
 for e in (0.0, 1e-9, -1e-9):
     R = tr.Regions(square(), [[(x, e) for x in np.linspace(0, 1, 23)], [(0.5, -0.1), (0.5, 1.1)]], D)
     check(f"A line along the border ({e:g} beside it): 2 regions", len(R.faces()) == 2, len(R.faces()))
+# two curves that end almost on each other leave no doubled point in the loop
+for e in (1e-13, 4e-10):
+    keep, new, n = tr.trim_result(square(), [[(0.4, -0.1), (0.4, 0.5), (0.4 + e, 0.5 + e), (0.4, 1.1)]], D, [(0.2, 0.2)], "KEEP")
+    step = min(math.dist(p, q) for p, q in zip(keep[0], keep[0][1:] + keep[0][:1]))
+    check(f"Trim points {e:g} apart: stored once", len(keep) == 1 and step > 1e-9 and abs(area(keep) - 0.4) < 1e-5, step)
 print(f"{len(fails)} failed" if fails else "all passed")

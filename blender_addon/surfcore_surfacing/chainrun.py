@@ -415,10 +415,11 @@ class Run:
 
     # ---- the surfaces
 
-    def build(self, row, sa, sb, bands, tol, du=5, max_spans=100, single=False, tie=()):
+    def build(self, row, sa, sb, bands, tol, du=5, max_spans=100, single=False, tie=(), piece=None):
         """row(s): the sections' CVs at s (K x 3), fitted along. bands: [(columns, degree, knots)] the surfaces across; tie:
         [(column, the same as column)]. Spans along are halved until the surfaces are within tol of the sections (Alias' rule
-        in Fillet Flange). [Piece], one per member (single: one)."""
+        in Fillet Flange). [Piece], one per member (single: one). piece: made in place of Piece, from (member, row(q), length,
+        slopes at both ends, where on the run it starts)."""
         parts = self.parts(sa, sb)
         if not parts:
             raise ValueError("the range is empty")
@@ -446,13 +447,16 @@ class Run:
             L, R = at(i, parts[i][2]), at(k, parts[k][1])
             J = 0.5 * (L + R)
             shift[i][1], shift[k][0] = J - L, J - R
-            slope[i][1], slope[k][0] = coplanar(rate(i, 1), rate(k, 0), J, bands, tie)
+            A, B = rate(i, 1), rate(k, 0)
+            slope[i][1], slope[k][0] = coplanar(A, B, J, bands, tie) if piece is None else straight_on(A, B, J, bands)
 
         def moved(i, s):
             _m, a, b = parts[i]
             x = min(max((s - a) / (b - a), 0.0), 1.0)
             h = x * x * (3.0 - 2.0 * x)
             return at(i, s) + (1.0 - h) * shift[i][0] + h * shift[i][1]
+        if piece is not None:
+            return [piece(parts[i][0], lambda q, i=i, a=a, b=b: moved(i, a + q * (b - a)), b - a, slope[i], a) for i, (_m, a, b) in enumerate(parts)]
         if not single:
             return [Piece(parts[i][0], lambda q, i=i, a=a, b=b: moved(i, a + q * (b - a)), b - a, [], slope[i], bands, tol, du, max_spans)
                     for i, (_m, a, b) in enumerate(parts)]
@@ -513,6 +517,15 @@ def coplanar(A, B, J, bands, tie=()):
             A[c] += step[col[c]]
             B[c] += step[f + col[c]]
     return A, B
+
+
+def straight_on(A, B, J, bands):
+    """coplanar, and no line along the run has a kink at the joint: every CV gets one direction for both sides, each side its own
+    speed (they differ where the curvature jumps, as from a line to an arc)."""
+    a, b = (np.maximum(np.linalg.norm(x, axis=1), 1e-300)[:, None] for x in (A, B))
+    d = A / a + B / b
+    d /= np.maximum(np.linalg.norm(d, axis=1), 1e-300)[:, None]
+    return coplanar(a * d, b * d, J, bands)
 
 
 class Piece:
@@ -780,7 +793,7 @@ def compute_build(sc, spec, curves, surfs):
     S = res["pieces"].get((spec["k"], spec.get("piece", spec.get("part", 0))))
     if S is None:
         raise ValueError("this part of the chain has no such surface now")
-    return S, "", None, {"_cuts": res["cuts"]} if spec.get("cutter") or spec.get("cos") else None
+    return S, res.get("note", ""), None, {"_cuts": res["cuts"]} if spec.get("cutter") or spec.get("cos") else None
 
 
 def cut(name, loops, cuts):

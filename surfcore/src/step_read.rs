@@ -509,6 +509,29 @@ impl Model {
         Ok(d as usize)
     }
 
+    /// A knot inside that stands there more often than the degree, with its control points on one place (Surfcore wrote such edges
+    /// before v0.461.0 for two trim points almost on each other): one time less for every double point.
+    fn without_doubles(deg: usize, mut k: Vec<f64>, mut p: Vec<Vec3>, mut w: Option<Vec<f64>>) -> (Vec<f64>, Vec<Vec3>, Option<Vec<f64>>) {
+        if k.len() != p.len() + deg + 1 || w.as_ref().is_some_and(|w| w.len() != p.len()) || !k.windows(2).all(|x| x[0] <= x[1]) {
+            return (k, p, w);
+        }
+        let size = p.iter().fold(0.0f64, |m, q| m.max(q.distance(p[0])));
+        let mut i = deg + 1;
+        while i + deg < k.len() && i < p.len() {
+            // knots i ..= i + deg are one: control points i - 1 and i are the curve's two ends there
+            if k[i] == k[i + deg] && i + deg < p.len() && k[i] > k[deg] && p[i].distance(p[i - 1]) <= 1e-8 * size {
+                k.remove(i);
+                p.remove(i);
+                if let Some(w) = w.as_mut() {
+                    w.remove(i);
+                }
+            } else {
+                i += 1;
+            }
+        }
+        (k, p, w)
+    }
+
     fn bspline_curve(&self, id: usize) -> Result<NurbsCurve, Error> {
         let r = self.get(id).ok_or_else(|| Error::Invalid(format!("#{id} missing")))?;
         // (the complex form's parts leave out the name)
@@ -526,6 +549,7 @@ impl Model {
             Some(k) => Self::knots(k[0].list(), k[1].list())?,
             None => self.implied_knots(id, deg, pts.len())?,
         };
+        let (knots, pts, w) = Self::without_doubles(deg, knots, pts, w);
         NurbsCurve::new(deg, knots, pts, w)
     }
 
@@ -623,7 +647,7 @@ impl Model {
                 let c = match built {
                     Ok(c) => c,
                     Err(e) => {
-                        warnings.push(format!("edge curve #{g} taken as a straight line: {e}"));
+                        warnings.push(format!("edge curve #{g}: taken as a straight line, {e}"));
                         return vec![pa, pb];
                     }
                 };
@@ -1397,7 +1421,11 @@ fn step_face(m: &Model, id: usize, warnings: &mut Vec<String>, used_curves: &mut
                 }
             }
         }
+        let seen = warnings.len();
         let mut pts = m.loop_points(lp, warnings);
+        for w in &mut warnings[seen..] {
+            *w = format!("surface '{label}', {w}");
+        }
         // in the surface's own sense: the bound's orientation and the face's sense
         if !ba.get(2).map_or(true, |v| v.flag()) ^ !a.get(3).map_or(true, |v| v.flag()) {
             pts.reverse();

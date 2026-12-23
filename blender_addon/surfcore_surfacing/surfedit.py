@@ -324,12 +324,12 @@ def cos_uv(curve_ob, surf_ob, samples=200):
     return uv
 
 
-def _make_cos(context, name, pts, uv, surf_ob, line=False):
+def _make_cos(context, name, pts, uv, surf_ob, line=False, crv=None):
     """A curve on surface: the 3D curve fitted to the points (fewest spans within the position tolerance,
-    at most 256; line: degree 1 if they lie on a straight line) and the exact (u, v) polyline kept for trimming."""
+    at most 256; line: degree 1 if they lie on a straight line; crv: this one) and the exact (u, v) polyline kept for trimming."""
     from .curveedit import new_curve
     tol = max(float(getattr(context.scene, "surfcore_tol_position", 1e-5)), 1e-9)
-    crv = (straight(pts, 1e-3 * tol) if line else None) or cos_fit(pts, tol)
+    crv = crv or (straight(pts, 1e-3 * tol) if line else None) or cos_fit(pts, tol)
     ob = new_curve(context, name, crv, surf_ob)
     ob[COS_KEY] = json.dumps({"surface": surf_ob.name, "uv": [list(p) for p in uv]})
     return ob
@@ -626,10 +626,15 @@ def project_match_original(sc, src, S, d):
     return out
 
 
-def project_pieces(src, S, d, create="COS", method="MATCH", degree=3, spans=1, samples=120):
+def project_pieces(src, S, d, create="COS", method="MATCH", degree=3, spans=1, samples=120, single=None):
     """What Project makes of one curve (world tuple) on one surface: [("COS", points, uv) or ("CURVE", curve)], in the
-    tool's order (also its history, curvehist.py)."""
+    tool's order (also its history, curvehist.py). single (Curves on Surface): {"tol", "degree", "most"}, curves of one span each
+    (cosspan.py): ("COS", points, uv, curve, largest distance of the whole line from its curves)."""
     from .curveedit import project_curve_fit
+    if create != "COS":
+        single = None
+    if single:                                          # (enough points for every span of the source)
+        samples = max(samples, 400, 40 * len(set(src[1])))
     out = []
     if create == "CURVES" and method == "MATCH":        # Alias 2027.1
         crvs = project_match_original(_sc(), src, S, d)
@@ -646,7 +651,15 @@ def project_pieces(src, S, d, create="COS", method="MATCH", degree=3, spans=1, s
             out.append(("CURVE", crv))
             continue
         if create == "COS":
-            out += [("COS", p, q) for p, q in seam_pieces(S, pts, uv) if len(p) >= 4]
+            for p, q in seam_pieces(S, pts, uv):
+                if len(p) < 4:
+                    continue
+                if not single:
+                    out.append(("COS", p, q))
+                    continue
+                from .cosspan import spans as one_each
+                got, far = one_each(p, single["tol"], single["degree"], single["most"])
+                out += [("COS", p[i:j + 1], q[i:j + 1], crv, far) for i, j, crv in got]
             continue
         deg = src[0]        # Match Original, a rational source: fitted with its degree and spans
         n = max(1, len(set(src[1][deg:len(src[1]) - deg])) - 1)
@@ -669,6 +682,13 @@ class SURFCORE_OT_project(bpy.types.Operator):
         ("FIT", "Curve Fit", "The Degree and Spans below")], default="MATCH")
     degree: IntProperty(name="Degree", default=3, min=1, max=9, description="Curve Fit (Alias' default 3)")
     spans: IntProperty(name="Spans", default=1, min=1, max=128, description="Curve Fit (Alias' default 1)")
+    single_span: BoolProperty(name="Single Span", default=False,
+                              description="Curves on Surface: curves of one span each (not in Alias). Where one span is not within the position tolerance "
+                                          "the line is divided into curves tangent to each other")
+    single_degree: IntProperty(name="Highest Degree", default=7, min=3, max=9,
+                               description="Single Span: the lowest degree from 3 to this one that is well within the position tolerance is used, else the closest one")
+    single_most: IntProperty(name="Maximum Curves", default=8, min=1, max=64,
+                             description="Single Span: the most curves for one line between sharp corners. If they are not enough, a warning gives the distance")
     samples: IntProperty(name="Samples", default=120, min=8, max=2000)
     history: BoolProperty(name="Create History", default=True,
                           description="The projections follow when the curve or the surface changes (Alias: on)")
@@ -683,12 +703,17 @@ class SURFCORE_OT_project(bpy.types.Operator):
             if self.curve_method == "FIT":
                 lay.prop(self, "degree")
                 lay.prop(self, "spans")
+        else:
+            lay.prop(self, "single_span")
+            if self.single_span:
+                lay.prop(self, "single_degree")
+                lay.prop(self, "single_most")
         lay.prop(self, "samples")
         lay.prop(self, "history")
 
     def execute(self, context):
         from .curveedit import new_curve, picked_curves, world
-        from .curvehist import write_spec
+        from .curvehist import single_options, write_spec
         cs, ss = picked_curves(context), picked_surfaces(context)
         if not cs or not ss:
             self.report({'INFO'}, "Pick curves and the surfaces to project onto")
@@ -699,19 +724,31 @@ class SURFCORE_OT_project(bpy.types.Operator):
             d = tuple(-x for x in view_axis(self, context))
         elif self.direction in "XYZ":
             d = {"X": (1.0, 0, 0), "Y": (0, 1.0, 0), "Z": (0, 0, 1.0)}[self.direction]
-        made = []
+        made, far, wide = [], 0.0, []
+        one = {"single": {"degree": self.single_degree, "most": self.single_most}} if self.single_span and self.create == "COS" else {}
         for c in cs:
             for s in ss:
-                got = project_pieces(world(c), sworld(s), d, self.create, self.curve_method, self.degree, self.spans, self.samples)
-                obs = [_make_cos(context, f"{c.name} on {s.name}", g[1], g[2], s) if g[0] == "COS" else
+                got = project_pieces(world(c), sworld(s), d, self.create, self.curve_method, self.degree, self.spans, self.samples, single_options(one))
+                if one and got:
+                    e = max(g[4] for g in got)
+                    far = max(far, e)
+                    if e > single_options(one)["tol"]:
+                        wide.append(f"{c.name} on {s.name}")
+                obs = [_make_cos(context, f"{c.name} on {s.name}", g[1], g[2], s, crv=g[3] if len(g) > 3 else None) if g[0] == "COS" else
                        new_curve(context, f"{c.name} proj", g[1]) for g in got]
                 if self.history:            # Alias: Create History (on): the pieces follow the curve and the surface
                     write_spec(obs, {"tool": "PROJECT", "curves": [c.name], "surfaces": [s.name], "part": s.name,
                                      "dir": list(d) if d else None, "create": self.create, "curve_method": self.curve_method,
-                                     "degree": self.degree, "spans": self.spans, "samples": self.samples})
+                                     "degree": self.degree, "spans": self.spans, "samples": self.samples, **one})
                 made += obs
         _select(context, made)
-        self.report({'INFO'}, f"Project: {len(made)} " + ("curve(s) on surface" if self.create == "COS" else "curve(s)"))
+        msg = f"Project: {len(made)} " + ("curve(s) on surface" if self.create == "COS" else "curve(s)")
+        if one and made:
+            from .units import mm_per_unit
+            msg += f" of one span, up to {far * mm_per_unit(context.scene):.4f} mm from the projection"
+            if wide:
+                msg += f": more than the position tolerance ({', '.join(wide[:3])}{' ...' if len(wide) > 3 else ''}). More Maximum Curves or a higher degree bring it closer"
+        self.report({'WARNING' if wide else 'INFO'}, msg)
         return {'FINISHED'} if made else {'CANCELLED'}
 
 

@@ -17583,6 +17583,222 @@ def t_panel_gap():
               "no flange B and no closeout", ok2, (info2, [o.name for o in new3]))
 
 
+def t_step_close_trim_points():
+    """STEP: a trim with points that lie almost on each other (1.6e-9 mm on an edge metres long) reads back whole and without a warning (its edge
+    was written with a knot too often: the surface came back empty)."""
+    import tempfile
+    names, colls = {o.name for o in bpy.data.objects}, {c.name for c in bpy.data.collections}
+    path = os.path.join(tempfile.gettempdir(), "SMOKE_close.stp")
+    try:
+        ob = _sw_surface("close", _sw_plate(lambda u, v: (3400 * u, 900 * v, 0), 1, 1))
+        lp = [(0.1, 0.1), (0.9, 0.1)] + [(0.9 - 0.8 * i / 900, 0.4 + 2e-4 * ((i * 7919 % 101) / 101 - 0.5)) for i in range(901)]
+        for i in (650, 300, 2):
+            lp.insert(i + 1, (lp[i][0] - 1.6e-9 / 3400, lp[i][1]))
+        ob["sc_trim"] = json.dumps({"loops": [lp]})
+        root.rebuild_display(ob)
+        pick([ob])
+        r = bpy.ops.surfcore.export_step('EXEC_DEFAULT', filepath=path, scope="SELECTED")
+        seen = {o.name for o in bpy.data.objects}
+        bpy.ops.surfcore.import_iges('EXEC_DEFAULT', filepath=path)
+        new = [o for o in bpy.data.objects if o.name not in seen and "sc_surface" in o]
+        area = lambda P: abs(sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(P, P[1:] + P[:1]))) / 2
+        got = [area(q) for o in new for q in json.loads(o["sc_trim"])["loops"]] if new and "sc_trim" in new[0] else []
+        check("STEP: trim points almost on each other: the surface reads back with its area", r == {'FINISHED'} and len(got) == 1
+              and abs(got[0] / area(lp) - 1) < 1e-4, (r, got, area(lp)))
+    finally:
+        if os.path.exists(path):
+            os.remove(path)
+        for o in [o for o in bpy.data.objects if o.name not in names]:
+            bpy.data.objects.remove(o)
+        for c in [c for c in bpy.data.collections if c.name not in colls]:
+            bpy.data.collections.remove(c)
+
+
+def t_project_single_span():
+    """Project's Single Span (not in Alias): curves on surface of one span each within the position tolerance of the projection; a line that
+    needs more is divided into curves tangent to each other; Maximum Curves 1 gives one; the history keeps them of one span; off (default):
+    as before. Measured against the projection itself (the source's points straight above the curves)."""
+    names, info = {o.name for o in bpy.data.objects}, {}
+    P = _sw_surface("oneS", _sw_plate(lambda u, v: (200 * u, 100 * v, 12 * math.sin(math.pi * u) * math.sin(math.pi * v)), 3, 3))
+    easy = _sw_curve("one1", lambda t: (20 + 160 * t, 30 + 40 * t * t, 60))
+    wave = _sw_curve("one2", lambda t: (10 + 180 * t, 50 + 38 * math.sin(11 * t), 60), 3, [0.125 * i for i in range(1, 8)])
+
+    def run(c, **kw):
+        seen = {o.name for o in bpy.data.objects}
+        pick([c, P])
+        r = bpy.ops.surfcore.project('EXEC_DEFAULT', direction="Z", **kw)
+        return r, [o for o in _sw_new(seen)]
+
+    def look(obs, c):
+        W = [ce.world(o) for o in obs]
+        S, src = st.surface_world(P.name), ce.world(c)
+        far = 0.0
+        for t in np.linspace(0, 1, 161):                        # straight below the source, on the plate (by bisection of the height)
+            x, y, _z = sc.curve_eval(src, float(t), 0)[0]
+            q = (x, y, 0.0)
+            for _ in range(60):
+                u, v, _d = sc.surface_closest(S, q)
+                p, n = (np.array(a[0]) for a in sc.surface_eval(S, [(u, v)]))
+                q = (x, y, q[2] + float((p - q) @ n) / float(n[2]))
+            far = max(far, min(float(np.linalg.norm(np.array(sc.curve_closest(w, q)[1]) - q)) for w in W) / k)
+        ends = [(np.array(sc.curve_eval(w, e, 1)[0]) / k, np.array(sc.curve_eval(w, e, 1)[1])) for w in W for e in (w[1][0], w[1][-1])]
+        turn = [math.degrees(math.atan2(np.linalg.norm(np.cross(a[1], b[1])), a[1] @ b[1])) for i, a in enumerate(ends) for b in ends[i + 1:]
+                if np.linalg.norm(a[0] - b[0]) < 1e-6]
+        return len(W), max(len(set(w[1])) - 1 for w in W), max(w[0] for w in W), round(far, 4), round(max(turn or [0]), 4), all("sc_cos" in o for o in obs)
+    try:
+        r, a = run(easy, single_span=True)
+        info["easy"] = look(a, easy)
+        _r, b = run(wave, single_span=True)
+        info["wave"] = look(b, wave)
+        _r, d = run(wave, single_span=True, single_most=1)
+        info["most 1"] = look(d, wave)
+        _r, e = run(easy)
+        info["off"] = look(e, easy)
+        easy.matrix_world = mathutils.Matrix.Translation((0, 8 * k, 0)) @ easy.matrix_world
+        ctx.view_layer.update()
+        st.update_builds_using([easy.name])
+        info["moved"] = look(a, easy)
+        ok = info["easy"][:2] == (1, 1) and info["easy"][2] <= 7 and info["easy"][3] < 0.01 and info["wave"][0] > 1 and info["wave"][1] == 1 \
+            and info["wave"][3] < 0.01 and info["wave"][4] < 0.01 and info["most 1"][:2] == (1, 1) and info["most 1"][3] > 0.01 and info["off"][1] > 1 \
+            and info["moved"][:2] == (1, 1) and info["moved"][3] < 0.01 and all(v[5] for v in info.values())
+        check("Project Single Span: one span within 0.01 mm, a wave divided into tangent curves, one at most when asked, the history keeps it", ok, info)
+    finally:
+        for o in [o for o in bpy.data.objects if o.name not in names]:
+            bpy.data.objects.remove(o)
+
+
+def _tooled(new, S, lines, gap, phi, pull=2):
+    """Measures of a panel gap of patches (mm, degrees): seen along the axis `pull`, against the panel S (world) and the middle lines' points."""
+    flat = [i for i in range(3) if i != pull]
+    D = {o.name: st.surface_world(o.name) for o in new}
+    by = {n: [D[o.name] for o in new if f" {n}" in o.name] for n in ("fillet A", "fillet B", "flange A", "flange B")}
+    T = np.linspace(0, 1, 33)
+    eva = lambda F, u, v: tuple(np.array(x) for x in sc.surface_eval(F, [(float(a), float(v)) for a in u]))
+    ang = lambda a, b: float(np.degrees(np.arctan2(np.linalg.norm(np.cross(a, b), axis=1), np.abs((a * b).sum(1)))).max())
+    M, out = np.array(lines)[:, flat], {"spans": max(len(set(F[i])) - 1 for F in D.values() for i in (2, 3)), "n": len(new)}
+    half, draft, panel, wall, gaps, joint, miss = [], [], 0.0, 0.0, [], 0.0, 0.0
+    for s in "AB":
+        E = []
+        for F, G in zip(by["fillet " + s], by["flange " + s]):
+            p, n = eva(F, T, 0.0)
+            c = [sc.surface_closest(S, tuple(map(float, q))) for q in p]
+            miss = max(miss, max(x[2] for x in c) / k)
+            panel = max(panel, ang(n, np.array(sc.surface_eval(S, [x[:2] for x in c])[1])))
+            p, n = eva(F, T, 1.0)
+            q, m = eva(G, T, 0.0)
+            wall = max(wall, ang(n, m))
+            miss = max(miss, float(np.abs(p - q).max()) / k)
+            E.append(p / k)
+            for v in (0.0, 1.0):
+                draft += [abs(math.degrees(math.asin(min(1.0, abs(float(x[pull])))))) for x in eva(G, T, v)[1]]
+        ends = [(e[i], F, x) for e, F in zip(E, by["fillet " + s]) for i, x in ((0, 0.0), (-1, 1.0))]
+        for i, a in enumerate(ends):
+            for b in ends[i + 1:]:
+                if np.linalg.norm(a[0] - b[0]) < 1e-3:
+                    joint = max(joint, ang(*(np.array(sc.surface_eval(y[1], [(y[2], v) for v in (0.0, 0.3, 0.6, 1.0)])[1]) for y in (a, b))))
+        A, B = M[:-1], M[1:]
+        for q in np.vstack(E)[:, flat]:
+            t = np.clip(((q - A) * (B - A)).sum(1) / np.maximum(((B - A) ** 2).sum(1), 1e-30), 0, 1)
+            i = np.linalg.norm(A + t[:, None] * (B - A) - q, axis=1)
+            if 0 < i.argmin() < len(A) - 1 and np.linalg.norm(q - M[0]) > gap and np.linalg.norm(q - M[-1]) > gap:
+                half.append(float(i.min()))
+    out.update(half=(round(min(half), 4), round(max(half), 4)), draft=(round(min(draft), 3), round(max(draft), 3)), panel=round(panel, 4), wall=round(wall, 4),
+               joint=round(joint, 4), miss=round(miss, 5))
+    out["ok"] = out["spans"] == 1 and max(abs(x - gap / 2) for x in half) < 0.01 and max(abs(x - phi) for x in draft) < 0.05 and panel < 0.1 and wall < 0.1 \
+        and joint < 0.1 and miss < 0.01
+    return out
+
+
+def t_panel_gap_tooled(alone=False):
+    """Panel Gap's options for tooled parts (not in Alias), pull vector Z, on a panel that leans and is bent, along a line, a corner R 15 and a line
+    in one run: Gap measured at Ends of the fillets and along Pull vector (half the gap to each side of the curve seen along Z, also round the
+    corner), Draft from pull vector (3 degrees everywhere), Single Span (1 x 1 spans, tangent to the panel, the walls and each other), Closeout;
+    the history keeps all that when the panel moves; each option alone builds; Alias' defaults are untouched."""
+    names, info = {o.name for o in bpy.data.objects}, {}
+    P = _sw_surface("tool", _sw_plate(lambda u, v: (160 * u, 120 * v, 45 * u + 14 * math.sin(2.2 * v) - 10 * u * u), 3, 3))
+    r = 15.0
+    flat = [_sw_curve("tl1", lambda t: (20 + (80 - r) * t, 40, 80)), None, _sw_curve("tl3", lambda t: (100, 40 + r + 40 * t, 80))]
+    flat[1] = ce.new_curve(ctx, "SMOKE_sw_tl2", (2, [0, 0, 0, 1, 1, 1], [(x * k, y * k, 80 * k) for x, y in ((100 - r, 40), (100, 40), (100, 40 + r))],
+                                                 [1.0, math.sqrt(0.5), 1.0]))
+    base = dict(gap=3 * k, center=True, center_radius=1 * k, secondary_center_radius=1 * k, length=8 * k, secondary_length=8 * k, trim=False)
+    for s in ("primary", "secondary"):
+        base.update({f"{s}_flange_type": "PARTING", f"{s}_pull_vector": "Z", f"{s}_parting_angle": 3.0})
+    full = dict(measure_at="ENDS", measure_along="PULL", true_draft=True, single_span=True)
+    try:
+        seen = {o.name for o in bpy.data.objects}
+        pick([*flat, P])
+        bpy.ops.surfcore.project('EXEC_DEFAULT', direction="Z")
+        cos = _sw_new(seen)
+
+        def middle():
+            pts = [np.array(sc.surface_eval(st.surface_world(P.name), [tuple(q) for q in json.loads(c["sc_cos"])["uv"]])[0]) / k for c in cos]
+            return np.vstack(pts)
+
+        def run(cs, **kw):
+            seen = {o.name for o in bpy.data.objects}
+            pick([*cs, P])
+            res = bpy.ops.surfcore.panel_gap('EXEC_DEFAULT', **{**base, **kw})
+            return res, [o for o in bpy.data.objects if o.name not in seen and "sc_surface" in o]
+        if alone:
+            return _tooled_alone(run, cos, full)
+        res, new = run(cos, closeout=True, **full)
+        info["run"] = res, len(new)
+        clo = [o for o in new if "closeout" in o.name]
+        info["all"] = _tooled([o for o in new if o not in clo], st.surface_world(P.name), middle(), 3.0, 3.0)
+        far = [np.array(sc.surface_eval(st.surface_world(o.name), [(u, 1.0) for u in np.linspace(0, 1, 9)])[0]) for o in new if "flange" in o.name]
+        info["closeout"] = len(clo), round(max(min(sc.surface_closest(st.surface_world(c.name), tuple(map(float, q)))[2] for c in clo) for f in far for q in f) / k, 5) if clo else None
+        P.matrix_world = mathutils.Matrix.Translation((2 * k, -3 * k, 5 * k)) @ P.matrix_world
+        ctx.view_layer.update()
+        st.update_builds_using([P.name])
+        info["moved"] = _tooled([o for o in new if o not in clo], st.surface_world(P.name), middle(), 3.0, 3.0)
+        info["reports"] = [o["sc_report"] for o in new if o.get("sc_report")][:3]
+        ok = info["all"]["ok"] and info["moved"]["ok"] and info["moved"]["n"] == info["all"]["n"] and not info["reports"] and info["closeout"][0] >= 3 and info["closeout"][1] < 0.02
+        check("Panel Gap for tooled parts: ends of the fillets half a gap beside the curve seen along the pull vector, 3 degrees of draft everywhere, "
+              "one span each, tangent, closeout on both walls; it follows the panel", ok, info)
+    finally:
+        for o in [o for o in bpy.data.objects if o.name not in names]:
+            bpy.data.objects.remove(o)
+
+
+def _tooled_alone(run, cos, full):
+    """Each of the options by itself (one line)."""
+    one = {}
+    for what, kw in (("ends", dict(measure_at="ENDS")), ("pull", dict(measure_along="PULL")), ("draft", dict(true_draft=True)), ("single", dict(single_span=True)),
+                     ("primary side", {**full, "center": False}), ("sweep", {**full, "primary_flange_type": "SWEEP", "secondary_flange_type": "SWEEP"})):
+        res, got = run(cos[:1], **kw)
+        F = {n: [st.surface_world(o.name) for o in got if f" {n}" in o.name] for n in ("fillet A", "fillet B", "flange A", "flange B")}
+        X = {n: np.array([sc.surface_eval(f, [(0.5, 1.0)])[0][0] for f in v]) / k for n, v in F.items()}
+        seenz = lambda a, b, D: min(np.linalg.norm((p - q) * D) for p in X[a] for q in X[b])
+        one[what] = sorted(res)[0], len(got), max(len(set(f[2])) - 1 for v in F.values() for f in v)
+        if what == "draft":
+            one[what] += tuple(round(max(abs(abs(math.degrees(math.asin(sc.surface_eval(f, [(u, v)])[1][0][2]))) - 3.0) for f in F[n] for u in (0.1, 0.5, 0.9)
+                                             for v in (0.0, 1.0)), 3) for n in ("flange A", "flange B"))
+        if what == "pull":              # (the walls lean toward each other: narrowest at their far edges)
+            E = [np.array(sc.surface_eval(f, [(u, 1.0) for u in np.linspace(0, 1, 41)])[0])[:, :2] / k for n in ("flange A", "flange B") for f in F[n]]
+            one[what] += (round(float(np.linalg.norm(E[0][:, None] - E[1][None], axis=2).min()), 3),)
+    ok = all(v[0] == "FINISHED" and v[1] >= 4 for v in one.values()) and one["single"][2] == 1 and one["primary side"][2] == 1 and max(one["draft"][3:]) < 0.05 \
+        and abs(one["pull"][3] - 3.0) < 0.02
+    check("Panel Gap for tooled parts: each option alone (draft from the pull vector 3 degrees, the narrowest place seen along it 3 mm, one span)", ok, one)
+
+
+def t_panel_gap_tooled_alone():
+    """Panel Gap's options for tooled parts one at a time (t_panel_gap_tooled has the geometry)."""
+    t_panel_gap_tooled(True)
+
+
+def t_query_edit_tooled():
+    """Query Edit of Panel Gap with its options for tooled parts and of Project with Single Span."""
+    def build(new):
+        P = _sw_surface("qt", _sw_plate(lambda u, v: (160 * u, 10900 + 120 * v, 45 * u - 10 * u * u), 3, 3))
+        c = _sw_curve("qt1", lambda t: (30 + 90 * t, 10950 + 12 * t * t, 90))
+        cos = new("project", [c, P], direction="Z", single_span=True)[0]
+        g = new("panel_gap", [cos, P], gap=3 * k, center=True, center_radius=k, secondary_center_radius=k, length=8 * k, secondary_length=8 * k,
+                measure_at="ENDS", measure_along="PULL", single_span=True, true_draft=True, primary_flange_type="PARTING", secondary_flange_type="PARTING",
+                primary_parting_angle=3.0, secondary_parting_angle=3.0)
+        return [(g[0], {"gap": 3.2 * k}), (cos, {"single_degree": 4})]
+    _qe_group("Panel Gap for tooled parts, Project Single Span", build)
+
+
 def t_panel_gap_closed():
     """Panel Gap along a closed curve on surface (a circle R 50 in the middle of a 200 mm plate): each side goes once round
     it and closes (before: the centre line ran on past its ends along the end tangents, the pieces overlapped and stood
@@ -41712,6 +41928,94 @@ def t_look_at_size():
           and abs(persp.view_location[0] - 560 * k) < 1e-3 * k, (mid, big, got, want))
 
 
+def t_point_of_interest():
+    """The Point of Interest (poi.py): the camera moves recorded in Alias 2027.1 on 2026-12-23 (NAVIGATE_2027.md; cm there), the clicks."""
+    from types import SimpleNamespace
+    nv, pi = sys.modules[M + ".navigate"], sys.modules[M + ".poi"]
+    V, c = mathutils.Vector, 10.0 * k
+
+    def view(eye, at, up):
+        e, v, u = V(eye) * c, V(at) * c, V(up) * c
+        f = (v - e).normalized()
+        r = f.cross(u - e).normalized()
+        return e, mathutils.Matrix((r, r.cross(f), -f)).transposed().to_quaternion(), (v - e).length
+    cams = [view(*q) for q in (
+        ((-379.962708, -617.833435, 365.538086), (69.346870, -103.201851, 16.792995), (-350.075195, -583.569946, 454.604065)),
+        ((-502.971191, -452.523041, 365.538086), (68.656487, -78.401329, 16.792999), (-464.938843, -427.607117, 454.604065)),
+        ((-539.946655, -476.765686, 190.395950), (82.338112, -69.448120, 2.773392), (-519.489929, -463.353516, 287.358093)),
+        ((-3139.935791, -1921.621704, 592.829773), (-2517.650879, -1514.304077, 405.207214), (-3119.479248, -1908.209351, 689.791870)),
+        ((-454.370026, -429.209351, 177.150177), (167.914719, -21.891750, -10.472353), (-433.913605, -415.796997, 274.112213)))]
+    at = V((159.100770, -88.292448, 82.195791)) * c
+    rv = SimpleNamespace(is_perspective=True, as_pointer=lambda: -2, view_perspective='PERSP', is_orthographic_side_view=False,
+                         lock_rotation=False, window_matrix=mathutils.Matrix.Identity(4))
+    eye_of = lambda: rv.view_location + rv.view_rotation @ V((0.0, 0.0, 1.0)) * rv.view_distance
+
+    def start(cam):
+        e, q, d = cam
+        rv.view_rotation, rv.view_distance, rv.view_location = q.copy(), d, e - q @ V((0.0, 0.0, 1.0)) * d
+        nv.sit(rv)
+        return nv.look(rv)
+    before = pi._state["at"]
+    try:
+        pi.put(at)
+        off = []
+        for i, (dx, dy) in enumerate(((200, 0), (0, 100))):          # the turns
+            s = start(cams[i])
+            for _ in range(20):
+                nv.turn(rv, nv.tumble(rv.view_rotation, dx / 20, dy / 20, 2297, 1397, "TUMBLE_ZOOM"), nv.about(s))
+            off.append(((eye_of() - cams[i + 1][0]).length / c, math.degrees(rv.view_rotation.rotation_difference(cams[i + 1][1]).angle)))
+        far = []
+        for i, px in ((2, -100), (3, 100)):                          # the dolly out and in, 20 mouse steps of 5 px
+            s = start(cams[i])
+            for _ in range(20):
+                nv.dolly(rv, px / 20, s)
+            far.append((eye_of() - cams[i + 1][0]).length / (cams[i + 1][0] - at).length)
+        steps = [abs(nv.to_point(-px) - 1 - w) + abs(1 - nv.to_point(px) - w) for px, w in ((2, 0.0325138), (5, 0.0806723), (10, 0.1609289))]
+        s = start(cams[0])
+        nv.dolly(rv, 5000, s)
+        close = (eye_of() - at).length > 0 and (at - eye_of()).dot(cams[0][0] - at) < 0
+        check("Point of Interest: turns and dolly as Alias 2027.1 (its cameras after 200 and 100 px, within 0.1 cm / 0.01 deg and 1e-3 of the distance; "
+              "steps of 2, 5 and 10 px), never past the point",
+              all(a < 0.1 and b < 0.01 for a, b in off) and max(far) < 1e-3 and max(steps) < 2e-4 and close, (off, far, steps, close))
+        # an orthographic view zooms about it; Look At's arrow click: Alias' cameras after the normal and the V arrow
+        rv.is_perspective, rv.view_location, rv.view_rotation, rv.view_distance = False, V((100, 50, 0)) * c, mathutils.Quaternion(), 300 * c
+        s = nv.look(rv)
+        p0 = (at - rv.view_location) / rv.view_distance
+        for _ in range(10):
+            nv.dolly(rv, -5, s)
+        p1 = (at - rv.view_location) / rv.view_distance
+        zoom = (abs(rv.view_distance / (300 * c) - 1.025 ** 10), (p1 - p0).to_2d().length)
+        rv.is_perspective = True
+        fender = V((-35.580151, -90.434265, 61.391708)) * c
+        a, b = (view(*q) for q in (((12.297245, -599.313538, 2.883494), (-35.580151, -90.434265, 61.391708), (13.362535, -610.636353, 102.235832)),
+                                   ((-346.798187, -72.659363, -347.877106), (-35.580151, -90.434265, 61.391708), (-426.222107, -68.123146, -287.284241))))
+        pi.put(fender, n=a[0] - fender, v=b[0] - fender)
+        start(view((-466.411896, -142.309357, 337.736694), (485.472046, 178.562424, -175.043503), (-423.333649, -127.766380, 426.804077)))
+        turned = []
+        for way, cam in (("n", a), ("v", b)):
+            pi.look_along(rv, way)
+            turned.append(((eye_of() - cam[0]).length / c, math.degrees(rv.view_rotation.rotation_difference(cam[1]).angle)))
+        check("Point of Interest: an orthographic view zooms about it; a click on the jack's arrow looks from there as Alias 2027.1 (within 0.1 cm, 0.1 deg)",
+              max(zoom) < 1e-5 and all(x < 0.1 and y < 0.1 for x, y in turned), (zoom, turned))
+        # the frame on a surface, and Look At takes the point away
+        one = [0.0] * 4 + [1.0] * 4
+        P = [((500 + 40 * i) * k, (300 + 30 * j) * k, 0.0) for i in range(4) for j in range(4)]
+        o = root.create_cage("SMOKE_poi", (3, 3, one, one, 4, 4, P, None), [ctx.collection])
+        ctx.view_layer.update()
+        p, f = pi._on_surface(o, (550 * k, 330 * k, 5 * k))
+        pi.put(p, **f)
+        got = pi._state["at"]
+        fine = (p - V((550, 330, 0)) * k).length < 1e-6 * k * 1e3 and (got["n"] - V((0, 0, 1))).length < 1e-6 and (got["u"] - V((1, 0, 0))).length < 1e-6
+        pi.clear()
+        km = ctx.window_manager.keyconfigs.addon.keymaps.get("3D View")
+        keys = {(i.type, i.shift, i.alt) for i in km.keymap_items if i.idname == "surfcore.view_poi"} if km else set()
+        check("Point of Interest: on the surface with its normal, U and V; shown with Shift+Alt in either order",
+              fine and pi.point() is None and keys == {('LEFT_ALT', 1, 0), ('LEFT_SHIFT', 0, 1)}, (tuple(p), got, keys))
+    finally:
+        pi._state["at"] = before
+        nv.forget(rv)
+
+
 def t_navigate_alias():
     """Shift+Alt navigation with Alias' Mouse Button Mapping (navigate.py; alias_check/NAVIGATE_2027.md): the turn axes
     and angles of 200 px drags measured in Alias 2027.1 from one camera (eye, view, up in cm), the twist and the dolly."""
@@ -46569,6 +46873,11 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Bridge fillet range Alias", t_bridge_fillet_range_alias),
     ("Panel gap", t_panel_gap),
     ("Panel gap closed curve", t_panel_gap_closed),
+    ("Panel Gap tooled", t_panel_gap_tooled),
+    ("Panel Gap tooled alone", t_panel_gap_tooled_alone),
+    ("Project Single Span", t_project_single_span),
+    ("STEP close trim points", t_step_close_trim_points),
+    ("Query Edit tooled gap", t_query_edit_tooled),
     ("Panel gap Alias", t_panel_gap_alias),
     ("Panel Gap sections Alias", t_panel_gap_sections_alias),
     ("Panel Gap specify range Alias", t_panel_gap_specify_range_alias),
@@ -47036,6 +47345,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Blend continuity Alias", t_blend_continuity_alias),
     ("Look At size", t_look_at_size),
     ("Navigate Alias", t_navigate_alias),
+    ("Point of Interest", t_point_of_interest),
     ("Trimmed display core", t_trimmed_display_core),
     ("Export switched off", t_export_switched_off),
     ("IGES revolve import", t_iges_revolve_import),
