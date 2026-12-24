@@ -926,7 +926,7 @@ class _Align:
             if not old:
                 sel = np.zeros(len(ob.data.vertices), dtype=bool)
                 ob.data.vertices.foreach_get("select", sel)
-                if sel.any() and not sel.all():
+                if sel.any() and (not sel.all() or isinstance(self, _Fitted)):       # (a surface fitted to all points moves them all)
                     rec["picked"] = np.flatnonzero(sel).tolist()
                 else:                                           # none picked: the side of the border next to the curve or surface
                     side = {**rec, "mode": "SURFACE", "projection": "UNIFORM"}
@@ -1065,6 +1065,7 @@ _MODES = [("CVS", "Control Cage", "The points of the cage selected in Edit Mode 
           ("LIMIT", "Limit Surface", "The selected points move until the subdivision surface at them lies on the curve or surface"),
           ("SURFACE", "Whole Edge", "The subdivision surface meets the curve or the surface's edge all along, on a surface with G0, G1 or G2 "
                                     "(Surfcore's own)")]
+_DIRECTION = [("CLOSEST", "Closest", "To the nearest point of the surface"), ("X", "X Axis", ""), ("Y", "Y Axis", ""), ("Z", "Z Axis", "")]
 _PROJECTION = [("CLOSEST", "Closest", "Each point goes to the nearest place"),
                ("UNIFORM", "Uniform", "The points are spread evenly over the whole range, as Distribution Type says")]
 _DISTRIBUTION = [("PARAMETRIC", "Parametric", "Spread by the edge's parameter"),
@@ -1113,8 +1114,7 @@ class SURFCORE_OT_subdiv_align_surface(_Align, bpy.types.Operator):
         ("G2", "G2 Curvature", "... with its curvature: a row of faces under the surface is added, hidden in the display")], default="G1")
     projection: EnumProperty(name="Projection Type", items=_PROJECTION, default="CLOSEST")
     distribution: EnumProperty(name="Distribution Type", items=_DISTRIBUTION, default="PARAMETRIC")
-    direction: EnumProperty(name="Projection Direction", items=[("CLOSEST", "Closest", "To the nearest point of the surface"), ("X", "X Axis", ""),
-                                                                ("Y", "Y Axis", ""), ("Z", "Z Axis", "")], default="CLOSEST")
+    direction: EnumProperty(name="Projection Direction", items=_DIRECTION, default="CLOSEST")
     start: FloatProperty(name="Start", default=0.0, min=0.0, max=1.0, description="Where on the edge the part to align to starts")
     end: FloatProperty(name="End", default=1.0, min=0.0, max=1.0, description="Where on the edge the part to align to ends")
     reverse: BoolProperty(name="Reverse", default=False, description="Uniform: along the edge the other way round")
@@ -1178,60 +1178,68 @@ def fit_row(P, degree):
     return np.vstack([P[0], inner, P[-1]])
 
 
-class SURFCORE_OT_subdiv_align_row(_Align, bpy.types.Operator):
-    """Subdiv Align Curve's buttons Align and Generate Curve: a row of points selected in Edit Mode goes onto the curve fitted through it"""
-    bl_idname = "surfcore.subdiv_align_row"
-    bl_label = "Subdiv Align Row"
-    bl_options = {'REGISTER', 'UNDO'}
-    sc_name = "surfcore.subdiv_align_curve"                     # (Generate Curve: Query Edit opens the tool with the curve)
+def fit_patch(P, degree):
+    """CVs (u the outer loop) of the surface of one span each way nearest to the points: their parameters along the points' two longest
+    principal axes, the range 5 % longer at each end; always fitted with degree 3 and then reduced with the corners kept (all as Alias
+    2027.1's Generate Srf); the cubic by plain least squares (Alias' is within 0.12 mm at the points of a rough 60 mm sheet, it shifts the
+    parameters by a rule not found). Too few points for it: what they leave open stays flat."""
+    from math import comb
+    P = np.asarray(P, float)
+    mid = P.mean(axis=0)
+    _U, w, E = np.linalg.svd(P - mid, full_matrices=False)
+    if len(P) < 3 or w[1] <= 1e-9 * w[0]:
+        raise ValueError("the points lie on one line")
+    E = np.array([e * (np.sign(e[np.abs(e).argmax()]) or 1.0) for e in E[:2]])
+    q = (P - mid) @ E.T
+    lo, size = q.min(axis=0), np.ptp(q, axis=0)
+    lo, size = lo - 0.05 * size, 1.1 * size
+    t = (q - lo) / size
+    B = [np.stack([comb(3, i) * x ** i * (1.0 - x) ** (3 - i) for i in range(4)], axis=1) for x in t.T]
+    A = np.einsum("ni,nj->nij", *B).reshape(len(P), -1)
+    g = np.arange(4) / 3.0
+    flat = np.array([mid + (lo[0] + a * size[0]) * E[0] + (lo[1] + b * size[1]) * E[1] for a in g for b in g])
+    C = (flat + np.linalg.lstsq(A, P - A @ flat, rcond=1e-9)[0]).reshape(4, 4, 3)
+    R = {3: np.eye(4), 2: np.array([[1, 0, 0, 0], [-0.25, 0.75, 0.75, -0.25], [0, 0, 0, 1.0]]), 1: np.eye(4)[[0, 3]]}[degree]
+    return np.einsum("ai,bj,ijk->abk", R, R, C).reshape(-1, 3)
+
+
+class _Fitted(_Align):
+    """The buttons that fit a curve or a surface to the selected points themselves."""
     start, end, reverse, sc_again = 0.0, 1.0, False, ""
-    generate: BoolProperty(name="Generate Curve", default=False, description="The curve stays, and the points follow it (Create History)",
-                           options={'SKIP_SAVE'})
-    align: EnumProperty(name="Align", items=_MODES[:2], default="CVS")
-    approximation: EnumProperty(name="Approximation", items=[(str(i), f"Degree {i}", "") for i in (5, 4, 3, 2, 1)], default="2",
-                                description="The degree of the curve, one span")
-    projection: EnumProperty(name="Projection Type", items=_PROJECTION, default="CLOSEST")
-    distribution: EnumProperty(name="Distribution Type", items=_DISTRIBUTION, default="PARAMETRIC")
-    create_history: BoolProperty(name="Create History", default=True, description="The mesh follows the curve")
 
     @classmethod
     def poll(cls, context):
         o = context.active_object
         return o is not None and o.type == 'MESH' and "sc_surface" not in o and "sc_curve" not in o
 
-    def draw(self, context):
-        self._draw(self.layout, ["generate", "align", "approximation", "projection"] + (["distribution"] if self.projection == "UNIFORM" else [])
-                   + (["create_history"] if self.generate else []))
-
     def _options(self):
         return {"align": self.align, "projection": self.projection, "distribution": self.distribution, "start": 0.0, "end": 1.0, "reverse": False,
                 "create_history": True}
 
-    def _target(self, context, ob):
-        if ob is None:                                          # (Edit Mode's first look: no curve to wait for)
-            return "", None
-        from .curveedit import new_curve
+    def _points(self, ob, order):
+        """World points of the selected vertices (order: their order from the selected indices); Limit Surface: their limit positions."""
         sel = np.zeros(len(ob.data.vertices), dtype=bool)
         ob.data.vertices.foreach_get("select", sel)
-        row = _row(ob, np.flatnonzero(sel).tolist())
+        on = order(np.flatnonzero(sel).tolist())
         M = np.array(ob.matrix_world, dtype=np.float64)
         P = _co(ob.data).astype(float) @ M[:3, :3].T + M[:3, 3]
-        if self.align == "LIMIT":
-            c, seen = read(ob), []
-            subdseam.to_limits(c["polys"], c["own"], P, c["creases"], c["corners"], c["smooth"], row, lambda X: (seen.append(X), X)[1])
-            P = seen[0]
-        else:
-            P = P[row]
-        n = int(self.approximation)
-        C = fit_row(P, n)
+        if self.align != "LIMIT":
+            return P[on]
+        c, seen = read(ob), []
+        subdseam.to_limits(c["polys"], c["own"], P, c["creases"], c["corners"], c["smooth"], on, lambda X: (seen.append(X), X)[1])
+        return seen[0]
+
+    def _target(self, context, ob):
+        if ob is None:                                          # (Edit Mode's first look: nothing to wait for)
+            return "", None
         keep, act = list(context.selected_objects), context.view_layer.objects.active
-        o = new_curve(context, "spline", (n, [0.0] * (n + 1) + [1.0] * (n + 1), [tuple(map(float, p)) for p in C], [1.0] * (n + 1)))
+        o = self._make(context, ob)
         for x in context.selected_objects:
             x.select_set(x in keep)
         context.view_layer.objects.active = act
         context.view_layer.update()
         self._made = o.name
-        return o.name, None
+        return o.name, self.sc_edge
 
     def _run(self, context):
         self._made, ok = "", False
@@ -1252,6 +1260,65 @@ class SURFCORE_OT_subdiv_align_row(_Align, bpy.types.Operator):
         return r
 
 
+class SURFCORE_OT_subdiv_align_row(_Fitted, bpy.types.Operator):
+    """Subdiv Align Curve's buttons Align and Generate Curve: a row of points selected in Edit Mode goes onto the curve fitted through it"""
+    bl_idname = "surfcore.subdiv_align_row"
+    bl_label = "Subdiv Align Row"
+    bl_options = {'REGISTER', 'UNDO'}
+    sc_name = "surfcore.subdiv_align_curve"                     # (Generate Curve: Query Edit opens the tool with the curve)
+    sc_edge = None
+    generate: BoolProperty(name="Generate Curve", default=False, description="The curve stays, and the points follow it (Create History)",
+                           options={'SKIP_SAVE'})
+    align: EnumProperty(name="Align", items=_MODES[:2], default="CVS")
+    approximation: EnumProperty(name="Approximation", items=[(str(i), f"Degree {i}", "") for i in (5, 4, 3, 2, 1)], default="2",
+                                description="The degree of the curve, one span")
+    projection: EnumProperty(name="Projection Type", items=_PROJECTION, default="CLOSEST")
+    distribution: EnumProperty(name="Distribution Type", items=_DISTRIBUTION, default="PARAMETRIC")
+    create_history: BoolProperty(name="Create History", default=True, description="The mesh follows the curve")
+
+    def draw(self, context):
+        self._draw(self.layout, ["generate", "align", "approximation", "projection"] + (["distribution"] if self.projection == "UNIFORM" else [])
+                   + (["create_history"] if self.generate else []))
+
+    def _make(self, context, ob):
+        from .curveedit import new_curve
+        n = int(self.approximation)
+        C = fit_row(self._points(ob, lambda on: _row(ob, on)), n)
+        return new_curve(context, "spline", (n, [0.0] * (n + 1) + [1.0] * (n + 1), [tuple(map(float, p)) for p in C], [1.0] * (n + 1)))
+
+
+class SURFCORE_OT_subdiv_align_patch(_Fitted, bpy.types.Operator):
+    """Subdiv Align Surface's buttons Align and Generate Surface: the points selected in Edit Mode go onto the surface fitted to them"""
+    bl_idname = "surfcore.subdiv_align_patch"
+    bl_label = "Subdiv Align Points"
+    bl_options = {'REGISTER', 'UNDO'}
+    sc_name = "surfcore.subdiv_align_surface"                   # (Generate Surface: Query Edit opens the tool with the surface)
+    sc_edge = ""
+    projection, distribution = "CLOSEST", "PARAMETRIC"
+    generate: BoolProperty(name="Generate Surface", default=False, description="The surface stays, and the points follow it (Create History)",
+                           options={'SKIP_SAVE'})
+    align: EnumProperty(name="Align", items=_MODES[:2], default="CVS")
+    approximation: EnumProperty(name="Approximation", items=[(str(i), f"Degree {i}", "") for i in (3, 2, 1)], default="3",
+                                description="The degree of the surface, one span each way")
+    direction: EnumProperty(name="Projection Direction", items=_DIRECTION, default="CLOSEST")
+    create_history: BoolProperty(name="Create History", default=True, description="The mesh follows the surface")
+
+    def draw(self, context):
+        self._draw(self.layout, ["generate", "align", "approximation", "direction"] + (["create_history"] if self.generate else []))
+
+    def _options(self):
+        return {**super()._options(), "direction": self.direction}
+
+    def _make(self, context, ob):
+        from . import create_cage, rebuild_display
+        n = int(self.approximation)
+        C = fit_patch(self._points(ob, lambda on: on), n)
+        K = [0.0] * (n + 1) + [1.0] * (n + 1)
+        o = create_cage("surface", (n, n, K, K, n + 1, n + 1, [tuple(map(float, p)) for p in C], None), [context.collection])
+        rebuild_display(o)
+        return o
+
+
 def _edit_menu(self, context):
     """Edit Mode's right-click menu (vertices, edges)."""
     if context.tool_settings.mesh_select_mode[2]:
@@ -1263,9 +1330,11 @@ def _edit_menu(self, context):
     lay.operator("surfcore.subdiv_align_row", text="Subdiv Align Curve: Align").generate = False
     lay.operator("surfcore.subdiv_align_row", text="Subdiv Align Curve: Generate Curve").generate = True
     lay.operator("surfcore.subdiv_align_surface", icon='SURFACE_NSURFACE')
+    lay.operator("surfcore.subdiv_align_patch", text="Subdiv Align Surface: Align").generate = False
+    lay.operator("surfcore.subdiv_align_patch", text="Subdiv Align Surface: Generate Surface").generate = True
 
 
-CLASSES = (SURFCORE_OT_subdiv_align_curve, SURFCORE_OT_subdiv_align_surface, SURFCORE_OT_subdiv_align_row)
+CLASSES = (SURFCORE_OT_subdiv_align_curve, SURFCORE_OT_subdiv_align_surface, SURFCORE_OT_subdiv_align_row, SURFCORE_OT_subdiv_align_patch)
 
 
 def register():

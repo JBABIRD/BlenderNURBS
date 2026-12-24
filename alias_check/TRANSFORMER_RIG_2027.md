@@ -54,9 +54,12 @@ Built into new rigs of Surfcore (`"rule": "ALIAS2027"`); rigs made before keep S
 box corners; the a_i from: constraint samples 0, modifier samples their move. Ends of curves and corners of surfaces agree
 within 0.000005 mm on five rigs. A modifier's samples sit where it was when it was added.
 
-**Samples**, evenly in the parameter, ends included; L the length, D the diagonal of the box around the whole rig: a curve
-floor(120.4 density L / D) + 1, a surface floor(60.2 density L / D) each way, at least 3. (The rigs leave 60.14 to 60.29 for the 60.2.
-Only density 0.5 was recorded with the lengths known; other densities are taken in proportion.) Samples that coincide count once.
+**Samples**, evenly by arc length, ends included; L the length, E the longest side of the box around the whole rig, d the density:
+a curve floor((100.1 d + 0.351) L / E) + 1, a surface floor half of that each way (by its longer border), at least 3. The two constants are fitted
+to rigs 3, 4, 5, 7, 8, 9, 10 and densities 0.3 to 1.9; one count is off by one (rig 10 at 0.5: Alias 45, here 46; the same L / E as in rig 4, which
+Alias counts the other way). Samples that coincide count once. On a surface: first along its longest border (of all four), then from
+each of these points along the isoparametric curve across (rig 9, 10: 0.0005 mm). A modifier with a new shape, or the second shape of a predefined pair, is
+sampled the same way with the same count; point i goes to point i. Without a constraint (rig 6, one recording): 120.4 d L / diagonal.
 
 | rig | samples | |
 | --- | --- | --- |
@@ -66,14 +69,31 @@ Only density 0.5 was recorded with the lengths known; other densities are taken 
 | 6 | 12 | one modifier of 40 mm, no constraint |
 
 **Curves**: raised to degree 3; end CVs as the warp takes them; the second CVs along J^-T t (t the old end leg, J the derivative of
-the whole map); their distances and the CVs between by least squares through 5 spans + 1 evenly spaced points. Within 0.0013 mm on
-all recorded curves (degrees 1, 2, 3, 5; 1 to 40 spans).
+the whole map); their distances and the CVs between by least squares through (degree + 2) x (CVs - degree) + 1 points, evenly over the parameter
+range (degree and CVs after the raise). Within 0.0013 mm on all recorded curves (degrees 1, 2, 3, 5; 1 to 40 spans), one of degree 5 across the edge of the region 0.006 mm.
 
 **Surfaces**: corners as the warp takes them, each edge by least squares with its ends held through 4 spans + 1 points, at least 7
 (exact); the CVs inside: rule not found, least squares with the edges held is within 0.02 mm on a 3 mm move.
 
-**Region of Interest**: the points of a curve beyond a constraint are held (move 0) before the fit. Alias also cuts curves that only
-pass the constraint at a distance (14 mm in rig 4, not at 17 mm); Surfcore cuts only what touches it (its own rule).
+**Region of Interest**: a field over space, f(x) = sum of b_i |x - c_i| (no constant part), 1 at the modifiers' samples (where they were), 0 at
+the constraints', -1 at the clamp points. Where f is negative a point does not move: samples of curves and surfaces before the fit, samples of
+rigid targets. So a constraint also cuts curves that pass it at a distance. Right at all 24 curve ends of rigs 3, 4, 5, all corners of
+rig 10's surface, and with the fit every CV of these curves.
+
+**Rigid targets** (rigs 7 to 10: within 0.0005 mm): the targets of one Add Rigid Targets are one body, labelled Rigid(n), n the lowest free number; each
+further run makes its own. Its motion is the best fitting rigid motion (least squares) from its samples to where the warp of modifiers and
+constraints takes them. Samples: floor(d L / 10 mm) + 1 along a curve, floor(d L / 20 mm) each way on a surface, at least 3: an absolute
+spacing, not by the rig's size; spread as above. The flexible targets follow a second warp: through the modifiers', the constraints' and all rigid
+targets' samples with their moves. Number of Samples leaves the rigid ones out.
+
+**Clampers** (rig 9): "Click on any geometry to place a new clamp point. Click [Done] = when done."; a pink cross with the label Clamp at the clicked
+point of the changed geometry. It is no sample of the warp, only the -1 in the region's field.
+
+**Add, Remove, Revert, Commit**: Remove From Rig gives a target its original shape back, the rig is evaluated at once. Revert asks "REVERT will remove
+all Transformer Rig output geometry and delete the current Transformer Rig history. Do you want to continue?", the originals are back, a moved modifier
+stays moved. Commit asks "COMMIT will remove all Transformer Rig input Target geometry and delete the current Transformer Rig history. ...", the changed
+geometry stays under the originals' names, modifiers and constraints stay as plain curves. Surfcore: the same results without the questions (one undo step). The first
+Go shows a box "Transformer Rig History has been created ..."; Surfcore has none.
 
 Not solved:
 
@@ -86,9 +106,8 @@ Not solved:
   Where Alias' points are is known (dots of Draw Modifier Sampling, rig 7 before its constraint): the corners of a box about
   the middle of the rig's box, twice its size, eight more in Number of Samples. What they do is not: values 0, slopes 0, both, points beside them,
   kernels r, r^2 log r, r^3, r^5 with and without a polynomial are all more than 5 % of the move off with the corners there.
-- A rigid target in the rig (rig 7: `transformer_rig7_2027.json`; T0 (10,30,0)-(150,30,0) mm with 8 spans, C (0,0..100,0), modifier
-  (80,20..80,10) moved by 5/-4/12 mm, rigid curve R (40,60,0) (50,75,5) (70,70,0) (90,55,10) (100,70,20), 2 spans; the modifier added
-  before the constraint). R keeps its shape and turns by 2.4952 degrees. Surfcore's best rigid motion of its CVs is 0.33 mm off, and the
-  flexible curve beside it does not follow the warp of modifier and constraint any more (its right end lies 180 mm away from it).
+- The inner CVs of a surface that is folded or cut by the region (rig 10, F: 48 mm off on a 240 mm move; corners and borders within 0.001). Tried and
+  not it: least squares over 4 x 4 to 13 x 13 points with the borders held, all CVs free, row curves first, with and without the region, Coons.
 
-Not compared: Accurate, Boundary off, Scale Tangent, rigid targets, predefined modifiers, clampers, meshes.
+Not compared: Accurate, Boundary off, Scale Tangent, Rigid Translate / X / Y / Z (no right-click menu opened on a rigid target, three tries), rigid
+meshes, surfaces as predefined pairs or with a new shape, meshes.

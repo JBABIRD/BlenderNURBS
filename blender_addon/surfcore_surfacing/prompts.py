@@ -232,7 +232,7 @@ PICKS = {
     "surfcore.transformer_rig_constraint": (lambda c, s, m, p: c + s >= 1, "parts of the targets that must not change",
                                             "pick curves or surfaces"),
     "surfcore.transformer_rig_clamper": (lambda c, s, m, p: c + s + m + p >= 1, "regions that must not change",
-                                         "pick points, curves or surfaces outside the region to change"),
+                                         "click on geometry outside the region to change"),
     "surfcore.transformer_rig_remove": (lambda c, s, m, p: c + s + m + p >= 1, "parts taken out of the rig", "pick parts of the rig"),
     "surfcore.lattice_rig": (lambda c, s, m, p: c + s >= 1, "geometry deformed by a lattice of points",
                              "pick the surfaces and curves to deform"),

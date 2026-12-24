@@ -2880,6 +2880,57 @@ def t_subdiv_align_alias():
             r = {str(e)}
         check("Subdiv Align Curve's Align: points in two rows are refused, nothing left behind", r != {'FINISHED'}
               and len([x for x in bpy.data.objects if x.name not in there and "sc_curve" in x]) == len(new), r)
+        # Subdiv Align Surface's Align and Generate Surface (Alias' fit of the CVs not found: compared at the points)
+        patch, G = bpy.ops.surfcore.subdiv_align_patch, data["generate srf"]
+        P = np.array(G["points"])
+        o = sheet("SMOKE_saa_patch", P[:7].tolist(), (1.2, 0, 0), 6)
+        o.data.vertices.foreach_set("co", (P * u).astype(np.float32).ravel())
+        o.data.update()
+        flat0, there = cvs(o), {x.name for x in bpy.data.objects}
+        pick(o, o, range(42))
+        r = patch('EXEC_DEFAULT', generate=True)
+        new = [x for x in bpy.data.objects if x.name not in there and "sc_surface" in x]
+        fitted = cvs(o)
+        S = st.surface_world(new[0].name) if new else None
+        ours = max(sc.surface_closest(S, tuple(q * u))[2] for q in fitted) / k if new else 9
+        A = (3, 3, [0.0] * 4 + [1.0] * 4, [0.0] * 4 + [1.0] * 4, 4, 4, [tuple(float(x) * u for x in q) for q in G["surface"]], None)
+        theirs = max(sc.surface_closest(A, tuple(q * u))[2] for q in fitted) / k
+        off = [float(np.sqrt(np.mean([sc.surface_closest(X, tuple(q * u))[2] ** 2 for q in flat0]))) / k for X in ((S, A) if new else ())]
+        if new:
+            new[0].location.z += 5 * k
+            ctx.view_layer.update()
+            st.update_builds_using([new[0].name])
+        up = (cvs(o) - fitted)[:, 2] * 10
+        R3 = np.array(G["surface"])
+        ax = sa.fit_patch(P, 3).reshape(4, 4, 3)
+        turns = [(a, b) for a in (1, -1) for b in (1, -1)]
+        near3 = min(np.abs(ax[::a, ::b].reshape(-1, 3) - R3).max() for a, b in turns)
+        grid = np.array([(40 + 1.5 * i, 20.0 + j, 0.5 if (i, j) == (1, 2) else 0.0) for i in range(6) for j in range(7)])
+        L3 = sa.fit_patch(grid, 3).reshape(4, 4, 3)
+        lifted = min(np.abs(L3[::a, ::b].reshape(-1, 3) - np.array(data["generate srf, one point lifted"]["surface"])).max() for a, b in turns) * 10
+        red = np.array([[1, 0, 0, 0], [-0.25, 0.75, 0.75, -0.25], [0, 0, 0, 1.0]])
+        two = np.einsum("ai,bj,ijk->abk", red, red, R3.reshape(4, 4, 3)).reshape(-1, 3)
+        same = np.abs(sa.fit_patch(P, 2) - np.einsum("ai,bj,ijk->abk", red, red, ax).reshape(-1, 3)).max()
+        ends = np.abs(sa.fit_patch(P, 1) - ax[[0, 0, 3, 3], [0, 3, 0, 3]].reshape(-1, 3)).max()
+        check("Generate Surface: degrees 2 and 1 are the cubic reduced as Alias 2027.1; a grid with one point lifted by 5 mm: CVs within 0.12 mm of Alias'",
+              np.abs(two - np.array(G["surface 2"])).max() < 1e-9 and same < 1e-9 and ends < 1e-9 and lifted < 0.12 and near3 < 1.2, (near3, lifted, same, ends))
+        S = st.surface_world(new[0].name) if new else None
+        after = max(sc.surface_closest(S, tuple(q * u))[2] for q in cvs(o)) / k if new else 9
+        check("Subdiv Align Surface's Generate Surface: the points lie on it, also after it moved; Alias 2027.1's surface at most 0.2 mm from them, "
+              "the points before as near to ours as to Alias' (rms)", r == {'FINISHED'} and ours < 2e-3 and after < 2e-3 and theirs < 0.2 and off[0] <= off[1] * 1.001
+              and len(sa.records(o)) == 1 and up.min() > 1, (r, ours, after, theirs, off, up.min()))
+        made += new
+        o = sheet("SMOKE_saa_patch2", P[:7].tolist(), (1.2, 0, 0), 6)
+        there = {x.name for x in bpy.data.objects}
+        pick(o, o, [0, 1, 7, 8, 15])
+        r = patch('EXEC_DEFAULT', align='LIMIT', approximation='1')
+        pick(o, o, [0, 1])
+        try:
+            r2 = patch('EXEC_DEFAULT')
+        except RuntimeError as e:
+            r2 = {str(e)}
+        check("Subdiv Align Surface's Align (five points, Limit Surface, degree 1): the surface does not stay, no history; two points are refused", r == {'FINISHED'} != r2
+              and {x.name for x in bpy.data.objects} == there and not sa.records(o), (r, r2))
         # points inside a sheet, a star point, creases, a corner: measured on Blender's limit surface; the surface moved
         o = sheet("SMOKE_saa_star", [(3 + 0.2 * j, 21.0 + j, 2.5) for j in range(6)], (1.2, 0, 0.1), 5)
         import bmesh
@@ -18126,8 +18177,8 @@ def t_transformer_renamed():
 def t_transformer_rig_alias():
     """Transformer Rig against Alias 2027.1 (four rigs of alias_check/transformer_rig3 / 4 / 5 / 6_2027.json, recorded in cm over
     Alias' script interface; Positional constraints, all defaults, geometry in alias_check/TRANSFORMER_RIG_2027.md): Number of Samples
-    63, 46, 40 and 12; every CV of the targets where Alias has it, except where Alias holds a stretch beyond a constraint the curve
-    only passes at a distance (left out: listed per curve), and the inner CVs of a surface (0.05 mm)."""
+    63, 46, 40 and 12; every CV of the targets where Alias has it, also where Alias holds a stretch beyond a constraint the curve
+    only passes at a distance (the region of interest), and the inner CVs of a surface (0.05 mm)."""
     folder = os.environ.get("SC_TREE") or os.path.join(os.path.expanduser("~"), "Documents", "surfcore")
     tr = sys.modules[M + ".transformerrig"]
     rg = sys.modules[M + ".rigs"]
@@ -18153,14 +18204,11 @@ def t_transformer_rig_alias():
         ("3", 63, lambda: ([curve("tc_T%d" % i, (-5, y, z), (15, y, z), 3, 40) for i, (y, z) in enumerate(((83, 0), (86, 1.5), (90, 0)))]
                            + [sheet("tc_S2", lambda u, v: (1 + 8 * u, 81 + 7 * v, 1 + 2 * u * v + u * u), 3)],
                            [sheet("tc_CA", lambda u, v: (-2 + 2 * u, 80 + 9 * v, 0)), sheet("tc_CB", lambda u, v: (12 + u, 80 + 3 * v, .5 * u))],
-                           sheet("tc_M", lambda u, v: (4.5 + 3 * u, 84 + 6 * v, 3))), (0, 3, 0),
-         {"tc_T0": slice(0, 30)}),                  # (touches the corner of tc_CB at x 12: Surfcore stops there, Alias goes on)
+                           sheet("tc_M", lambda u, v: (4.5 + 3 * u, 84 + 6 * v, 3))), (0, 3, 0), {}),
         ("4", 46, lambda: ([curve("te_T%d" % i, (-4, 121 + 1.5 * i, .3 * i), (14, 122 + 1.5 * i, .3 * i + 1), d, n) for i, (d, n) in enumerate(line5)],
-                           [curve("te_C", (0, 120, 0), (0, 130, 0), 3, 1)], curve("te_M", (8.3, 122.2, 1), (8.3, 128.2, 1), 3, 1)), (3, 2, 10),
-         {"te_T%d" % i: slice(-1, None) for i in range(5)}),
+                           [curve("te_C", (0, 120, 0), (0, 130, 0), 3, 1)], curve("te_M", (8.3, 122.2, 1), (8.3, 128.2, 1), 3, 1)), (3, 2, 10), {}),
         ("5", 40, lambda: ([curve("tf_T%d" % i, (-10, y, z), (50, y, z), 3, 20) for i, (y, z) in enumerate(((170, 0), (185, 3)))],
-                           [curve("tf_C", (0, 160, 0), (0, 200, 0), 3, 1)], curve("tf_M", (30, 172, 1), (30, 178, 1), 3, 1)), (0, 0, 20),
-         {"tf_T0": slice(12, None), "tf_T1": slice(12, None)}),
+                           [curve("tf_C", (0, 160, 0), (0, 200, 0), 3, 1)], curve("tf_M", (30, 172, 1), (30, 178, 1), 3, 1)), (0, 0, 20), {}),
         ("6", 12, lambda: ([curve("tg_T%d" % i, (-5, y, z), (15, y, z), 3, 8) for i, (y, z) in enumerate(((220, 0), (226, 1.5)))],
                            [], curve("tg_M", (5, 221, 1), (5, 225, 1), 3, 1)), (2, 0, 10), {})]
     try:
@@ -18196,14 +18244,122 @@ def t_transformer_rig_alias():
                     E = E.reshape(4, 4)
                     res[nm + " inner"] = (float(E[1:3, 1:3].max()), 0, 0.05)
                     E = np.r_[E[[0, -1]].ravel(), E[:, [0, -1]].ravel()]
-                res[nm] = (float(E[part.get(nm, slice(None))].max()), 0, 0.003 if tag != "6" else 0.65)     # (no constraint: Alias' rule only fitted)
+                res[nm] = (float(E[part.get(nm, slice(None))].max()), 0, 0.65 if tag == "6" else 0.01 if nm == "te_T2" else 0.003)     # (6: no constraint, Alias' rule only fitted; te_T2: degree 5, 8 samples)
             for o in list(targets) + list(walls) + [mod]:
                 o.select_set(False)
     finally:
         _xfr_clean(before)
     good = lambda v: isinstance(v[0], (int, float)) and abs(v[0] - v[1]) <= v[2]
-    check("Transformer Rig as Alias 2027.1: samples (63, 46, 40, 12), curves within 0.003 mm, a surface's edges within 0.003 and inner CVs within 0.05 mm; without a constraint within 0.65 mm of a 10 mm move",
+    check("Transformer Rig as Alias 2027.1: samples (63, 46, 40, 12), curves within 0.003 mm (one of degree 5: 0.01), a surface's edges within 0.003 and inner CVs within 0.05 mm; without a constraint within 0.65 mm of a 10 mm move",
           len(res) == 4 + 5 + 7 + 2 + 2 and all(good(v) for v in res.values()), {n: v[:2] if not good(v) else round(float(v[0]), 5) for n, v in res.items()})
+
+
+def t_transformer_rig_alias_rigid():
+    """Transformer Rig against Alias 2027.1 (alias_check/transformer_rig8 / 9 / 10_2027.json, cm): the targets of one Add Rigid Targets
+    move as one body, separate runs by themselves; a predefined pair, a free modifier with a new shape, rigid surfaces (the longer border
+    along u, along v, the first and the last one), a clamp point clicked on a curve, the flexible targets among them all."""
+    folder = os.environ.get("SC_TREE") or os.path.join(os.path.expanduser("~"), "Documents", "surfcore")
+    tr = sys.modules[M + ".transformerrig"]
+    rg = sys.modules[M + ".rigs"]
+    y0 = 14800.0                                                       # mm: away from everything else
+    before = set(bpy.data.objects.keys())
+    res = {}
+    place = lambda P: [(10 * x * k, (10 * y + y0) * k, 10 * z * k) for x, y, z in P]
+    SPANS = {"D": (3, 5), "E": (2, 2)}
+    NETS = {"S": (3, 2), "S1": (3, 2), "S2": (2, 3), "S3": (3, 2), "F": (3, 3)}
+    one = lambda g: [0.0] * (g + 1) + [1.0] * (g + 1)
+
+    def make(tag, n, P):
+        if n in NETS and len(P) == (NETS[n][0] + 1) * (NETS[n][1] + 1):
+            u, v = NETS[n]
+            o = root.create_cage(f"SMOKE_r{tag}_{n}", (u, v, one(u), one(v), u + 1, v + 1, place(P), None), [ctx.collection])
+            root.rebuild_display(o)
+            return o
+        g, m = SPANS.get(n, (len(P) - 1, 1))
+        U = [0.0] * (g + 1) + [float(i) for i in range(1, m)] + [float(m)] * (g + 1)
+        return ce.new_curve(ctx, f"SMOKE_r{tag}_{n}", (g, U, place(P), [1.0] * len(P)))
+
+    def worst(obs, want, names):
+        ctx.view_layer.update()
+        out = {}
+        for n in names:
+            A, B = np.array(want[n], float) * 10, np.array(rg._world_points(obs[n])) / k - [0, y0, 0]
+            out[n] = float(np.abs(A - B).max()) if A.shape == B.shape else (A.shape, B.shape)
+        return out
+
+    def go(rig):
+        ctx.view_layer.update()
+        pick([rig])
+        bpy.ops.surfcore.transformer_rig_go('EXEC_DEFAULT')
+
+    def rig_of(tag, D, flex, groups, walls, free, pairs, density):
+        obs = {n: make(tag, n, P) for n, P in D["before"].items() if n in flex + sum(groups, []) + walls + free + pairs}
+        pick([obs[n] for n in flex])
+        bpy.ops.surfcore.transformer_rig('EXEC_DEFAULT')
+        rig = tr.current(ctx)
+        d = tr.data(rig)
+        d["density"] = density
+        tr._save(rig, d)
+        for names, op in [(g, "rigid") for g in groups] + [(free, "free_modifier"), (pairs, "predefined_modifier"), (walls, "constraint")]:
+            if names:
+                pick([obs[names[0]]])
+                for n in names[1:]:                            # (in their order: a pair is origin, destination)
+                    obs[n].select_set(True)
+                    ctx.view_layer.objects.active = obs[n]
+                getattr(bpy.ops.surfcore, "transformer_rig_" + op)('EXEC_DEFAULT')
+        return obs, rig
+    load = lambda i: json.load(open(os.path.join(folder, "alias_check", f"transformer_rig{i}_2027.json"), encoding="utf-8"))
+    P6 = ["P%d" % i for i in range(6)]
+    try:
+        D = load(8)
+        D = {q: {n[3:]: v for n, v in D[q].items()} for q in ("before", "after")}
+        body = ["A", "B", "D", "E", "F"]
+        obs, rig = rig_of(8, D, P6, [body], ["C"], ["M"], [], 0.5)
+        rg._write(obs["M"], rg._world_points(obs["M"]) + np.array([5.0, -4.0, 12.0]) * k)
+        go(rig)
+        res["8 one body of five"], res["8 samples"] = worst(obs, D["after"], P6 + body), tr._stats[rig.name][0]
+        shut = lambda: [o.select_set(False) for o in list(ctx.selected_objects)]
+        shut()
+        D = load(9)
+        obs, rig = rig_of(9, D, P6, [["B"], ["S"]], ["C"], [], ["M0", "M1"], 1.5)
+        go(rig)
+        res["9 pair"], res["9 samples"] = worst(obs, D["after"], P6 + ["B", "S"]), tr._stats[rig.name][0]
+        res["9 labels"] = sorted(t_ for t_, _p, _c in tr.rig_labels(rig))
+        W = np.array(rg._world_points(obs["P2"]))
+        t = 0.507                                                    # where the clamp point was clicked in Alias (+- 0.007)
+        d = tr.data(rig)
+        tr.add_clamps(d, [((1 - t) ** 3 * W[0] + 3 * t * (1 - t) ** 2 * W[1] + 3 * t * t * (1 - t) * W[2] + t ** 3 * W[3]).tolist()])
+        tr._save(rig, d)
+        go(rig)
+        res["9 clamp"] = worst(obs, D["with a clamper on P2 near its middle"], P6 + ["B", "S"])
+        shut()
+        D = load(10)
+        obs, rig = rig_of(10, D, P6 + ["F"], [["S1"], ["S2"]], ["C"], ["M"], [], 1.5)
+        rg._write(obs["M"], np.array(place(D["before"]["M now"])))
+        go(rig)
+        res["10 new shape"], res["10 samples"] = worst(obs, D["after"], P6 + ["S1", "S2"]), tr._stats[rig.name][0]
+        A, B = np.array(D["after"]["F"], float).reshape(4, 4, 3) * 10, np.array(rg._world_points(obs["F"])).reshape(4, 4, 3) / k - [0, y0, 0]
+        E = np.abs(A - B).max(axis=2)
+        res["10 F corners"], res["10 F borders"], res["10 F inside (Alias' rule not found)"] = float(E[::3, ::3].max()), float(max(E[[0, 3]].max(), E[:, [0, 3]].max())), \
+            float(E[1:3, 1:3].max())
+        obs["S3"] = make(10, "S3", D["before"]["S3"])
+        pick([obs["S3"]])
+        bpy.ops.surfcore.transformer_rig_rigid('EXEC_DEFAULT')
+        go(rig)
+        res["10 reversed"] = worst(obs, D["after"], ["S1", "S2", "S3"])
+    finally:
+        _xfr_clean(before)
+    top = lambda v: max(v.values()) if all(isinstance(x, float) for x in v.values()) else 1e9
+    show = {n: {a_: round(b_, 5) if isinstance(b_, float) else b_ for a_, b_ in v.items()} if isinstance(v, dict) else v for n, v in res.items()}
+    check("Transformer Rig rigid targets as Alias 2027.1: one Add Rigid Targets is one body, others by themselves, a pair, a reshaped modifier, "
+          "rigid surfaces and the flexible curves among them within 0.003 mm; samples 55, 162, 135",
+          all(top(res[n]) < 0.003 for n in ("8 one body of five", "9 pair", "10 new shape", "10 reversed"))
+          and [res[n] for n in ("8 samples", "9 samples", "10 samples")] == [55, 162, 135], show)
+    check("Transformer Rig Add Clampers as Alias 2027.1: a clamp point on a curve holds the curve, the rigid surface's samples and the far end of "
+          "another curve near it; every CV within 0.003 mm", top(res["9 clamp"]) < 0.003, show["9 clamp"])
+    check("Transformer Rig: a flexible surface across a constraint as Alias 2027.1 (corners and borders within 0.003 mm)",
+          res["10 F corners"] < 0.003 and res["10 F borders"] < 0.003, show)
+    check("Transformer Rig labels as Alias: Pos, Rigid(0), Rigid(1)", res["9 labels"] == ["Pos", "Rigid(0)", "Rigid(1)"], res["9 labels"])
 
 
 def t_transformer_rig_new_defaults():
@@ -48737,6 +48893,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Transformer rig options", t_transformer_rig_options),
     ("Transformer rig new defaults", t_transformer_rig_new_defaults),
     ("Transformer rig as Alias", t_transformer_rig_alias),
+    ("Transformer rig rigid as Alias", t_transformer_rig_alias_rigid),
     ("Transformer rig parts", t_transformer_rig_parts),
     ("Transformer rig trim shrink", t_transformer_rig_trim_shrink),
     ("Transformer rig region of interest", t_transformer_rig_roi),
