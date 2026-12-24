@@ -50,6 +50,7 @@ status of every tool as cards, green (built and checked against Alias) to red (n
 | `dev/` | Smoke tests run inside Blender, trim-region tests, UI test drivers | GPL-3.0-or-later |
 | `alias_check/` | Reference values recorded in Alias, IGES test parts | |
 | `docs/` | Tool catalogue, gap analysis, security review | |
+| `.claude/skills/jbirdy1339/` | JBirdy1339, a Claude Code skill that builds models with the add-on by script, measures and renders them | GPL-3.0-or-later |
 
 ## Build
 
