@@ -938,8 +938,8 @@ def _without_history(op, context, data, olds, news):
     from .prompts import _repick
     news, done = list(news), []
     for o in olds:
-        kind = "sc_surface" if "sc_surface" in o else "sc_curve"
-        n = next((n for n in news if kind in n), None)
+        kind = "sc_surface" if "sc_surface" in o else "sc_curve" if "sc_curve" in o else ""
+        n = next((n for n in news if (kind in n if kind else n.type == 'MESH' and "sc_surface" not in n and "sc_curve" not in n)), None)
         if n is None:
             continue
         news.remove(n)
@@ -955,12 +955,15 @@ def _without_history(op, context, data, olds, news):
                 del o[k]
         if kind == "sc_surface":
             rebuild_display(o)
-        else:
+        elif kind:
             replace_curve(o, world(n))
+        else:                                           # (a cage of NURBS to Subdiv)
+            o.data = n.data
+            o.matrix_world = n.matrix_world
         _remove([n])
         done.append(o)
     if not done:
-        op.report({'WARNING'}, f"{op.bl_label}: no surface or curve came out of it; {data['ob']} stays as it was")
+        op.report({'WARNING'}, f"{op.bl_label}: nothing came out of it; {data['ob']} stays as it was")
         return {'CANCELLED'}
     _repick(context, done)
     op.report({'INFO'}, f"{op.bl_label}: {len(done)} object(s) rebuilt, without history now")
@@ -1075,6 +1078,9 @@ def reopen(context, ob):
         return transformerrig.reopen(bpy.context, ob)
     if rigrecord.valid(ob):                             # Twist, Bend, Conform Rig: what they changed, not what built it before
         return rigrecord.reopen(ob)
+    if "sc_subd_align" in ob:                           # Subdiv Align Curve / Surface: on the mesh
+        from .subdalign import reopen as reopen_border
+        return reopen_border(ob)
     for idname, options, picks in candidates(ob):
         if _cls(idname) is None or not hasattr(_cls(idname), "sc_reopen") and "sc_reopen" not in _props(idname):
             continue
@@ -1118,7 +1124,7 @@ def has_tool(ob):
     """Construction history that Query Edit can open (also a curve's, a blend surface's, Align's)."""
     if ob is None or ob.get("sc_display"):
         return False
-    if "sc_softmod" in ob or rigrecord.valid(ob):       # Soft Proportional Modification, a rig
+    if "sc_softmod" in ob or "sc_subd_align" in ob or rigrecord.valid(ob):       # Soft Proportional Modification, a rig
         return True
     from . import transformerrig
     if transformerrig.rig_of(ob) is not None:

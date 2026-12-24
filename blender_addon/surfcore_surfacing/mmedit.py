@@ -11,6 +11,8 @@ File format (version 1):
     {"version": 1, "menus": {"left": {"radial": [entry or null] * 8, "extra": [entry, ...]}, "middle": ..., "right": ...}}
     entry: {"label": "Move", "op": "surfcore.use_tool", "props": {"tool": "surfcore.move_tool"}}
        or: {"tool": "<palette name or Alias command name>", "label": "<optional own name>"}
+       or: {"alias": "<Alias command name>", "label": "<own name>", "symbols": {option values}}   (from an Alias profile, mmalias.py)
+A layout taken over from Alias also has "from": {"set": name, "file": name}.
 """
 import json
 import os
@@ -72,7 +74,7 @@ def commands():
     tabs = [("Pick", palette.PICK), ("Transform", palette.TRANSFORM), ("Curves", palette.CURVES),
             ("Keypoint", palette.KEYPOINT), ("Blend Curve", palette.BLEND_CURVE), ("Curve Edit", palette.CURVE_EDIT),
             ("Object Edit", palette.OBJECT_EDIT), ("Object Edit", palette.SYMMETRY_DISPLAY), ("Surfaces", palette.SURFACES),
-            ("Surface Edit", palette.SURFACE_EDIT), ("Mesh", palette.MESH), ("Construction", palette.CONSTRUCTION),
+            ("Surface Edit", palette.SURFACE_EDIT), ("Subdivision", palette.SUBDIVISION), ("Mesh", palette.MESH), ("Construction", palette.CONSTRUCTION),
             ("Locators", palette.LOCATORS), ("Evaluate", palette.EVALUATE)]
     for tab, table in tabs:
         for e in table:
@@ -113,6 +115,8 @@ def resolve(entry):
     from . import mmenus
     if not entry:
         return None
+    if "alias" in entry:
+        return mmenus.alias_item(entry)
     if "tool" in entry:
         from .palette import ALL_TABLES, alias_command
         name = entry["tool"]
@@ -155,7 +159,26 @@ def load_personal():
         return None
 
 
+_note = {"key": None, "text": ""}
+
+
+def source_note():
+    """", from <Alias set>" when the personal layout came from an Alias profile (read once per change of the file)."""
+    p = personal_path()
+    try:
+        key = (p, os.path.getmtime(p))
+        if _note["key"] != key:
+            with open(p, encoding="utf-8") as f:
+                src = json.load(f).get("from")
+            _note["key"], _note["text"] = key, f", from {src['set']}" if src else ""
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return ""
+    return _note["text"]
+
+
 def _as_entry(item):
+    if item and item.get("entry"):
+        return dict(item["entry"])
     return None if not item else {"label": item["label"], "op": item["op"], "props": dict(item["props"])} \
         if item.get("op") else None
 
@@ -243,10 +266,20 @@ def reset():
     _changed()
 
 
+def _is_alias(path):
+    """The file has Alias marking menus in it (and is not one of Surfcore's own)."""
+    from .mmalias import read_sets
+    try:
+        read_sets(path)
+        return True
+    except ValueError:
+        return False
+
+
 def import_file(path):
     with open(path, encoding="utf-8") as f:
         data = json.load(f)
-    if not all(k in data.get("menus", {}) for k in MENUS):
+    if not isinstance(data, dict) or not all(k in data.get("menus", {}) for k in MENUS):
         raise ValueError("not a Surfcore marking-menu file (needs menus left, middle, right)")
     save(data)
 
@@ -350,11 +383,11 @@ class SURFCORE_OT_mm_export(bpy.types.Operator):
 
 
 class SURFCORE_OT_mm_import(bpy.types.Operator):
-    """Use the marking menus of a file exported before (they become your personal marking menus)"""
+    """Use the marking menus of a file exported before (they become your personal marking menus). An Alias profile is taken too"""
     bl_idname = "surfcore.mm_import"
     bl_label = "Import Marking Menus"
     filepath: StringProperty(subtype='FILE_PATH')
-    filter_glob: StringProperty(default="*.json", options={'HIDDEN'})
+    filter_glob: StringProperty(default="*.json;*.aps", options={'HIDDEN'})
 
     def invoke(self, context, event):
         context.window_manager.fileselect_add(self)
@@ -362,6 +395,8 @@ class SURFCORE_OT_mm_import(bpy.types.Operator):
 
     def execute(self, context):
         try:
+            if _is_alias(self.filepath):
+                return bpy.ops.surfcore.mm_import_alias('EXEC_DEFAULT', filepath=self.filepath)
             import_file(self.filepath)
         except (OSError, ValueError) as e:
             self.report({'WARNING'}, f"Import Marking Menus: {e}")
@@ -384,7 +419,7 @@ def draw_editor(layout, context):
     box = layout.box()
     col = box.column(align=True)
     personal = os.path.isfile(personal_path())
-    col.label(text="Marking Menus: " + ("personal (saved)" if personal else mmenus._layout.get("source") or "Alias"),
+    col.label(text="Marking Menus: " + (("personal (saved)" + source_note()) if personal else mmenus._layout.get("source") or "Alias"),
               icon='USER' if personal else 'PREFERENCES')
     col.row(align=True).prop(wm, "surfcore_mm_menu", expand=True)
     key = wm.surfcore_mm_menu
@@ -403,6 +438,7 @@ def draw_editor(layout, context):
     row = box.row(align=True)
     row.operator("surfcore.mm_export", icon='EXPORT')
     row.operator("surfcore.mm_import", icon='IMPORT')
+    box.operator("surfcore.mm_import_alias", icon='IMPORT')
     op = box.operator("surfcore.mm_edit", text="Reset to Alias Layout", icon='LOOP_BACK')
     op.menu, op.slot, op.action = key, 0, "RESET"
     op.label = ""

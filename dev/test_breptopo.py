@@ -145,6 +145,19 @@ def main():
         check(f"two squares side by side, tolerance {tol * 1000:g} mm: one shared edge, 2 vertices, 3 edges",
               len(shared) == 1 and len(topo["vertices"]) == 2 and len(topo["edges"]) == 3,
               f"{len(shared)} shared, {len(topo['vertices'])} vertices, {len(topo['edges'])} edges")
+    # a long edge beside two short ones: the vertex between them exactly at their corners
+    evs = [plane((0, 0, 0), (100, 0, 0), (0, 50, 0)), plane((0, 50, 0), (37.123, 0, 0), (0, 40, 0)), plane((37.123, 50, 0), (62.877, 0, 0), (0, 40, 0))]
+    topo = breptopo.build([[SQUARE]] * 3, lambda f, uv: evs[f](uv), 0.2)
+    d = min(float(np.linalg.norm(np.array(v) - (37.123, 50, 0))) for v in topo["vertices"])
+    check("a long edge beside two short ones: three shared edges, the vertex at the corners", len(topo["edges"]) - topo["free"] == 3 and d < 1e-9,
+          f"{len(topo['edges']) - topo['free']} shared, {d:.1e} off")
+    # two closed bands with their seams at different angles
+    turned = lambda f, a: lambda uv: f(np.asarray(uv, dtype=float).reshape(-1, 2) + (a, 0))
+    evs = [cylinder(30, 20), turned(cylinder(30, 25, 20), 0.2)]
+    n = 48
+    rect = [(k / n, 0.0) for k in range(n)] + [(1.0, 0.0), (1.0, 1.0)] + [(1 - k / n, 1.0) for k in range(1, n)] + [(0.0, 1.0)]
+    topo = breptopo.build([[rect]] * 2, lambda f, uv: evs[f](uv), 0.05)
+    check("two closed bands, their seams apart: only the outer rings are free", topo["free"] == 2, f"free {topo['free']}")
     print(f"{len(FAILED)} failed")
     return 1 if FAILED else 0
 

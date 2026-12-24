@@ -274,7 +274,7 @@ fn sample(faces: &[Outlined], tol: f64) -> Option<Sampled> {
         let (mut u, mut orig) = (Vec::new(), Vec::new());
         for k in 0..m {
             let len = pm[k].distance(p0[k]) + p0[(k + 1) % m].distance(pm[k]);
-            let n = (len / h).ceil().clamp(1.0, 200.0) as usize;
+            let n = (len / h).ceil().clamp(1.0, 4000.0) as usize;
             for j in 0..n {
                 u.push(lerp(l[k], l[(k + 1) % m], j as f64 / n as f64));
                 orig.push(j == 0);
@@ -340,6 +340,13 @@ fn sample(faces: &[Outlined], tol: f64) -> Option<Sampled> {
     Some(Sampled { loops, grid, diag, h })
 }
 
+/// A corner of more than 10 degrees at b.
+fn turns(a: Vec3, b: Vec3, c: Vec3, eps: f64) -> bool {
+    let (d1, d2) = (b - a, c - b);
+    let (n1, n2) = (d1.norm(), d2.norm());
+    n1 > eps && n2 > eps && d1.dot(d2) < 10f64.to_radians().cos() * n1 * n2
+}
+
 fn sew(faces: &[Outlined], sampled: &Sampled, tol: f64) -> Topology {
     let ev = |f: usize, q: Uv| faces[f].0.point(q.0, q.1);
     let (grid, diag, h) = (&sampled.grid, sampled.diag, sampled.h);
@@ -364,6 +371,11 @@ fn sew(faces: &[Outlined], sampled: &Sampled, tol: f64) -> Topology {
     }
     let many = loops.len() >= MANY;
     let jobs: Vec<usize> = (0..loops.len()).collect();
+    // the loops' corners: a neighbour that ends beside a longer edge ends at one of its own
+    let corners: Vec<Vec<Vec3>> = crate::par::map_if(many, &jobs, 32, |&g| {
+        let (l, n) = (&loops[g], loops[g].p.len());
+        (0..n).filter(|&k| l.orig[k] && turns(l.p[(k + n - 1) % n], l.p[k], l.p[(k + 1) % n], eps0)).map(|k| l.p[k]).collect()
+    });
     // where the neighbour changes, refined by bisection: (segment, part of it, (u, v), point, before, after)
     type Cut = (usize, f64, Uv, Vec3, Along, Along);
     let cuts: Vec<Vec<Cut>> = crate::par::map_if(many, &jobs, 32, |&g| {
@@ -386,15 +398,40 @@ fn sew(faces: &[Outlined], sampled: &Sampled, tol: f64) -> Topology {
             let (ia, ib, ic) = ((k + n - 1) % n, k, (k + 1) % n);
             let (before, after) = (l.lab[ia], l.lab[k]);
             let at = |s: f64| if s <= 1.0 { lerp(l.u[ia], l.u[ib], s) } else { lerp(l.u[ib], l.u[ic], s - 1.0) };
-            if l.orig[ib] {
-                let (d1, d2) = (l.p[ib] - l.p[ia], l.p[ic] - l.p[ib]);
-                let (n1, n2) = (d1.norm(), d2.norm());
-                if n1 > eps0 && n2 > eps0 && d1.dot(d2) < 10f64.to_radians().cos() * n1 * n2 {
-                    continue; // a corner of the loop itself: the cut stays on it
-                }
+            if l.orig[ib] && turns(l.p[ia], l.p[ib], l.p[ic], eps0) {
+                continue; // a corner of the loop itself: the cut stays on it
             }
             if before == Along::Loop(g) || after == Along::Loop(g) {
                 continue; // along its own loop (a seam): nothing to refine against
+            }
+            // at the corner of the neighbour that ends here
+            let way = l.p[ic] - l.p[ia];
+            let mut best: Option<(f64, f64)> = None;
+            for t in [before, after] {
+                let Along::Loop(t) = t else { continue };
+                for &c in &corners[t] {
+                    if (l.p[ia] - c).dot(way) >= 0.0 || (l.p[ic] - c).dot(way) <= 0.0 || c.distance(l.p[ib]) > way.norm() + tol {
+                        continue;
+                    }
+                    let (mut a, mut b) = (0.0, 2.0);
+                    for _ in 0..50 {
+                        let m = (a + b) / 2.0;
+                        let q = at(m);
+                        if (ev(l.face, q) - c).dot(way) < 0.0 { a = m } else { b = m }
+                    }
+                    let (s, q) = ((a + b) / 2.0, at((a + b) / 2.0));
+                    let d = ev(l.face, q).distance(c);
+                    if d <= tol && best.is_none_or(|b| d < b.0) {
+                        best = Some((d, s));
+                    }
+                }
+            }
+            if let Some((_, s)) = best {
+                if (s - 1.0).abs() >= 1e-9 {
+                    let q = at(s);
+                    out.push((if s < 1.0 { ia } else { ib }, if s < 1.0 { s } else { s - 1.0 }, q, ev(l.face, q), before, after));
+                }
+                continue;
             }
             let (target, want_first, thr) = match (before, after) {
                 (Along::Loop(t), _) => (t, false, 3.0 * run_gap(ia, n - 1)),
@@ -442,10 +479,53 @@ fn sew(faces: &[Outlined], sampled: &Sampled, tol: f64) -> Topology {
             l.gap.insert(j, g);
         }
     }
+    // a neighbour whose run starts and ends at one corner (a band closed round its seam, against a ring whose seam is elsewhere):
+    // cut there too
+    let mut split: Vec<Vec<bool>> = loops.iter().map(|l| vec![false; l.p.len()]).collect();
+    let mut more: Vec<(usize, Vec3, usize)> = Vec::new();
+    for (g2, l) in loops.iter().enumerate() {
+        let n = l.p.len();
+        for k in 0..n {
+            let (a, b) = (l.lab[(k + n - 1) % n], l.lab[k]);
+            if a != b && turns(l.p[(k + n - 1) % n], l.p[k], l.p[(k + 1) % n], eps0) {
+                more.extend([a, b].iter().filter_map(|&x| match x { Along::Loop(g) if g != g2 => Some((g, l.p[k], g2)), _ => None }));
+            }
+        }
+    }
+    for (g, c, g2) in more {
+        let l = &mut loops[g];
+        let n = l.p.len();
+        if (0..n).any(|k| (split[g][k] || l.lab[(k + n - 1) % n] != l.lab[k]) && l.p[k].distance(c) <= tol) {
+            continue;
+        }
+        let near = (0..n).filter(|&k| l.lab[k] == Along::Loop(g2)).map(|k| (to_segment(c, l.p[k], l.p[(k + 1) % n]), k))
+            .min_by(|x, y| x.0.0.total_cmp(&y.0.0));
+        let Some(((_, t), k)) = near.filter(|x| x.0.0 <= tol) else { continue };
+        if t <= 1e-9 || t >= 1.0 - 1e-9 {
+            let k = (k + usize::from(t > 0.5)) % n;
+            split[g][k] = true;
+            l.orig[k] = true;
+            continue;
+        }
+        let (q0, q1, way) = (l.u[k], l.u[(k + 1) % n], l.p[(k + 1) % n] - l.p[k]);
+        let (mut a, mut b) = (0.0, 1.0);
+        for _ in 0..50 {
+            let m = (a + b) / 2.0;
+            if (ev(l.face, lerp(q0, q1, m)) - c).dot(way) < 0.0 { a = m } else { b = m }
+        }
+        let q = lerp(q0, q1, (a + b) / 2.0);
+        l.u.insert(k + 1, q);
+        l.p.insert(k + 1, ev(l.face, q));
+        l.orig.insert(k + 1, true);
+        let (x, y) = (l.lab[k], l.gap[k]);
+        l.lab.insert(k + 1, x);
+        l.gap.insert(k + 1, y);
+        split[g].insert(k + 1, true);
+    }
     // loops along one neighbour all the way round: both start at the same point
     for g in 0..loops.len() {
         let Along::Loop(g2) = loops[g].lab[0] else { continue };
-        if g2 <= g || !all_the_same(&loops[g].lab) || loops[g2].lab[0] != Along::Loop(g) || !all_the_same(&loops[g2].lab) {
+        if g2 <= g || split[g].contains(&true) || split[g2].contains(&true) || !all_the_same(&loops[g].lab) || loops[g2].lab[0] != Along::Loop(g) || !all_the_same(&loops[g2].lab) {
             continue;
         }
         let p0 = loops[g].p[0];
@@ -484,7 +564,7 @@ fn sew(faces: &[Outlined], sampled: &Sampled, tol: f64) -> Topology {
     let mut by_loop: Vec<Vec<usize>> = vec![Vec::new(); loops.len()];
     for (g, l) in loops.iter().enumerate() {
         let n = l.p.len();
-        let cuts: Vec<usize> = (0..n).filter(|&k| l.lab[(k + n - 1) % n] != l.lab[k]).collect();
+        let cuts: Vec<usize> = (0..n).filter(|&k| l.lab[(k + n - 1) % n] != l.lab[k] || split[g].get(k) == Some(&true)).collect();
         let spans: Vec<(usize, usize)> = if cuts.is_empty() {
             vec![(0, n)]
         } else {

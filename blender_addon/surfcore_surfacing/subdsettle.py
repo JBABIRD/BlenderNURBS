@@ -15,17 +15,18 @@ import bpy
 import numpy as np
 from bpy.props import BoolProperty, FloatProperty, IntProperty
 
-from .subdsurf import MARKS, SETTLED_KEY, cages, convert_mesh, finish, modifier_of, selected_faces
+from .subdsurf import MARKS, ROW, SETTLED_KEY, cages, convert_mesh, finish, modifier_of, selected_faces
 
 GROUP = "Surfcore Settled Areas"
 
 
-def _group():
-    ng = bpy.data.node_groups.get(GROUP)
+def _group(name=GROUP, attribute=MARKS):
+    """The node group that leaves out the faces with the attribute (also for the outer row of NURBS to Subdiv)."""
+    ng = bpy.data.node_groups.get(name)
     if ng is not None and ng.bl_idname == 'GeometryNodeTree' and ng.get("sc_version") == 1 and len(ng.links) == 4:
         return ng
     if ng is None or ng.bl_idname != 'GeometryNodeTree':
-        ng = bpy.data.node_groups.new(GROUP, 'GeometryNodeTree')
+        ng = bpy.data.node_groups.new(name, 'GeometryNodeTree')
     ng.nodes.clear()                                            # (a broken one: built again)
     ng.interface.clear()
     ng.interface.new_socket("Geometry", in_out='INPUT', socket_type='NodeSocketGeometry')
@@ -35,7 +36,7 @@ def _group():
     gi, go = n.new('NodeGroupInput'), n.new('NodeGroupOutput')
     at = n.new('GeometryNodeInputNamedAttribute')
     at.data_type = 'INT'
-    at.inputs["Name"].default_value = MARKS
+    at.inputs["Name"].default_value = attribute
     cmp = n.new('FunctionNodeCompare')
     cmp.data_type, cmp.operation = 'INT', 'GREATER_THAN'
     dele = n.new('GeometryNodeDeleteGeometry')
@@ -89,6 +90,16 @@ def marks(ob):
     if a is not None and a.domain == 'FACE' and a.data_type == 'INT' and len(a.data) == len(out):
         a.data.foreach_get("value", out)
     return out
+
+
+def keep_rows(ob, now, was):
+    """The rows of faces Subdiv Align Surface put beyond a border (subdalign.py) belong to no area: they keep their marks."""
+    a = ob.data.attributes.get(ROW)
+    if a is not None and a.domain == 'FACE' and len(a.data) == len(now):
+        row = np.zeros(len(now), dtype=np.int32)
+        a.data.foreach_get("value", row)
+        now[row > 0] = was[row > 0]
+    return now
 
 
 def set_marks(ob, values):
@@ -203,6 +214,7 @@ class SURFCORE_OT_subdiv_settle(bpy.types.Operator):
             else:
                 a, now = _next_number(o), was.copy()
                 now[picked.get(o.name, slice(None))] = a
+                keep_rows(o, now, was)
                 if len(obs) == 1 or len(picked) == 1:
                     self.mark = a
                 set_marks(o, now)
@@ -279,6 +291,7 @@ class SURFCORE_OT_subdiv_take_back(bpy.types.Operator):
         for n, now in todo.items():
             o = bpy.data.objects[n]
             was = marks(o)
+            keep_rows(o, now, was)
             faces += int((was != now).sum())
             set_marks(o, now)
             g, f = _shrunk(o, was, asked=asked.get(n, ()))

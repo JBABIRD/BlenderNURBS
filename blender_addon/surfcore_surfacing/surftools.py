@@ -4056,6 +4056,8 @@ def update_builds_using(names, force=False, build=(), cuts=None):
         _quietly("stitch and seam history", n, update_history)
     if outer is None:
         filletcheck.settle()
+        from .subdalign import lead
+        _quietly("subdivision border", names + plan, lead)
     if cut and outer is None:                     # surfaces trimmed again: Freeform Blends on their trim edges
         _quietly("blends on trim edges", cut, lambda names: follow_trims(names, blends_only=True))
     return plan
@@ -4085,6 +4087,10 @@ def _rebuild(o):
         if spec.get("tool") == "ARRAYCOPY":       # a copy made by Array / Path Array / Surface Array (arrays.py)
             from .arrays import update_copy
             update_copy(o, spec)
+            return
+        if spec.get("tool") == "SRFSUBDIV":       # a subdivision cage of NURBS to Subdiv (srfsubdiv.py)
+            from .srfsubdiv import update
+            update(o, spec)
             return
         if spec.get("tool") == "SURFEVAL" and not is_sc_curve(o):                 # a polyline of Visual
             from .surfeval import update

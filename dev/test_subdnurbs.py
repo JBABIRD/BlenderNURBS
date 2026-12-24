@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Tests of subdnurbs.py without Blender (numpy only): python dev/test_subdnurbs.py"""
+import json
 import math
 import os
 import sys
@@ -70,6 +71,80 @@ def cube(k):
 def limit_cloud(V, F, creases=None, smooth=False, levels=4):
     m = sn.Mesh(V, F, creases, None, smooth)
     return sn.samples(m, np.arange(len(F)), levels)
+
+
+def alias_cages():
+    """The five cages converted in Alias 2027.1 (cm; alias_check/SURFACE_FROM_SUBDIV_2027.md)."""
+    def sheet(n, s):
+        v = [(i*s, j*s, 1.2*math.sin(i*s*0.35)+0.8*math.cos(j*s*0.3+i*s*0.1)) for j in range(n+1) for i in range(n+1)]
+        return v, [(j*(n+1)+i, j*(n+1)+i+1, j*(n+1)+i+n+2, j*(n+1)+i+n+1) for j in range(n) for i in range(n)]
+    def box(n, s):
+        idx = {}; v = []; f = []
+        def p(i, j, k):
+            if (i, j, k) not in idx:
+                idx[(i, j, k)] = len(v); v.append((i*s, j*s*1.2, k*s*0.8))
+            return idx[(i, j, k)]
+        for a in range(n):
+            for b in range(n):
+                f += [(p(a,b,0),p(a,b+1,0),p(a+1,b+1,0),p(a+1,b,0)), (p(a,b,n),p(a+1,b,n),p(a+1,b+1,n),p(a,b+1,n)),
+                      (p(a,0,b),p(a+1,0,b),p(a+1,0,b+1),p(a,0,b+1)), (p(a,n,b),p(a,n,b+1),p(a+1,n,b+1),p(a+1,n,b)),
+                      (p(0,a,b),p(0,a,b+1),p(0,a+1,b+1),p(0,a+1,b)), (p(n,a,b),p(n,a+1,b),p(n,a+1,b+1),p(n,a,b+1))]
+        return v, f
+    def star(m, rings, s):
+        idx = {}; v = []; f = []
+        def p(q, i, j):
+            key = ("c",) if i == 0 and j == 0 else (q % m, i, 0) if j == 0 else ((q+1) % m, j, 0) if i == 0 else (q % m, i, j)
+            if key not in idx:
+                a0 = 2*math.pi*q/m; a1 = 2*math.pi*(q+1)/m
+                x = s*(i*math.cos(a0)+j*math.cos(a1)); y = s*(i*math.sin(a0)+j*math.sin(a1))
+                idx[key] = len(v); v.append((x, y, 2.0-0.035*(x*x+0.6*y*y)))
+            return idx[key]
+        for q in range(m):
+            for i in range(rings):
+                for j in range(rings): f.append((p(q,i,j),p(q,i+1,j),p(q,i+1,j+1),p(q,i,j+1)))
+        return v, f
+    out = {"sc_sheet": sheet(4, 3.0), "sc_box": box(3, 2.0), "sc_star5": star(5, 3, 2.5), "sc_star6": star(6, 3, 2.5)}
+    v, f = box(3, 2.0)
+    cr = set()                                                  # the top's border, a full crease
+    for x in f:
+        for i in range(4):
+            a, b = v[x[i]], v[x[(i + 1) % 4]]
+            if abs(a[2] - 4.8) < 1e-6 and abs(b[2] - 4.8) < 1e-6 and any(
+                    abs(a[q] - l) < 1e-6 and abs(b[q] - l) < 1e-6 for q, l in ((0, 0), (0, 6.0), (1, 0), (1, 7.2))):
+                cr.add(tuple(sorted((x[i], x[(i + 1) % 4]))))
+    out["sc_boxcr"] = (v, f, sorted(cr))
+    return out
+
+
+def nearest(S, q):
+    """Distance of a point from a surface (a grid of 9 x 9 halved about the best)."""
+    du, dv, ku, kv, _X = S
+    lo, hi = np.array([ku[du], kv[dv]]), np.array([ku[-du - 1], kv[-dv - 1]])
+    c, w, best = (lo + hi) / 2, (hi - lo) / 2, 9e9
+    for _ in range(26):
+        us, vs = (np.clip(np.linspace(c[i] - w[i], c[i] + w[i], 9), lo[i], hi[i]) for i in (0, 1))
+        D = np.linalg.norm(evaluate(S, us, vs) - q, axis=2)
+        i, j = np.unravel_index(D.argmin(), D.shape)
+        best, c, w = min(best, D[i, j]), np.array([us[i], vs[j]]), w * 0.55
+    return best
+
+
+def alias():
+    """Surface From Subdiv against the points recorded on Alias 2027.1's surfaces: one surface per face, mm."""
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "alias_check", "surface_from_subdiv_2027.json")
+    with open(path, encoding="utf-8") as fh:
+        ref = json.load(fh)
+    limit = {"sc_sheet": 0.0001, "sc_box": 0.006, "sc_star5": 0.005, "sc_star6": 0.004, "sc_boxcr": 0.006}
+    for name, c in alias_cages().items():
+        crease = (np.array(c[2]), np.full(len(c[2]), 10.0)) if len(c) > 2 else None
+        r = sn.convert(np.array(c[0], float), [list(x) for x in c[1]], creases=crease, tol=1e-3, angle=0.1, each=True)
+        S = r["surfaces"]
+        lo, hi = (np.array([getattr(s[4].reshape(-1, 3), m)(0) for s in S]) for m in ("min", "max"))
+        far = 0.0
+        for q in np.array([p for face in ref[name] for p in face], float):
+            near = np.flatnonzero(((lo - 0.1 <= q) & (hi + 0.1 >= q)).all(axis=1))
+            far = max(far, min(nearest(S[i], q) for i in near) * 10)
+        check(f"Alias 2027.1, {name}: one surface per face, the recorded points", len(S) == len(c[1]) and far < limit[name], len(S), f"{far:.5f} mm")
 
 
 def main():
@@ -146,6 +221,7 @@ def main():
     check("... needless knots taken out where all of it was regular", any(s[4].shape == (6, 6, 3) for s in one), [s[4].shape for s in one])
     r = sn.convert(V, F, smooth_corners=True, tol=1e-3)
     check("round corners", r["over"] == 0 and r["kind"].count("fit") == 4)
+    alias()
     print("failed:" if BAD else "all passed", *BAD)
     return len(BAD)
 

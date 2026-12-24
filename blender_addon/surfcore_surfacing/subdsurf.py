@@ -17,6 +17,8 @@ from bpy.props import BoolProperty, FloatProperty, IntProperty, StringProperty
 TOOL = "SUBDNURBS"
 MARKS = "sc_settled"                # face attribute: the number of the settled area a face belongs to (subdsettle.py)
 SETTLED_KEY = "sc_settled"          # on a surface: {"mesh", "id"} of its area
+ROW = "sc_align_row"                # face attribute: a row of faces beyond a border, there for its curvature only (subdalign.py)
+OUTER = "sc_outer"                  # face attribute: 1 for the hidden row outside a border (srfsubdiv.py), no part of the surface
 PATTERN_KEY = "sc_subdiv"           # on the mesh: which faces a run subdivided again {run: {"cage": key, "again": lists}}
 
 
@@ -87,11 +89,14 @@ def _read(me, M, use_creases):
             c = np.empty(len(me.vertices))
             a.data.foreach_get("value", c)
             corners = 10.0 * c ** 2 if (c > 0).any() else None
-    settled = np.zeros(len(polys), dtype=np.int32)
-    a = me.attributes.get(MARKS)
-    if a is not None and a.domain == 'FACE' and a.data_type == 'INT' and len(a.data) == len(settled):
-        a.data.foreach_get("value", settled)
-    return {"V": V, "polys": polys, "creases": creases, "corners": corners, "marks": settled}
+    marks = {}
+    for name in (MARKS, OUTER, ROW):
+        x = marks[name] = np.zeros(len(polys), dtype=np.int32)
+        a = me.attributes.get(name)
+        if a is not None and a.domain == 'FACE' and a.data_type == 'INT' and len(a.data) == len(x):
+            a.data.foreach_get("value", x)
+    return {"V": V, "polys": polys, "creases": creases, "corners": corners, "marks": marks[MARKS], "outer": marks[OUTER] > 0,
+            "strip": marks[ROW] > 0}
 
 
 def _faces_key(c, spec):
@@ -105,7 +110,10 @@ def _faces_key(c, spec):
         h.update(np.asarray(c["corners"]).tobytes())
     if spec.get("mark"):
         h.update((c["marks"] == spec["mark"]).tobytes())
-    h.update(json.dumps([c["smooth"], spec.get("faces"), spec["tolerance"], spec["angle"], spec["levels"]]).encode())
+    if c["outer"].any():
+        h.update(c["outer"].tobytes())
+    h.update(json.dumps([c["smooth"], spec.get("faces"), spec["tolerance"], spec["angle"], spec["levels"]]
+                        + (["each"] if spec.get("each") else [])).encode())
     return h.hexdigest()
 
 
@@ -139,10 +147,17 @@ def result(spec):
         picked = picked[picked < len(c["polys"])]
         if not len(picked):
             raise ValueError("the picked faces are gone")
+    elif c["strip"].any():                                      # (the whole mesh: without the rows of Subdiv Align Surface)
+        picked = np.flatnonzero(~c["strip"])
+    if c["outer"].any():
+        picked = np.arange(len(c["polys"])) if picked is None else picked
+        picked = picked[~c["outer"][picked]]
+        if not len(picked):
+            raise ValueError("only faces of the hidden outer row are picked")
     pattern = _patterns(ob).get(str(spec.get("batch")))
     again = pattern["again"] if pattern and pattern["cage"] == kf else None
     r = subdnurbs.convert(c["V"], c["polys"], c["creases"], c["corners"], c["smooth"], picked, spec["tolerance"], spec["angle"],
-                          spec["levels"], again=again)
+                          spec["levels"], again=again, each=bool(spec.get("each")))
     while len(_last) > 3:
         _last.pop(next(iter(_last)))
     _last[key] = r
@@ -246,6 +261,22 @@ def sync(o, spec, running):
     return mine
 
 
+def area_of(obs):
+    """The other surfaces that came out of the same runs as these (one Surface From Subdiv, one settled area); copies without
+    history and shells of copies count apart."""
+    def run(o):
+        spec = o.get("sc_build", "")
+        x = str(json.loads(spec).get("batch")) if '"SUBDNURBS"' in spec else o.get(SETTLED_KEY)
+        return (x, o.get("sc_shell")) if x else None
+    mine = {run(o) for o in obs} - {None}
+    return [o for o in bpy.data.objects if "sc_surface" in o and o not in obs and run(o) in mine] if mine else []
+
+
+def converted(obs):
+    """All of these surfaces came out of a cage (Surface From Subdiv, Settle Area)."""
+    return all('"SUBDNURBS"' in o.get("sc_build", "") or SETTLED_KEY in o for o in obs)
+
+
 def cages(context):
     """The picked meshes that are no NURBS cages or displays."""
     obs = [o for o in context.selected_objects if o.type == 'MESH'] or [context.active_object]
@@ -274,11 +305,13 @@ def convert_mesh(op, context, o, more, history):
     mm = mm_per_unit(context.scene)
     spec = {"tool": TOOL, "curves": [], "surfaces": [], "meshes": [o.name], "tolerance": op.tolerance, "angle": op.angle,
             "levels": op.levels, "batch": _run_number(), **more}
+    if getattr(op, "per_face", False):
+        spec["each"] = True                                     # (histories without it: the largest rectangles, as made)
     r, kf = result(spec)
-    new = [make_or_update(None, {**spec, "piece": i}, "subdiv_srf", list(o.users_collection)) for i in range(len(r["surfaces"]))]
-    if history:
+    if history:                                                 # (first: their history may run while they are made)
         remember(o, spec, r, kf)
-    else:
+    new = [make_or_update(None, {**spec, "piece": i}, "subdiv_srf", list(o.users_collection)) for i in range(len(r["surfaces"]))]
+    if not history:
         for s in new:
             del s[BUILD_KEY]
     n, k = r["kind"].count("exact"), r["kind"].count("fit")
@@ -313,6 +346,9 @@ class SURFCORE_OT_surface_from_subdiv(bpy.types.Operator):
                          description="Star points: largest angle between neighbouring surfaces, in degrees")
     levels: IntProperty(name="Subdivide", default=3, min=0, max=5,
                         description="How often the faces at a star point may be subdivided to keep the tolerances")
+    per_face: BoolProperty(name="One Surface per Face", default=True,
+                           description="As Alias: every face of the cage gives its own surface; off: neighbouring faces are gathered "
+                                       "into the largest rectangles, one surface with a span per face (fewer surfaces, the same shape)")
     keep_original: BoolProperty(name="Keep Original", default=True, description="The mesh stays; off: it is hidden")
     create_history: BoolProperty(name="Create History", default=True, description="The surfaces follow the mesh")
     sc_edit_mode = True                 # starts from Edit Mode too, with the faces selected there
@@ -321,11 +357,15 @@ class SURFCORE_OT_surface_from_subdiv(bpy.types.Operator):
 
     def draw(self, context):
         lay = self.layout
-        for p in ("tolerance", "angle", "levels", "keep_original", "create_history"):
+        for p in ("per_face", "tolerance", "angle", "levels", "keep_original", "create_history"):
             lay.prop(self, p)
 
     def execute(self, context):
         obs = cages(context)
+        if getattr(self, "sc_reopen", "") and not self.properties.is_property_set("per_face"):     # Query Edit: as it was made
+            b = bpy.data.objects.get(json.loads(self.sc_reopen).get("ob", ""))
+            if b is not None and "sc_build" in b:
+                self.per_face = bool(json.loads(b["sc_build"]).get("each"))
         if not obs:
             self.report({'WARNING'}, "Surface From Subdiv: pick a mesh first")
             return {'CANCELLED'}

@@ -16,7 +16,7 @@ exec("def _t(label, tool):\n    return (label, TOOL, {'tool': tool})\n" + body, 
 GROUPS = [("Pick", "PICK"), ("Transform", "TRANSFORM"), ("Curves", "CURVES"), ("Keypoint Curves", "KEYPOINT"),
           ("Blend Curves", "BLEND_CURVE"), ("Curve Edit", "CURVE_EDIT"), ("Object Edit", "OBJECT_EDIT"),
           ("Object Edit", "SYMMETRY_DISPLAY"),
-          ("Surfaces", "SURFACES"), ("Surface Edit", "SURFACE_EDIT"), ("Mesh", "MESH"),
+          ("Surfaces", "SURFACES"), ("Surface Edit", "SURFACE_EDIT"), ("Subdivision", "SUBDIVISION"), ("Mesh", "MESH"),
           ("Construction", "CONSTRUCTION"), ("Locators", "LOCATORS"), ("Evaluate", "EVALUATE")]
 
 cat = open(ROOT + "/docs/alias-tool-catalogue.md", encoding="utf-8").read()
@@ -63,7 +63,7 @@ ALIAS = {
     **{n: "Lattice Rig, Toggle" for n in ["Lattice Rig", "Toggle Lattice Engage State", "Split Lattice Edge"]},
     **{n: "Twist Rig / Bend Rig" for n in [                                              "Delete Lattice Edge", "Center Lattice Pivot", "Lattice Clear Selection", "Revert Lattice Rig", "Commit Lattice Rig",
                                               "Conform Rig"]},
-    "Pick Visible": "Pick Mask", "Soft Proportional Modification": "Soft Proportional Modification", "Proportional Mod": XFORM,
+    "Align": "Align (G0", "Pick Visible": "Pick Mask", "Soft Proportional Modification": "Soft Proportional Modification", "Proportional Mod": XFORM,
     "Move CV Normal": XFORM, "Set Pivot": XFORM, "Center Pivot": XFORM, "Zero Transforms": XFORM,
 }
 PICK_MODES = {"Nothing", "Object", "Component", "Template", "CV", "Hull", "Edge", "Face", "Face Loop", "Curve on Surface", "Cloud",

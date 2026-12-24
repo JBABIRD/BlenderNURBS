@@ -55,7 +55,7 @@ HISTORY_KEYS = ("sc_build", "sc_tool", "sc_sblend", "sc_corner", "sc_align", "sc
                 "sc_suspended")
 # where the names of an object's inputs are written
 INPUT_KEYS = ("sc_build", "sc_sblend", "sc_corner", "sc_align", "sc_blend", "sc_trim_history", "sc_stitch",
-              "sc_symmodel", "sc_symalign", "sc_instance")
+              "sc_symmodel", "sc_symalign", "sc_instance", "sc_subd_align")
 INSTANCE_KEY = "sc_instance"           # Duplicate Object's Geometry Type Instance: {"of": the original's name}
 INSTANCE_GROUP = "Surfcore Instance"
 
@@ -124,7 +124,7 @@ def dependency_map():
 LINK_TOOLS = {"sc_sblend": "surfcore.blend_surface", "sc_corner": "surfcore.corner_fill", "sc_align": "surfcore.align",
               "sc_blend": "surfcore.blend_curve", "sc_trim_history": "surfcore.trim", "sc_trim_tool": "surfcore.trim",
               "sc_stitch": "surfcore.stitch_seam", "sc_symmodel": "surfcore.symmetric_modeling",
-              "sc_symalign": "surfcore.symmetry_align"}
+              "sc_symalign": "surfcore.symmetry_align", "sc_subd_align": "surfcore.subdiv_align_surface"}
 # Alias' type names in "Construction history of type '...' removed" where they are not the tool's name without spaces
 ALIAS_TYPES = {"sc_softmod": "SoftMod"}                  # (recorded in Alias 2027.1, alias_check/DELETE_HISTORY_2027.md)
 
@@ -143,6 +143,8 @@ def history_found(o):
     found += [k for k in (symmodel.KEY, symmodel.ALIGN_KEY) if k in o or k + "_cv" in o]
     if softmod.KEY in o:
         found.append("sc_softmod")
+    if "sc_subd_align" in o:                             # Subdiv Align Curve / Surface
+        found.append("sc_subd_align")
     if rigrecord.KEY in o:                               # Twist, Bend, Conform Rig, Object Editor: what Query Edit opens
         found.append(rigrecord.KEY)
     return found
@@ -150,7 +152,7 @@ def history_found(o):
 
 def delete_history(obs):
     """Delete Construction History: the history keys taken off `obs` (the shapes stay). Returns {name: [what went]}."""
-    from . import rigrecord, softmod, symmodel
+    from . import rigrecord, softmod, subdalign, symmodel
     done = {}
     for o in obs:
         found = history_found(o)
@@ -167,6 +169,8 @@ def delete_history(obs):
             gone.append("sc_symmodel")
         if softmod.drop(o):
             gone.append("sc_softmod")
+        if subdalign.drop(o):
+            gone.append(subdalign.KEY)
         if rigrecord.KEY in o:
             rigrecord.drop(o)
             gone.append(rigrecord.KEY)

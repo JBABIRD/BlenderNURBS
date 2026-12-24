@@ -276,6 +276,12 @@ SURFACE_EDIT = [
     ("NURBS to Bezier", "surfcore.to_bezier", {}),
 ]
 
+SUBDIVISION = [
+    ("Subdiv Align Curve", "surfcore.subdiv_align_curve", {}),
+    ("Subdiv Align Surface", "surfcore.subdiv_align_surface", {}),
+    ("NURBS to Subdiv", "surfcore.nurbs_to_subdiv", {}),
+]
+
 MESH = [
     ("NURBS to Mesh", "surfcore.nurbs_to_mesh", {}),
     ("Cloud to Mesh", "surfcore.cloud_to_mesh", {}),
@@ -523,7 +529,10 @@ ALIAS_IDS["Square"] = "Square"
 ALIAS_IDS["Stretch"] = "Stretch"
 ALIAS_IDS["SurfaceChain"] = "Pick Chain"
 ALIAS_IDS["SurfaceFromMesh"] = "Surface From Mesh"
+ALIAS_IDS["SurfaceToSubdiv"] = "NURBS to Subdiv"
 ALIAS_IDS["SubdivToNurbs"] = "Surface From Subdiv"
+ALIAS_IDS["SubdivAlignCurve"] = "Subdiv Align Curve"
+ALIAS_IDS["SubdivAlignSrf"] = "Subdiv Align Surface"
 ALIAS_IDS["SymmetricFillet"] = "Symmetric Fillet"
 ALIAS_IDS["Text"] = "Text..."
 ALIAS_IDS["ToggleCP"] = "Toggle Construction Plane"
@@ -531,6 +540,16 @@ ALIAS_IDS["TransformCurve"] = "Transform Curve"
 ALIAS_IDS["TrimConvert"] = "Trim Convert"
 ALIAS_IDS["Untrim"] = "Untrim"
 ALIAS_IDS["VariableSurfaceOffset"] = "Variable Surface Offset"
+ALIAS_IDS.update({
+    "PickReference": "Pick Reference", "HullEdge": "Edge", "HullFace": "Face", "HullFaceLoop": "Face Loop", "CloudPick": "Cloud",
+    "AllObjLights": "All Objects/Lights", "PickByShader": "Pick by Shader", "PickByLayer": "Pick by Layer", "ObjectEditor": "Object Editor",
+    "StitchAndSeam": "Stitch And Seam", "BlendCurveAddPoints": "Blend Curve Add Points", "BlendCurveMakeMaster": "Blend Pt Make Master",
+    "BlendCurveToggleLoc": "Blend Constraint Interp Location", "BlendCurveToggleXYZ": "Blend Constraint Interp Direction",
+    "BlendCurveDirectionRay": "Blend Constraint Directed", "BlendCurveDirectionParallel": "Blend Constraint Parallel",
+    # (Alias opens a toolbox there; here the rig's tool starts)
+    "TransformerRigToolbox": "Transformer Rig", "LatticeRigToolbox": "Lattice Rig", "TwistRigToolbox": "Twist Rig",
+    "BendRigToolbox": "Bend Rig", "ConformRigToolbox": "Conform Rig",
+})
 PRIMITIVE_IDS = {"Sphere": "SPHERE", "Torus": "TORUS", "Cylinder": "CYLINDER", "Cone": "CONE", "Cube": "CUBE",
                  "Plane": "PLANE"}
 ALL_TABLES = ()       # filled below
@@ -558,6 +577,7 @@ class SURFCORE_OT_alias_dispatch(bpy.types.Operator):
     bl_idname = "surfcore.alias_dispatch"
     bl_label = "Alias Tool"
     name: bpy.props.StringProperty()
+    options: bpy.props.StringProperty(options={'HIDDEN', 'SKIP_SAVE'}, description="Option values to start with (JSON)")
 
     def execute(self, context):
         kind = _picked_kind(context) or "SURFACE"
@@ -569,6 +589,8 @@ class SURFCORE_OT_alias_dispatch(bpy.types.Operator):
                     return {'CANCELLED'}
                 op, props = pick
                 mod, fn = op.split(".")
+                if self.options:
+                    props = {**props, **json.loads(self.options)}
                 return getattr(getattr(bpy.ops, mod), fn)('INVOKE_DEFAULT', **props)
         return {'CANCELLED'}
 
@@ -587,57 +609,58 @@ def _picked_kind(context):
     return "SURFACE" if "SURFACE" in kinds else ("CURVE" if "CURVE" in kinds else None)
 
 
-# Alias' short names (those under its palette icons), for buttons too narrow for the whole name; the last eight are Surfcore's own
+# Alias' short names (those under its palette icons), for buttons too narrow for the whole name;
+# written with capitals like the whole names (user request 2026-12-24; Alias has them in small letters); the last eight are Surfcore's own
 SHORT = {
-    "Edit Comment": "edcmt", "Component": "comp", "Template": "tmpl", "Selection Set": "selset", "Pick Reference": "ref", "Edit Point": "edit", "Blend Point": "blend",
-    "Face Loop": "facel", "Subdiv Edge Loop": "sel", "Subdiv Loop From Edge": "slfe", "Curve on Surface": "cos", "All Objects/Lights": "all",
-    "Pick by Shader": "byshdr", "Pick by Layer": "bylyr", "Surfaces": "rmsrf", "Pick Visible": "vis", "Pick Chain": "chain",
-    "Grow Current Selection": "grow", "Shrink Current Selection": "shrink", "Non-p Scale": "np scl", "Transform": "transfrm",
-    "Transform CV": "xfrmcv", "Soft Proportional Modification": "sfmod", "Proportional Mod": "p mod", "Move CV Normal": "cvnorm",
-    "Rotational Scale": "rot scl", "Set Pivot": "pivot", "Center Pivot": "cn pvt", "Set Local Axes": "lcl axs", "Zero Transforms": "zero",
-    "Path Array": "ptharr", "Surface Array": "srfarr", "New CV Curve": "cv crv", "New Edit Point Curve": "ep crv", "New Sketch Curve": "sk crv",
-    "Curve Fillet": "crvfil", "Freeform Curve Blend": "ffcbln", "New Curve on Surface": "nw cos", "Curve & COS Offset": "crvoff",
-    "Circular Arc": "circ", "Rectangle": "rect", "Arc (three Point)": "arc3pt", "Arc (two Point)": "arc2pt", "Arc Tangent to Curve": "arc tan",
-    "Concentric Arc": "arc con", "Polyline": "poly", "Parallel Line": "para", "Line at Angle": "ang", "Line Tangent to Curve": "lntan",
-    "Line Tangent From/to Curve": "lntanf", "Line Perpendicular": "lnperp", "Line-arc": "arc", "Break Curve at Keypoint": "break",
-    "Join Curves": "join", "Drag Keypoints": "drag", "Blend Curve Create": "new", "Blend Curve Edit": "edit",
-    "Blend Curve Shape Type Relaxed": "relax", "Blend Curve Shape Type Tight": "tight", "Blend Curve Chord": "chord",
-    "Blend Curve Uniform": "uniform", "Blend Constraint Dissociate": "detach", "Blend Pt Make Master": "mk mstr", "Blend Curve Add Points": "pt add",
-    "Blend Constraint Interp Location": "pt loc", "Blend Constraint Interp Direction": "pt xyz", "Blend Constraint Directed": "pt ray",
-    "Blend Constraint Parallel": "parallel", "Blend Curve Planarize": "planariz", "Duplicate Curve": "dupl", "Combine Curves": "cbcrv",
-    "Add Points": "addpts", "Transform Curve": "xfcrv", "Break Curve at Inflections": "brk inf", "Rebuild Curve": "rebcrv",
-    "Project Tangent": "prjtan", "Curve Planarize": "crvplnr", "Curve & COS Trim": "crvtrm", "Curve Section": "crvsct", "Fit Curve": "fit crv",
-    "Sort Sections": "srtsct", "Reverse Curve": "revcrv", "Symmetric Modeling": "symm", "Symmetry Plane Align": "symaln", "Query Edit": "qryed",
-    "Patch Precision": "ptprec", "Feature Modifier": "ftmod", "Object Editor": "objed", "Lattice Rig": "lattice", "Toggle Lattice Engage State": "engage", "Split Lattice Edge": "split",
-    "Delete Lattice Edge": "delete", "Center Lattice Pivot": "pivot", "Lattice Clear Selection": "clear", "Twist Rig": "twist", "Bend Rig": "bend", "Conform Rig": "cnfrm", "Set Planar": "planar", "Rail Surface": "rail",
-    "Multi Blend": "mtblnd", "Surface Fillet": "srfillet", "Symmetric Fillet": "symflt", "Bridge Fillet": "brgflt", "Freeform Blend": "ffblnd",
-    "Profile Blend": "prfblnd", "Fillet Flange": "filflan", "Tube Flange": "tbflan", "Tubular Offset": "tuboff", "Panel Gap": "pnlgap",
-    "Multi-Surface Draft": "msdrft", "Combine Surfaces": "cmbsrf", "Ball Corner": "ballcrn", "Corner Blend": "crnblnd", "Stitch And Seam": "stnsm",
-    "Surface From Mesh": "srfmsh", "Surface From Subdiv": "srfsub", "Settle Area": "settle", "Take Back Area": "tkback",
-    "Surface Offset": "srfoff", "Variable Surface Offset": "varoff", "Accelerated Surface": "accsrf",
-    "Intersect": "isect", "Geometry Mapping": "gomap", "Trim Surface": "trim", "Trim Convert": "trmcvt", "Shell Stitch": "stch",
-    "Shell Unstitch": "unstch", "Shell Subtract": "sh sub", "Shell Intersect": "sh int", "Shell Union": "sh un", "Planarize Hull": "plhull",
-    "Rebuild Surface": "rebsrf", "Fit Scan": "fitscn", "Refit Surfaces": "refsrf", "Set Visual Surface Orientation": "visnrm",
-    "Set Geometric Surface Orientation": "geonrm", "Unify Surface Orientation": "unifor", "Reverse Visual Surface Orientation": "revor",
-    "Reverse Surface UV": "revuv", "NURBS to Bezier": "ntb", "NURBS to Mesh": "nrbtm", "Cloud to Mesh": "cldtm", "Displacement Map to Mesh": "dsptm",
-    "Subdiv to Mesh": "subdtm", "Mesh Subset": "msbset", "Mesh Merge": "mmerg", "Mesh Cut": "mcut", "Mesh Project Curve": "mpjcrv",
-    "Mesh Project Normal": "mpjnrm", "Mesh Intersect": "misct", "Mesh Extract Theoretical Intersection": "mtheor", "Mesh Boundaries": "mbndr",
-    "Mesh Smooth": "msmth", "Mesh Reduce": "mredu", "Mesh Hole Fill": "mhole", "Mesh Bridge": "mbridg", "Mesh Weld Vertices": "mweld",
-    "Mesh Repair": "mrepr", "Mesh Collar": "mcoll", "Mesh Offset": "moff", "Mesh Stitch": "mstch", "Reverse Mesh Orientation": "revmsh",
-    "Mesh Positioning": "mpos", "Mesh Edge Reconstruct": "medge", "Mesh Patch": "mptch", "Set Construction Plane": "set cp",
-    "Toggle Construction Plane": "tg cp", "Grid Preset": "preset", "Move Locator": "mvloc", "Annotate": "annot", "Distance": "dist",
-    "Diameter": "diam", "Arc Length": "arc", "Closest Point": "cls pt", "Deviation": "dev", "Curve to Curve": "crvcrv",
-    "Surface to Surface": "srfsrf", "Curve to Surface": "crvsrf", "Mesh to Surface": "mshsrf", "Object to Plane": "objpln", "Angular Deviation": "angdev", "Deviation Table": "dvtbl",
-    "Curve Curvature": "crvcvtr", "Gap Check": "gapchk", "Surface Continuity": "srfcon", "Curve Continuity": "crvcon", "Highlights": "highlt",
-    "Curvature": "crvatr", "Contour": "contur", "Horizon": "hrzon", "Dynamic Section": "dynsec", "Cross Section Editor": "xsedit", "Min/Max Curvature": "mxcrv", "Mass Properties": "mass", "Check Model": "ckmod",
-    "Deviation Map": "dvmap", "Contact Analysis": "cntct", "Dynamic Measurement": "dynms", "Visual Clip": "visclip", "Extend Free": "extfree", "Revert Lattice Rig": "revert",
-    "Commit Lattice Rig": "commit", "Mirror Display": "mirdsp", "Wheel Instances": "wheel", "Make Real Surfaces": "mkreal", "Mirrored Copy": "mircpy",
-    "4 Point Surface": "4ptsrf", "Transformer Rig": "xfrig", "Add Flexible Targets": "flex", "Add Rigid Targets": "rigid",
-    "Add Free Modifiers": "freemod", "Add Predefined Modifiers": "predef", "Add Constraints": "constr", "Add Clampers": "clamp",
-    "Remove From Rig": "remove", "Revert Transformer Rig": "trrevert", "Commit Transformer Rig": "trcommit",
+    "Edit Comment": "Edcmt", "Component": "Comp", "Template": "Tmpl", "Selection Set": "Selset", "Pick Reference": "Ref", "Edit Point": "Edit", "Blend Point": "Blend",
+    "Face Loop": "Facel", "Subdiv Edge Loop": "Sel", "Subdiv Loop From Edge": "Slfe", "Curve on Surface": "COS", "All Objects/Lights": "All",
+    "Pick by Shader": "Byshdr", "Pick by Layer": "Bylyr", "Surfaces": "Rmsrf", "Pick Visible": "Vis", "Pick Chain": "Chain",
+    "Grow Current Selection": "Grow", "Shrink Current Selection": "Shrink", "Non-p Scale": "Np Scl", "Transform": "Transfrm",
+    "Transform CV": "Xfrmcv", "Soft Proportional Modification": "Sfmod", "Proportional Mod": "P Mod", "Move CV Normal": "Cvnorm",
+    "Rotational Scale": "Rot Scl", "Set Pivot": "Pivot", "Center Pivot": "Cn Pvt", "Set Local Axes": "Lcl Axs", "Zero Transforms": "Zero",
+    "Path Array": "Ptharr", "Surface Array": "Srfarr", "New CV Curve": "CV Crv", "New Edit Point Curve": "EP Crv", "New Sketch Curve": "Sk Crv",
+    "Curve Fillet": "Crvfil", "Freeform Curve Blend": "Ffcbln", "New Curve on Surface": "Nw COS", "Curve & COS Offset": "Crvoff",
+    "Circular Arc": "Circ", "Rectangle": "Rect", "Arc (three Point)": "Arc3pt", "Arc (two Point)": "Arc2pt", "Arc Tangent to Curve": "Arc Tan",
+    "Concentric Arc": "Arc Con", "Polyline": "Poly", "Parallel Line": "Para", "Line at Angle": "Ang", "Line Tangent to Curve": "Lntan",
+    "Line Tangent From/to Curve": "Lntanf", "Line Perpendicular": "Lnperp", "Line-arc": "Arc", "Break Curve at Keypoint": "Break",
+    "Join Curves": "Join", "Drag Keypoints": "Drag", "Blend Curve Create": "New", "Blend Curve Edit": "Edit",
+    "Blend Curve Shape Type Relaxed": "Relax", "Blend Curve Shape Type Tight": "Tight", "Blend Curve Chord": "Chord",
+    "Blend Curve Uniform": "Uniform", "Blend Constraint Dissociate": "Detach", "Blend Pt Make Master": "Mk Mstr", "Blend Curve Add Points": "Pt Add",
+    "Blend Constraint Interp Location": "Pt Loc", "Blend Constraint Interp Direction": "Pt Xyz", "Blend Constraint Directed": "Pt Ray",
+    "Blend Constraint Parallel": "Parallel", "Blend Curve Planarize": "Planariz", "Duplicate Curve": "Dupl", "Combine Curves": "Cbcrv",
+    "Add Points": "Addpts", "Transform Curve": "Xfcrv", "Break Curve at Inflections": "Brk Inf", "Rebuild Curve": "Rebcrv",
+    "Project Tangent": "Prjtan", "Curve Planarize": "Crvplnr", "Curve & COS Trim": "Crvtrm", "Curve Section": "Crvsct", "Fit Curve": "Fit Crv",
+    "Sort Sections": "Srtsct", "Reverse Curve": "Revcrv", "Symmetric Modeling": "Symm", "Symmetry Plane Align": "Symaln", "Query Edit": "Qryed",
+    "Patch Precision": "Ptprec", "Feature Modifier": "Ftmod", "Object Editor": "Objed", "Lattice Rig": "Lattice", "Toggle Lattice Engage State": "Engage", "Split Lattice Edge": "Split",
+    "Delete Lattice Edge": "Delete", "Center Lattice Pivot": "Pivot", "Lattice Clear Selection": "Clear", "Twist Rig": "Twist", "Bend Rig": "Bend", "Conform Rig": "Cnfrm", "Set Planar": "Planar", "Rail Surface": "Rail",
+    "Multi Blend": "Mtblnd", "Surface Fillet": "Srfillet", "Symmetric Fillet": "Symflt", "Bridge Fillet": "Brgflt", "Freeform Blend": "Ffblnd",
+    "Profile Blend": "Prfblnd", "Fillet Flange": "Filflan", "Tube Flange": "Tbflan", "Tubular Offset": "Tuboff", "Panel Gap": "Pnlgap",
+    "Multi-Surface Draft": "Msdrft", "Combine Surfaces": "Cmbsrf", "Ball Corner": "Ballcrn", "Corner Blend": "Crnblnd", "Stitch And Seam": "Stnsm",
+    "Surface From Mesh": "Srfmsh", "Surface From Subdiv": "Srfsub", "NURBS to Subdiv": "Nrbtsd", "Settle Area": "Settle", "Take Back Area": "Tkback", "Subdiv Align Curve": "Alignc", "Subdiv Align Surface": "Aligns",
+    "Surface Offset": "Srfoff", "Variable Surface Offset": "Varoff", "Accelerated Surface": "Accsrf",
+    "Intersect": "Isect", "Geometry Mapping": "Gomap", "Trim Surface": "Trim", "Trim Convert": "Trmcvt", "Shell Stitch": "Stch",
+    "Shell Unstitch": "Unstch", "Shell Subtract": "Sh Sub", "Shell Intersect": "Sh Int", "Shell Union": "Sh Un", "Planarize Hull": "Plhull",
+    "Rebuild Surface": "Rebsrf", "Fit Scan": "Fitscn", "Refit Surfaces": "Refsrf", "Set Visual Surface Orientation": "Visnrm",
+    "Set Geometric Surface Orientation": "Geonrm", "Unify Surface Orientation": "Unifor", "Reverse Visual Surface Orientation": "Revor",
+    "Reverse Surface UV": "Revuv", "NURBS to Bezier": "Ntb", "NURBS to Mesh": "Nrbtm", "Cloud to Mesh": "Cldtm", "Displacement Map to Mesh": "Dsptm",
+    "Subdiv to Mesh": "Subdtm", "Mesh Subset": "Msbset", "Mesh Merge": "Mmerg", "Mesh Cut": "Mcut", "Mesh Project Curve": "Mpjcrv",
+    "Mesh Project Normal": "Mpjnrm", "Mesh Intersect": "Misct", "Mesh Extract Theoretical Intersection": "Mtheor", "Mesh Boundaries": "Mbndr",
+    "Mesh Smooth": "Msmth", "Mesh Reduce": "Mredu", "Mesh Hole Fill": "Mhole", "Mesh Bridge": "Mbridg", "Mesh Weld Vertices": "Mweld",
+    "Mesh Repair": "Mrepr", "Mesh Collar": "Mcoll", "Mesh Offset": "Moff", "Mesh Stitch": "Mstch", "Reverse Mesh Orientation": "Revmsh",
+    "Mesh Positioning": "Mpos", "Mesh Edge Reconstruct": "Medge", "Mesh Patch": "Mptch", "Set Construction Plane": "Set CP",
+    "Toggle Construction Plane": "Tg CP", "Grid Preset": "Preset", "Move Locator": "Mvloc", "Annotate": "Annot", "Distance": "Dist",
+    "Diameter": "Diam", "Arc Length": "Arc", "Closest Point": "Cls Pt", "Deviation": "Dev", "Curve to Curve": "Crvcrv",
+    "Surface to Surface": "Srfsrf", "Curve to Surface": "Crvsrf", "Mesh to Surface": "Mshsrf", "Object to Plane": "Objpln", "Angular Deviation": "Angdev", "Deviation Table": "Dvtbl",
+    "Curve Curvature": "Crvcvtr", "Gap Check": "Gapchk", "Surface Continuity": "Srfcon", "Curve Continuity": "Crvcon", "Highlights": "Highlt",
+    "Curvature": "Crvatr", "Contour": "Contur", "Horizon": "Hrzon", "Dynamic Section": "Dynsec", "Cross Section Editor": "Xsedit", "Min/Max Curvature": "Mxcrv", "Mass Properties": "Mass", "Check Model": "Ckmod",
+    "Deviation Map": "Dvmap", "Contact Analysis": "Cntct", "Dynamic Measurement": "Dynms", "Visual Clip": "Visclip", "Extend Free": "Extfree", "Revert Lattice Rig": "Revert",
+    "Commit Lattice Rig": "Commit", "Mirror Display": "Mirdsp", "Wheel Instances": "Wheel", "Make Real Surfaces": "Mkreal", "Mirrored Copy": "Mircpy",
+    "4 Point Surface": "4Ptsrf", "Transformer Rig": "Xfrig", "Add Flexible Targets": "Flex", "Add Rigid Targets": "Rigid",
+    "Add Free Modifiers": "Freemod", "Add Predefined Modifiers": "Predef", "Add Constraints": "Constr", "Add Clampers": "Clamp",
+    "Remove From Rig": "Remove", "Revert Transformer Rig": "Trrevert", "Commit Transformer Rig": "Trcommit",
 }
-SHORT.update({f"Blend Constraint G{_g}": f"pt G{_g}" for _g in range(5)})
-SHORT.update({f"Blend Curve Degree {_d}": f"deg {_d}" for _d in (1, 2, 3, 5, 7)})
+SHORT.update({f"Blend Constraint G{_g}": f"Pt G{_g}" for _g in range(5)})
+SHORT.update({f"Blend Curve Degree {_d}": f"Deg {_d}" for _d in (1, 2, 3, 5, 7)})
 _widths = {}
 
 
@@ -850,6 +873,12 @@ class TabSurfaceEdit(_Tab):
     entries = SURFACE_EDIT
 
 
+class TabSubdivision(_Tab):
+    bl_label = "Subdivision"
+    tab = "subdivision"
+    entries = SUBDIVISION
+
+
 class TabMesh(_Tab):
     bl_label = "Mesh"
     tab = "mesh"
@@ -1054,13 +1083,13 @@ class TabSettings(_Tab):
 
 
 ALL_TABLES = (PICK, TRANSFORM, CURVES, KEYPOINT, BLEND_CURVE, CURVE_EDIT, OBJECT_EDIT, SYMMETRY_DISPLAY,
-              SURFACES, SURFACE_EDIT,
+              SURFACES, SURFACE_EDIT, SUBDIVISION,
               MESH, CONSTRUCTION, LOCATORS, EVALUATE)
 
 TabCurves.children = (TabKeypoint, TabBlendCurve)
 
 # Alias' palette order
-TABS = (TabPick, TabTransform, TabCurves, TabCurveEdit, TabObjectEdit, TabSurfaces, TabSurfaceEdit, TabMesh,
+TABS = (TabPick, TabTransform, TabCurves, TabCurveEdit, TabObjectEdit, TabSurfaces, TabSurfaceEdit, TabSubdivision, TabMesh,
         TabConstruction, TabLocators, TabEvaluate, TabSettings)
 _ALL_TABS = TABS + (TabKeypoint, TabBlendCurve)
 _TOP = tuple(t.tab for t in TABS)

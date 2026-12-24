@@ -46,6 +46,13 @@ def _seg_dist(p, a, b):
     return float(np.linalg.norm(a + ab * t - p)), t
 
 
+def _turns(a, b, c, eps):
+    """A corner of more than 10 degrees at b."""
+    d1, d2 = b - a, c - b
+    n1, n2 = float(np.linalg.norm(d1)), float(np.linalg.norm(d2))
+    return n1 > eps and n2 > eps and float(d1 @ d2) < math.cos(math.radians(10.0)) * n1 * n2
+
+
 def _douglas_peucker(P, keep, eps):
     """Indices of P to keep (first, last and every index in keep always)."""
     n = len(P)
@@ -167,7 +174,7 @@ def build(face_loops, evaluate, tol, diag=None):
         for k in range(m):
             a, b = uv[k], uv[(k + 1) % m]
             L = float(np.linalg.norm(Pm[k] - P0[k]) + np.linalg.norm(P0[(k + 1) % m] - Pm[k]))
-            n = int(min(200, max(1, math.ceil(L / h))))
+            n = int(min(4000, max(1, math.ceil(L / h))))
             for j in range(n):
                 U.append(a + (b - a) * (j / n))
                 orig.append(j == 0)
@@ -241,6 +248,8 @@ def build(face_loops, evaluate, tol, diag=None):
             cntk += 1
         return g
 
+    # the loops' corners: a neighbour that ends beside a longer edge ends at one of its own
+    corners = [[L.P[j] for j in range(L.n) if L.orig[j] and _turns(L.P[j - 1], L.P[j], L.P[(j + 1) % L.n], eps0)] for L in loops]
     inserts = {}                                    # loop -> [(segment, t, uv, P, A, B)]
     for gi, L in enumerate(loops):
         n = L.n
@@ -257,13 +266,34 @@ def build(face_loops, evaluate, tol, diag=None):
                 else:
                     uv = L.U[ib] + (L.U[ic] - L.U[ib]) * (s - 1.0)
                 return uv
-            if L.orig[ib]:
-                d1, d2 = L.P[ib] - L.P[ia], L.P[ic] - L.P[ib]
-                n1, n2 = float(np.linalg.norm(d1)), float(np.linalg.norm(d2))
-                if n1 > eps0 and n2 > eps0 and float(d1 @ d2) < math.cos(math.radians(10.0)) * n1 * n2:
-                    continue                        # a corner of the loop itself: the cut stays on it
+            if L.orig[ib] and _turns(L.P[ia], L.P[ib], L.P[ic], eps0):
+                continue                            # a corner of the loop itself: the cut stays on it
             if gi in (A, B):
                 continue                            # along its own loop (a seam): nothing to refine against
+            # at the corner of the neighbour that ends here
+            way, best = L.P[ic] - L.P[ia], None
+            for t in (A, B):
+                for c in corners[t] if isinstance(t, int) else ():
+                    if (float((L.P[ia] - c) @ way) >= 0 or float((L.P[ic] - c) @ way) <= 0
+                            or np.linalg.norm(c - L.P[ib]) > np.linalg.norm(way) + tol):
+                        continue
+                    lo, hi = 0.0, 2.0
+                    for _ in range(50):
+                        mid = (lo + hi) / 2
+                        if float((ev(L.face, [tuple(at(mid))])[0][0] - c) @ way) < 0:
+                            lo = mid
+                        else:
+                            hi = mid
+                    s = (lo + hi) / 2
+                    d = float(np.linalg.norm(ev(L.face, [tuple(at(s))])[0][0] - c))
+                    if d <= tol and (best is None or d < best[0]):
+                        best = (d, s)
+            if best is not None:
+                s = best[1]
+                if abs(s - 1.0) >= 1e-9:
+                    uv = at(s)
+                    new_pts.append((ia if s < 1.0 else ib, s if s < 1.0 else s - 1.0, uv, ev(L.face, [tuple(uv)])[0][0], A, B))
+                continue
             if isinstance(A, int):
                 target, want_first = A, False
                 thr = max(3.0 * run_gap(L, (k - 1) % n, -1), 1e-10 * diag)
@@ -321,13 +351,50 @@ def build(face_loops, evaluate, tol, diag=None):
         L.U, L.P, L.orig = np.asarray(U), np.asarray(P), np.asarray(orig)
         L.lab, L.gap = lab, gap
 
+    # ---- a neighbour whose run starts and ends at one corner (a band closed round its seam, against a ring whose seam is
+    # elsewhere): cut there too
+    split = [[False] * L.n for L in loops]
+    more = []
+    for g2, L in enumerate(loops):
+        for k in range(L.n):
+            if L.lab[k - 1] != L.lab[k] and _turns(L.P[k - 1], L.P[k], L.P[(k + 1) % L.n], eps0):
+                more += [(g, L.P[k], g2) for g in (L.lab[k - 1], L.lab[k]) if isinstance(g, int) and g != g2]
+    for g, c, g2 in more:
+        L = loops[g]
+        n = L.n
+        if any((split[g][k] or L.lab[k - 1] != L.lab[k]) and np.linalg.norm(L.P[k] - c) <= tol for k in range(n)):
+            continue
+        near = [(_seg_dist(c, L.P[k], L.P[(k + 1) % n]), k) for k in range(n) if L.lab[k] == g2]
+        if not near or min(near)[0][0] > tol:
+            continue
+        (_d, t), k = min(near)
+        if t <= 1e-9 or t >= 1 - 1e-9:
+            k = (k + (t > 0.5)) % n
+            split[g][k] = True
+            L.orig[k] = True
+            continue
+        q0, q1, way = L.U[k], L.U[(k + 1) % n], L.P[(k + 1) % n] - L.P[k]
+        lo, hi = 0.0, 1.0
+        for _ in range(50):
+            mid = (lo + hi) / 2
+            if float((ev(L.face, [tuple(q0 + (q1 - q0) * mid)])[0][0] - c) @ way) < 0:
+                lo = mid
+            else:
+                hi = mid
+        uv = q0 + (q1 - q0) * ((lo + hi) / 2)
+        L.U, L.P = np.insert(L.U, k + 1, uv, axis=0), np.insert(L.P, k + 1, ev(L.face, [tuple(uv)])[0][0], axis=0)
+        L.orig = np.insert(L.orig, k + 1, True)
+        L.lab.insert(k + 1, L.lab[k])
+        L.gap.insert(k + 1, L.gap[k])
+        split[g].insert(k + 1, True)
+
     # ---- loops along one neighbour all the way round: start both at the same point
     for gi, L in enumerate(loops):
-        if len(set(map(str, L.lab))) != 1 or not isinstance(L.lab[0], int):
+        if any(split[gi]) or len(set(map(str, L.lab))) != 1 or not isinstance(L.lab[0], int):
             continue
         gj = L.lab[0]
         L2 = loops[gj]
-        if gj <= gi or len(set(map(str, L2.lab))) != 1 or L2.lab[0] != gi:
+        if gj <= gi or any(split[gj]) or len(set(map(str, L2.lab))) != 1 or L2.lab[0] != gi:
             continue
         p0 = L.P[0]
         best = (math.inf, 0, 0.0)
@@ -358,7 +425,7 @@ def build(face_loops, evaluate, tol, diag=None):
     runs = []                                       # dicts
     for gi, L in enumerate(loops):
         n = L.n
-        cuts = [k for k in range(n) if L.lab[k - 1] != L.lab[k]]
+        cuts = [k for k in range(n) if L.lab[k - 1] != L.lab[k] or split[gi][k]]
         if not cuts:
             spans = [(0, n)]                        # whole loop: P[0] .. P[0]
         else:

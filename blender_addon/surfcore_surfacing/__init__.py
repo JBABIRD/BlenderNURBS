@@ -56,11 +56,12 @@ from . import orient, visual
 from . import dynmeasure
 from . import construct
 from . import rigs
+from . import mmalias
 from . import mmedit
 from . import extendfree
 from . import navigate
 from . import zebra as zebra_shade
-from . import accelsurf, angdev, ballcorner, bendman, blendedit, cornerblend, cos, curveedit, diagnose, edges, editpoints, evaluate, fflange, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, stitchseam, subdsettle, subdsurf, filletradius, profileman, varoffman, twistman, latticerig, transformerrig, conformrig, surfedit, symfillet, transformcv, trimtool, tuboffset, units
+from . import accelsurf, angdev, ballcorner, bendman, blendedit, cornerblend, cos, curveedit, diagnose, edges, editpoints, evaluate, fflange, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, srfsubdiv, stitchseam, subdalign, subdsettle, subdsurf, filletradius, profileman, varoffman, twistman, latticerig, transformerrig, conformrig, surfedit, symfillet, transformcv, trimtool, tuboffset, units
 from . import featuremod, featman, objoffset, trimedge, objeditor, objeditman
 from . import softmod, symmodel, wrapcv, conformman, rigrecord, tubeman, draftman
 from . import planeman
@@ -1344,7 +1345,7 @@ def names_in_use():
     """Every name in the links and history specs of the file (one pass over the objects): a surface or curve whose name
     is not among them has nothing that follows it. Without it each changed object searched the whole file six times:
     an undo, which marks every object as changed, took 66 s with 3600 surfaces."""
-    keys = (LINK_KEY, SBLEND_KEY, CORNER_KEY, BLEND_KEY, surftools.BUILD_KEY, "sc_trim_history", "sc_stitch", "sc_cos", planeman.ON_CURVE)
+    keys = (LINK_KEY, SBLEND_KEY, CORNER_KEY, BLEND_KEY, surftools.BUILD_KEY, "sc_trim_history", "sc_stitch", "sc_cos", planeman.ON_CURVE, subdalign.KEY)
     names = set()
     for o in bpy.data.objects:
         if DISPLAY_KEY in o:                          # half of all objects, with none of these
@@ -1862,6 +1863,15 @@ def on_depsgraph_update(scene, depsgraph):
             follow(update_blends_from(planes), [], names_in_use())
         except Exception as e:
             print(f"surfcore: blend plane update failed: {e!r}")
+        finally:
+            _busy = False
+    cages = [o.name for o in updated if subdalign.KEY in o]
+    if cages and bpy.context.mode != 'EDIT_MESH':        # Subdiv Align Curve / Surface: a changed cage keeps to its targets
+        _busy = True
+        try:
+            follow_built(subdalign.lead([n for n in cages if not history.defer(n)]), names_in_use())
+        except Exception as e:
+            print(f"surfcore: border of {cages} failed: {e!r}")
         finally:
             _busy = False
     if others and bpy.context.mode != 'EDIT_MESH' and not history.suspended(scene):
@@ -2667,7 +2677,7 @@ class SURFCORE_OT_unlink(bpy.types.Operator):
     def poll(cls, context):
         ob = context.active_object
         return (is_surface(ob) and (LINK_KEY in ob or SBLEND_KEY in ob or CORNER_KEY in ob)) or \
-            (ob is not None and (symmodel.KEY in ob or symmodel.ALIGN_KEY in ob or softmod.KEY in ob or rigrecord.KEY in ob))
+            (ob is not None and (symmodel.KEY in ob or symmodel.ALIGN_KEY in ob or softmod.KEY in ob or rigrecord.KEY in ob or subdalign.KEY in ob))
 
     def execute(self, context):
         for k in (LINK_KEY, SBLEND_KEY, CORNER_KEY):
@@ -2676,6 +2686,7 @@ class SURFCORE_OT_unlink(bpy.types.Operator):
         symmodel.remove(context.active_object)
         softmod.drop(context.active_object)
         rigrecord.drop(context.active_object)
+        subdalign.drop(context.active_object)
         return {'FINISHED'}
 
 
@@ -2747,8 +2758,9 @@ class SURFCORE_AP_prefs(bpy.types.AddonPreferences):
         name="Alias preference file", subtype='FILE_PATH', default="",
         description="Your Alias 'User Profile.json'; empty = find it automatically")
     mm_set: bpy.props.StringProperty(
-        name="Marking menu set", default="Default_MMenus",
-        description="Name of the marking-menu set in that file (e.g. Default_MMenus, modeling_MMenus)")
+        name="Marking menu set", default="",
+        description="Name of the marking-menu set in that file (e.g. Default_MMenus, modeling_MMenus); empty = the set of "
+                    "the workspace in use in Alias")
     float_options: bpy.props.BoolProperty(
         name="Floating Tool Options", default=sys.platform == "win32",      # (only there it can be placed and sized)
         description="Show the options of the last Surfcore tool in a window of its own that floats over "
@@ -2832,6 +2844,8 @@ def register():
     meshfit.register()
     subdsurf.register()
     subdsettle.register()
+    srfsubdiv.register()
+    subdalign.register()
     panelgap.register()
     fflange.register()
     accelsurf.register()
@@ -2896,6 +2910,7 @@ def register():
     construct.register()
     rigs.register()
     mmedit.register()
+    mmalias.register()
     extendfree.register()
     layers.register()
     subdivpick.register()
@@ -2961,6 +2976,7 @@ def unregister():
     subdivpick.unregister()
     layers.unregister()
     extendfree.unregister()
+    mmalias.unregister()
     mmedit.unregister()
     rigs.unregister()
     construct.unregister()
@@ -3027,6 +3043,8 @@ def unregister():
     accelsurf.unregister()
     fflange.unregister()
     panelgap.unregister()
+    subdalign.unregister()
+    srfsubdiv.unregister()
     subdsettle.unregister()
     subdsurf.unregister()
     meshfit.unregister()

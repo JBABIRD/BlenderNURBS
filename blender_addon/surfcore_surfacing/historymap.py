@@ -17,7 +17,7 @@ TOOLS = {
     "OFFSET": "surface_offset", "OFFSETWALL": "surface_offset", "OFFSET_CURVE": "curve_offset", "OFFSET_CHAIN": "curve_offset",
     "PANELGAP": "panel_gap", "PLANAR": "set_planar", "PROFILE": "profile", "PROFILETOUCH": "profile",
     "PROFILEBLEND": "profile_blend", "RAIL": "rail", "REFIT": "refit_surfaces", "REVOLVE": "revolve", "SKIN": "skin",
-    "SQUARE": "square", "SRFMESH": "surface_from_mesh", "SUBDNURBS": "surface_from_subdiv", "SYMFILLET": "symmetric_fillet",
+    "SQUARE": "square", "SRFMESH": "surface_from_mesh", "SUBDNURBS": "surface_from_subdiv", "SRFSUBDIV": "nurbs_to_subdiv", "SYMFILLET": "symmetric_fillet",
     "SYMFILLETLINE": "symmetric_fillet_line", "TFLANGE": "tube_flange", "TRIM": "curve_trim", "TUBOFF": "tube",
     "TUBOFFCOS": "tube", "VAROFFSET": "variable_offset"}
 AXES = {"X": (1.0, 0.0, 0.0), "Y": (0.0, 1.0, 0.0), "Z": (0.0, 0.0, 1.0)}
@@ -343,7 +343,7 @@ SPECIAL = {
     "TUBOFF": _tubular, "TUBOFFCOS": _cos_offset, "OFFSET": _surface_offset, "OFFSETWALL": _surface_offset, "COMBINE": _combine,
     "SRFMESH": _from_mesh,
     "SUBDNURBS": lambda sp: [{"tolerance": sp["tolerance"], "angle": sp["angle"], "levels": sp["levels"],
-                           "faces": json.dumps({sp["meshes"][0]: sp["faces"]}) if sp.get("faces") else ""}],
+                           "per_face": bool(sp.get("each")), "faces": json.dumps({sp["meshes"][0]: sp["faces"]}) if sp.get("faces") else ""}],
     "MESHPROJCURVE": lambda sp: [{"direction": "VIEW", "sc_view": [s * x for x in sp["dir"]]} for s in (-1.0, 1.0)],
     "FIT": lambda sp: [{"start": sp.get("range", [0.0, 1.0])[0], "end": sp.get("range", [0.0, 1.0])[1]}],
     "GEOMAP": lambda sp: [{"surface_u": "XYZ"[sp["iu"]], "surface_v": "XYZ"[sp["iv"]], "mapping_type": sp["type"],

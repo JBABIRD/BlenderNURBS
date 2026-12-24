@@ -2,7 +2,7 @@
 <rect width='1216' height='374' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Surfaces</text>
 <text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>33 tools</text>
-<g transform='translate(904,12)'><rect x='0.0' y='0' width='272.7' height='12' fill='#1a9850'><title>Built and checked: 30</title></rect><rect x='272.7' y='0' width='27.3' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 3</title></rect></g>
+<g transform='translate(904,12)'><rect x='0.0' y='0' width='281.8' height='12' fill='#1a9850'><title>Built and checked: 31</title></rect><rect x='281.8' y='0' width='18.2' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 2</title></rect></g>
 <g><title>Primitives: Built and checked, v0.277.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Primitives</text>
 <text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.277.0</text></g>
@@ -84,9 +84,9 @@
 <g><title>Surface From Mesh: Built and checked, v0.431.0</title><rect x='252' y='274' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='262' y='291' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Surface From Mesh</text>
 <text x='262' y='306' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.431.0 · Alias</text></g>
-<g><title>Surface From Subdiv: Prototype, smoke-tested</title><rect x='492' y='274' width='232' height='40' rx='6' fill='#91cf60'/>
-<text x='502' y='291' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Surface From Subdiv</text>
-<text x='502' y='306' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested</text></g>
+<g><title>Surface From Subdiv: Built and checked</title><rect x='492' y='274' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='502' y='291' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Surface From Subdiv</text>
+<text x='502' y='306' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · Alias</text></g>
 <g><title>Settle Area: Prototype, smoke-tested</title><rect x='732' y='274' width='232' height='40' rx='6' fill='#91cf60'/>
 <text x='742' y='291' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Settle Area</text>
 <text x='742' y='306' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested</text></g>

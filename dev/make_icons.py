@@ -1438,6 +1438,13 @@ def _(ic):
     ic.patch([(40, 56), (62, 50), (62, 14), (40, 6)], iso=2)
 
 
+@icon("NURBS to Subdiv")
+def _(ic):
+    ic.patch([(2, 56), (24, 50), (24, 14), (2, 6)], iso=2)
+    ic.arrow((26, 38), (36, 38), EDT, 3, 7)
+    ic.mesh([(38, 58), (62, 52), (62, 20), (38, 10)], FG, 2)
+
+
 @icon("Settle Area")
 def _(ic):
     ic.mesh([(2, 58), (32, 58), (32, 6), (2, 6)], FG, 2)
@@ -1449,6 +1456,20 @@ def _(ic):
     ic.mesh([(2, 58), (24, 58), (24, 6), (2, 6)], FG, 2)
     ic.arrow((40, 32), (27, 32), EDT, 3, 7)
     ic.patch([(42, 58), (62, 58), (62, 6), (42, 6)], iso=0, alpha=40)
+
+
+@icon("Subdiv Align Curve")
+def _(ic):
+    ic.mesh([(26, 58), (62, 58), (62, 6), (26, 6)], FG, 2)
+    ic.arrow((23, 32), (13, 32), EDT, 3, 7)
+    ic.line(bez((8, 60), (2, 44), (14, 22), (6, 4)), CRV, W + 1)
+
+
+@icon("Subdiv Align Surface")
+def _(ic):
+    ic.patch([(2, 60), (22, 56), (22, 8), (2, 4)], iso=1)
+    ic.arrow((38, 32), (26, 32), EDT, 3, 7)
+    ic.mesh([(40, 58), (62, 58), (62, 6), (40, 6)], FG, 2)
 
 
 @icon("Variable Surface Offset")
@@ -2538,6 +2559,11 @@ def _(ic):
 @icon("tab_surface_edit")
 def _(ic):
     ICONS["Trim Surface"](ic)
+
+
+@icon("tab_subdivision")
+def _(ic):
+    ICONS["Subdiv"](ic)
 
 
 @icon("tab_mesh")

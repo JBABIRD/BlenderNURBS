@@ -31,12 +31,12 @@ Alias' own subdivision objects are not Blender's; results are compared where Ali
    Done when: exact areas within 0.001 mm of the limit surface, neighbours G2, star points G1 within 0.1 degree and the tolerance.
 2. **Settle an area.** (Built 2026-12-23, see below.) The picked faces become NURBS and disappear from the subdivision display; the cage stays, so an area can be taken back.
    Link on: the NURBS follow the cage. Link off: free for CV editing.
-3. **Subdiv Align Curve / Surface.** The border of the subdivision part follows a NURBS edge with G0, G1 or G2 (its outer three rows of cage vertices
+3. **Subdiv Align Curve / Surface.** (Built 2026-12-24, notes/a5_subdiv_align.md; G2 needs a hidden row of faces beyond the border.) The border of the subdivision part follows a NURBS edge with G0, G1 or G2 (its outer three rows of cage vertices
    decide this). This joins the two worlds: change the NURBS and the cage beside it follows.
-4. **NURBS to Subdiv.** The way back: exact for uniform cubic surfaces, else a fit with its deviation shown. Trimmed surfaces need a new cage (later).
-5. **Lighter surfaces.** Several converted patches as one surface with few spans and a higher degree, with the deviation shown (built on Combine Surfaces and
+4. **NURBS to Subdiv.** (Built 2026-12-24, notes/b5_nurbs_to_subdiv.md.) The way back: exact for uniform cubic surfaces, else a fit with its deviation shown. Trimmed surfaces need a new cage (later).
+5. **Lighter surfaces.** (Built 2026-12-24 in Combine Surfaces, notes/c5_light_and_out.md.) Several converted patches as one surface with few spans and a higher degree, with the deviation shown (built on Combine Surfaces and
    Refit Surfaces).
-6. **Out.** Converted surfaces stitched as one shell for STEP and IGES, no gaps at the star points.
+6. **Out.** (Built 2026-12-24, notes/c5_light_and_out.md.) Converted surfaces stitched as one shell for STEP and IGES, no gaps at the star points.
 
 Order: 1, 2, 3 make the workflow usable; 4 to 6 complete it.
 
@@ -57,6 +57,9 @@ the seam to the exact surfaces outside, star points next to each other, creases 
 continuous curvature there).
 
 ## Surface From Subdiv as built (2026-12-23)
+
+Since 2026-12-24 new runs give one surface per face, as Alias 2027.1 (alias_check/SURFACE_FROM_SUBDIV_2027.md); the largest rectangles described
+here are the option One Surface per Face switched off, and what Settle Area makes.
 `subdnurbs.py` (numpy only, `dev/test_subdnurbs.py`) and `subdsurf.py` (the tool). Not compared with Alias yet.
 
 - Away from star points: exact, degree 3 x 3, the largest rectangles first; checked against Blender's modifier on eight cages: 0.0000008 units at most.

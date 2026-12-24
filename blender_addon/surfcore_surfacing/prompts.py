@@ -190,7 +190,7 @@ ANY_TWO = {"surfcore.deviation": ("distance between two objects (max, mean)",
 
 # tools whose input is more than curves and surfaces by number: (enough picked?, what the tool does, what to pick); the
 # test gets the numbers of picked curves, surfaces, meshes and construction points. Enter runs them (Alias' Go / Build)
-ONE_PICK = {"surfcore.edit_comment"}       # of these the ones that go on with the first pick, without Enter (as Alias)
+ONE_PICK = {"surfcore.edit_comment", "surfcore.subdiv_align_curve", "surfcore.subdiv_align_surface"}       # of these the ones that go on with the first pick, without Enter (as Alias)
 PICKS = {
     "surfcore.fit_scan": (lambda c, s, m, p: m >= 1 and (s >= 1 or p == 4), "a surface moved onto a scan",
                           "pick the surface, then the scan mesh (or four construction points on the scan and the mesh)"),
@@ -255,10 +255,16 @@ PICKS = {
     "surfcore.mesh_weld_vertices": (lambda c, s, m, p: m >= 1, "vertices of a mesh at one place joined", "pick one or more meshes"),
     "surfcore.surface_from_subdiv": (lambda c, s, m, p: m >= 1, "NURBS surfaces from a subdivision mesh",
                                      "pick one or more meshes (or select faces in Edit Mode first)"),
+    "surfcore.nurbs_to_subdiv": (lambda c, s, m, p: s >= 1, "a subdivision cage with the surfaces as its limit surface", "pick one or more surfaces"),
     "surfcore.subdiv_settle": (lambda c, s, m, p: m >= 1, "a part of a subdivision mesh as NURBS surfaces, the rest stays subdivision",
                                "select the faces in Edit Mode first, or pick the mesh to settle all of it"),
     "surfcore.subdiv_take_back": (lambda c, s, m, p: s + m >= 1, "a settled area as subdivision again",
                                   "pick a surface of the area, or the mesh (or select faces in Edit Mode first)"),
+    "surfcore.subdiv_align_curve": (lambda c, s, m, p: m >= 1 and c >= 1, "the border of a subdivision mesh laid along a curve",
+                                    "pick the mesh (its border edges in Edit Mode first, or the side next to the curve), then the curve"),
+    "surfcore.subdiv_align_surface": (lambda c, s, m, p: m >= 1 and c + s >= 1, "the border of a subdivision mesh joined to a surface's edge",
+                                      "pick the mesh (its border edges in Edit Mode first, or the side next to the surface), then the surface "
+                                      "(or its edge: Pick > Edge)"),
     "surfcore.subdiv_to_mesh": (lambda c, s, m, p: m >= 1, "meshes from subdivision objects", "pick one or more meshes"),
     "surfcore.mesh_project_curve": (lambda c, s, m, p: c >= 1 and m >= 1, "curves projected onto a mesh along the view or a vector",
                                     "pick the curves or surface edges, the mesh and, if wanted, a vector"),
@@ -322,7 +328,7 @@ def need_of(op):
 
 EDGE_TOOLS = {"surfcore.draft", "surfcore.multi_blend", "surfcore.rail", "surfcore.curve_duplicate", "surfcore.square",
               "surfcore.mesh_project_curve", "surfcore.mesh_project_normal", "surfcore.skin", "surfcore.angular_deviation",
-              "surfcore.fillet_flange", "surfcore.tube_flange"}          # tools that also take picked surface edges as curves
+              "surfcore.fillet_flange", "surfcore.tube_flange", "surfcore.subdiv_align_surface"}          # tools that also take picked surface edges as curves
 EDGE_SIDES = {"surfcore.blend_surface", "surfcore.profile_blend"}       # tools that take a picked edge for its surface
 
 

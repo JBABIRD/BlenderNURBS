@@ -2304,6 +2304,630 @@ def t_settle_area():
             bpy.data.node_groups.remove(g)
 
 
+def _subdiv_align_kit():
+    """What the checks of Subdiv Align Curve / Surface share: test shapes and measuring between the NURBS surface and the cage's exact
+    surfaces (subdnurbs.convert) or Blender's own subdivided mesh, not with the tool's numbers."""
+    import bmesh
+    from mathutils import Vector
+    from types import SimpleNamespace
+    sa, sn, ss, te = (sys.modules[M + "." + n] for n in ("subdalign", "subdnurbs", "subdsurf", "trimedge"))
+    sd, ed, su = (sys.modules[M + "." + n] for n in ("subdsettle", "edges", "surfedit"))
+
+    def pick(*obs):
+        if ctx.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+        for x in ctx.selected_objects:
+            x.select_set(False)
+        for o in obs:
+            o.select_set(True)
+        ctx.view_layer.objects.active = obs[0]
+        root.remember_selection(ctx.view_layer)
+
+    def surf(name, f):
+        """a surface of degree 5 x 5 with its CVs at f(i / 5, j / 5), mm"""
+        kn = [0.0] * 6 + [1.0] * 6
+        return su.new_surface(ctx, name, (5, 5, kn, kn, 6, 6, [tuple(float(x) * k for x in f(i / 5, j / 5)) for i in range(6) for j in range(6)], None))
+
+    def mesh(name, build, **sub):
+        bm = bmesh.new()
+        build(bm)
+        me = bpy.data.meshes.new(name)
+        bm.to_mesh(me)
+        bm.free()
+        o = bpy.data.objects.new(name, me)
+        ctx.scene.collection.objects.link(o)
+        m = o.modifiers.new("Subdivision", 'SUBSURF')
+        m.levels = m.render_levels = 2
+        m.boundary_smooth = 'PRESERVE_CORNERS'
+        for a, v in sub.items():
+            setattr(m, a, v)
+        ctx.view_layer.update()
+        return o
+
+    def grid(nx, ny, f):
+        def build(bm):
+            vs = [[bm.verts.new(Vector([float(x) for x in f(i / nx, j / ny)]) * k) for j in range(ny + 1)] for i in range(nx + 1)]
+            for i in range(nx):
+                for j in range(ny):
+                    bm.faces.new([vs[i][j], vs[i + 1][j], vs[i + 1][j + 1], vs[i][j + 1]])
+        return build
+
+    def form(D):
+        """normal and second fundamental form (3 x 3) from a surface's derivatives"""
+        a, b = np.array(D[1][0]), np.array(D[0][1])
+        n = np.cross(a, b)
+        n /= np.linalg.norm(n)
+        B = np.linalg.pinv(np.stack([a, b], axis=1))
+        q = np.array([[n @ np.array(D[2][0]), n @ np.array(D[1][1])], [n @ np.array(D[1][1]), n @ np.array(D[0][2])]])
+        return n, B.T @ q @ B
+
+    def joint(o, s, e, a=0.0, b=1.0, n=41):
+        """along the edge e of the surface s from a to b, the largest [gap mm, angle degrees, curvature square to the edge 1/mm] to the
+        subdivision surface as exact NURBS (without the faces beyond the border); 4th: the surface's own largest curvature"""
+        c = ss.cage(o)
+        show = np.flatnonzero(c["marks"] == 0)
+        r = sn.convert(c["V"], c["polys"], c["creases"], c["corners"], c["smooth"], show if len(show) < len(c["polys"]) else None, 1e-5 * k, 0.1, 3)
+        T = [(X[0], X[1], list(map(float, X[2])), list(map(float, X[3])), X[4].shape[0], X[4].shape[1],
+              [tuple(map(float, p)) for p in X[4].reshape(-1, 3)], None) for X in r["surfaces"]]
+        S, out = st.surface_world(s.name), []
+        P = np.array(te.points(s.name, e, 400))
+        for i in np.linspace(a, b, n) * (len(P) - 1):
+            p = P[int(round(i))]
+            u, v, _d = sc.surface_closest(S, tuple(p))
+            tg = P[min(int(round(i)) + 1, len(P) - 1)] - P[max(int(round(i)) - 1, 0)]
+            tg /= np.linalg.norm(tg)
+            N, H = form(sc.surface_derivs(S, u, v, 2))
+            near = [(*sc.surface_closest(X, tuple(p)), j) for j, X in enumerate(T)]
+            u, v, d, j = min(near, key=lambda q: q[2])
+            m, G = form(sc.surface_derivs(T[j], u, v, 2))
+            w = np.cross(N, tg)
+            out.append((d / k, np.degrees(np.arctan2(np.linalg.norm(np.cross(m, N)), abs(m @ N))), abs(w @ H @ w - np.sign(m @ N) * (w @ G @ w)) * k, abs(w @ H @ w) * k))
+        return np.array(out).max(axis=0)
+
+    def rim(o, line):
+        """Blender's own subdivided mesh: the largest distance (mm) of the points of `line` from its open border"""
+        m = ss.modifier_of(o)
+        was, m.levels, m.quality = (m.levels, m.quality), 5, 8
+        ctx.view_layer.update()
+        ev = o.evaluated_get(ctx.evaluated_depsgraph_get())
+        me = ev.to_mesh()
+        V = np.array([o.matrix_world @ v.co for v in me.vertices])
+        count = {}
+        for f in me.polygons:
+            for x in f.edge_keys:
+                count[x] = count.get(x, 0) + 1
+        E = np.array([x for x, n in count.items() if n == 1])
+        ev.to_mesh_clear()
+        m.levels, m.quality = was
+        A, B = V[E[:, 0]], V[E[:, 1]] - V[E[:, 0]]
+        far = 0.0
+        for p in line:
+            t = np.clip(((p - A) * B).sum(axis=1) / np.maximum((B * B).sum(axis=1), 1e-30), 0, 1)
+            far = max(far, float(np.linalg.norm(A + B * t[:, None] - p, axis=1).min()))
+        return far / k
+
+    def select(o, want):
+        """edges of the mesh as picked in Edit Mode: both ends pass want(x, y, z in mm)"""
+        for f in o.data.polygons:
+            f.select = False
+        on = [bool(want(*(o.matrix_world @ v.co / k))) for v in o.data.vertices]
+        for v in o.data.vertices:
+            v.select = on[v.index]
+        for x in o.data.edges:
+            x.select = on[x.vertices[0]] and on[x.vertices[1]]
+
+    def cvs(o):
+        return np.array([o.matrix_world @ v.co for v in o.data.vertices]) / k
+
+    def change(s, f):
+        """the surface's or curve's CVs moved: p -> f(p), mm"""
+        X = np.array(root.cage_points(s), float)
+        W = np.array(s.matrix_world)
+        X = X @ W[:3, :3].T + W[:3, 3]
+        X = np.array([f(p / k) for p in X]) * k
+        if root.is_surface(s):
+            S = st.surface_world(s.name)
+            sys.modules[M + ".degree_ui"].write_surface(s, (*S[:6], [tuple(map(float, np.linalg.inv(W)[:3, :3] @ (p - W[:3, 3]))) for p in X], S[7]))
+        else:
+            C = st.curve_world(s)
+            sys.modules[M + ".curves"].write_curve(s, (C[0], C[1], [tuple(map(float, np.linalg.inv(W)[:3, :3] @ (p - W[:3, 3]))) for p in X], C[3]))
+        root.follow([] if root.is_surface(s) else [s.name], [s.name] if root.is_surface(s) else [], root.names_in_use(),
+                    () if root.is_surface(s) else st.update_builds_using([s.name]))
+        ctx.view_layer.update()
+        ctx.view_layer.update()
+
+    def points(c, n=60):
+        C = st.curve_world(c)
+        return [np.array(sc.curve_eval(C, t, 0)[0]) for t in np.linspace(C[1][C[0]], C[1][-C[0] - 1], n)]
+    names, datas, scene_edges = {x.name for x in bpy.data.objects}, {x.name for x in bpy.data.meshes}, ed.picked(ctx.scene)
+
+    def clean():
+        if ctx.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+        ed.set_picked(ctx.scene, scene_edges)
+        for x in [x for x in bpy.data.objects if x.name not in names]:
+            bpy.data.objects.remove(x)
+        for x in [x for x in bpy.data.meshes if x.name not in datas and not x.users]:
+            bpy.data.meshes.remove(x)
+        g = bpy.data.node_groups.get(sd.GROUP)
+        if g is not None and not g.users:
+            bpy.data.node_groups.remove(g)
+    ed.set_picked(ctx.scene, [])
+    flat = lambda u, v: (u * 100, v * 200, 0)
+    bent = lambda u, v: (u * 100, v * 200, 30 * np.sin(2 * v + 0.4) + 25 * u * u - 10 * u * v + 12 * (1 - u) * v * v)
+    beside = lambda u, v: (108 + u * 80, 3 + v * 194, 12 + 20 * u)
+    return SimpleNamespace(**locals())
+
+
+def t_subdiv_align():
+    """Subdiv Align Curve / Surface (subdalign.py, subdseam.py): the border of a subdivision mesh on a NURBS edge with G0, G1, G2; history"""
+    import bmesh
+    z = _subdiv_align_kit()
+    pick, surf, mesh, grid, joint, rim, cvs, change, points, sa, te, flat, bent, beside, D = (z.pick, z.surf, z.mesh, z.grid, z.joint, z.rim, z.cvs, z.change,
+                                                                                            z.points, z.sa, z.te, z.flat, z.bent, z.beside, {'FINISHED'})
+    hi, align, alignc = sys.modules[M + ".history"], bpy.ops.surfcore.subdiv_align_surface, bpy.ops.surfcore.subdiv_align_curve
+    try:
+        # one side of a sheet on a surface's edge, corner to corner
+        got, ok = {}, True
+        for nm, f in (("flat", flat), ("bent", bent)):
+            s = surf("SMOKE_sa_" + nm, f)
+            for level, most in (("G0", (0.014, 180, 9)), ("G1", (0.014, 0.5, 9)), ("G2", (0.014, 0.5, 5e-5))):
+                o = mesh(f"SMOKE_sa_{nm}_{level}", grid(4, 16, beside))
+                faces = len(o.data.polygons)
+                pick(o, s)
+                r = align('EXEC_DEFAULT', align='SURFACE', continuity=level, projection='UNIFORM')
+                g, mid = joint(o, s, "U1"), joint(o, s, "U1", 0.25, 0.75)
+                b = rim(o, [np.array(p) for p in te.points(s.name, "U1", 41)])
+                got[nm, level] = [*np.round(g, 6).tolist(), round(b, 5)]
+                most = tuple(1e-4 if nm == "flat" and x < 9 else x for x in most)
+                ok &= r == D and all(x < y for x, y in zip(g, most)) and b < max(most[0], 1e-3) + 0.004 and mid[0] < 0.001 \
+                    and (level == "G0" or mid[1] < 0.01) and (level != "G2" or mid[2] < 5e-6) and len(o.data.polygons) == faces + 16 * (level == "G2")
+        check("Subdiv Align Surface: a sheet's side on a flat and a curved surface's edge with G0, G1, G2 (gap, angle, curvature)", ok
+              and got["bent", "G1"][2] > 1e-3, got)
+        # it follows, comes back, and a second solve changes nothing
+        s, o = bpy.data.objects["SMOKE_sa_bent"], bpy.data.objects["SMOKE_sa_bent_G2"]
+        was = cvs(o)
+        change(s, lambda p: p + np.array([6 * np.sin(p[1] / 60), 0, 10 * np.cos(p[1] / 50)]))
+        g, moved = joint(o, s, "U1"), np.abs(cvs(o) - was).max()
+        b = rim(o, [np.array(p) for p in te.points(s.name, "U1", 41)])
+        kept = o[sa.KEY]
+        still = sa.solve(o)
+        check("Subdiv Align Surface, history: the mesh follows the changed surface with G2; solving again changes nothing", moved > 5 and g[0] < 0.03 and g[1] < 0.8
+              and g[2] < 1e-4 and b < 0.03 and not still and o[sa.KEY] == kept, (moved, g.tolist(), b, still))
+        s.name = "SMOKE_sa_renamed"
+        ctx.view_layer.update()
+        change(s, lambda p: p + np.array([0, 0, -8]))
+        g = joint(o, s, "U1")
+        check("Subdiv Align Surface: a renamed surface still leads the mesh", sa.records(o)[0]["target"] == "SMOKE_sa_renamed" and s.name in root.names_in_use()
+              and g[0] < 0.03 and g[1] < 0.8 and g[2] < 1e-4, g.tolist())
+        # the cage changed by the user: moved points stay where the target leaves them free, a loop cut belongs to the border
+        n0 = len(o.data.vertices)
+        bm = bmesh.new()
+        bm.from_mesh(o.data)
+        bm.verts.ensure_lookup_table()
+        cut, todo = set(), [bm.edges.get((bm.verts[71], bm.verts[72]))]
+        while todo:                                             # the edges a loop cut crosses
+            x = todo.pop()
+            if x not in cut:
+                cut.add(x)
+                todo += [y for f in x.link_faces for y in f.edges if not set(y.verts) & set(x.verts)]
+        cut = list(cut)
+        bmesh.ops.subdivide_edges(bm, edges=cut, cuts=1)
+        bm.to_mesh(o.data)
+        bm.free()
+        o.data.update()
+        ctx.view_layer.update()
+        ctx.view_layer.update()
+        g, res = joint(o, s, "U1"), sa.records(o)[0]
+        check("Subdiv Align Surface: a loop cut in the cage belongs to the border", len(o.data.vertices) == n0 + 6 and res["result"]["edges"] == 17 and "error" not in res
+              and g[0] < 0.03 and g[1] < 1 and g[2] < 1e-4, (len(o.data.vertices) - n0, res, g.tolist()))
+        far = max(range(len(o.data.vertices)), key=lambda i: o.data.vertices[i].co.x)
+        o.data.vertices[far].co.z += 9 * k
+        for v in o.data.vertices:
+            v.co.x += 3 * k
+        at = o.data.vertices[far].co.copy()
+        o.data.update()
+        ctx.view_layer.update()
+        ctx.view_layer.update()
+        g = joint(o, s, "U1")
+        check("Subdiv Align Surface: points moved by the user stay, the border goes back to the edge", (o.data.vertices[far].co - at).length < 1e-4 * k
+              and g[0] < 0.03 and g[1] < 1 and g[2] < 1e-4, g.tolist())
+        # Query Edit: opens unchanged; another continuity on the same border takes the row of faces away again
+        was, faces = cvs(o), len(o.data.polygons)
+        pick(o)
+        opened = hi.has_tool(o) and hi.reopen(ctx, o)
+        same = np.abs(cvs(o) - was).max()
+        r = align('EXEC_DEFAULT', align='SURFACE', continuity='G1', projection='UNIFORM', sc_again=json.dumps({"mesh": o.name, "run": 1}))
+        g = joint(o, s, "U1")
+        check("Subdiv Align Surface, Query Edit: opens and changes nothing; G1 in place of G2 takes the added faces away", opened and same < 1e-3 and r == D
+              and len(o.data.polygons) == faces - 17 and "sc_align_row" not in o.data.attributes and [m.type for m in o.modifiers] == ['SUBSURF']
+              and len(sa.records(o)) == 1 and g[0] < 0.03 and g[1] < 1, (opened, same, faces, len(o.data.polygons), g.tolist()))
+        gone = sys.modules[M + ".menutools"].delete_history([o])
+        was = cvs(o)
+        change(s, lambda p: p + np.array([0, 0, 5]))
+        check("Subdiv Align Surface: Delete Construction History takes it off, the shape stays", list(gone.values()) == [[sa.KEY]] and np.abs(cvs(o) - was).max() == 0
+              and not [a.name for a in o.data.attributes if a.name.startswith("sc_align")], (gone, [a.name for a in o.data.attributes]))
+        # a closed border on a closed edge: no ends, all of it near
+        ring = lambda t, r, h: tuple(float(x) * k for x in (400 + r * np.cos(t), r * np.sin(t), h))
+        c = ce.new_curve(ctx, "SMOKE_sa_ring", sc.curve_interpolate(
+            [ring(t, 60 + 6 * np.cos(2 * t), 5 * np.sin(2 * t)) for t in np.linspace(0, 2 * np.pi, 49)], 3, "chord"))
+
+        def wall(bm):
+            V = [[bm.verts.new(ring(2 * np.pi * j / 24, 50 + 3 * i, 20 + 15 * i)) for j in range(24)] for i in range(4)]
+            for i in range(3):
+                for j in range(24):
+                    bm.faces.new([V[i][j], V[i][(j + 1) % 24], V[i + 1][(j + 1) % 24], V[i + 1][j]])
+        tube = mesh("SMOKE_sa_tube", wall)
+        pick(tube, c)
+        r = alignc('EXEC_DEFAULT', align='SURFACE')
+        b1 = rim(tube, points(c))
+        change(c, lambda p: p + np.array([0, 0, -10]) * (1 + p[1] / 60))
+        b2 = rim(tube, points(c))
+        check("Subdiv Align Curve: a tube's end on a closed curve, and after the curve changed", r == D and len(sa.records(tube)) == 1 and b1 < 0.02 and b2 < 0.02, (r, b1, b2))
+    finally:
+        z.clean()
+
+
+def t_subdiv_align_borders():
+    """Subdiv Align Curve / Surface: borders of other kinds: a part of a surface's edge, a trim edge, a Mirror, a star point, two sides at a
+    corner, the border of a settled area; picks in Edit Mode, what cannot be done, Align > CVs"""
+    import bmesh
+    z = _subdiv_align_kit()
+    pick, surf, mesh, grid, joint, rim, select, cvs, change, points, sa, te, bent, beside, D = (
+        z.pick, z.surf, z.mesh, z.grid, z.joint, z.rim, z.select, z.cvs, z.change, z.points, z.sa, z.te, z.bent, z.beside, {'FINISHED'})
+    align, alignc, sd, ed = bpy.ops.surfcore.subdiv_align_surface, bpy.ops.surfcore.subdiv_align_curve, z.sd, z.ed
+
+    def text(o):
+        return sa.records(o)[0]["result"] if sa.records(o) else None
+    try:
+        s = surf("SMOKE_sb_srf", bent)
+        # Closest: a sheet shorter than the edge covers a part of it; one that is longer runs past its ends
+        o = mesh("SMOKE_sb_part", grid(3, 10, lambda u, v: (106 + u * 60, 50 + v * 100, 10 + 5 * u)))
+        pick(o, s)
+        r = align('EXEC_DEFAULT', align='SURFACE', continuity='G1')
+        g, X = joint(o, s, "U1", 0.27, 0.73), cvs(o)
+        lo = [np.array(p) for p in te.points(s.name, "U1", 201)[56:146]]
+        long = mesh("SMOKE_sb_long", grid(3, 20, lambda u, v: (106 + u * 60, -60 + v * 320, 10 + 5 * u)))
+        pick(long, s)
+        r2 = align('EXEC_DEFAULT', align='SURFACE', continuity='G1')
+        g2, e2 = joint(long, s, "U1", 0.05, 0.95), text(long)
+        check("Subdiv Align Surface, Closest: a border along a part of the edge, and one longer than it", r == r2 == D and g[0] < 0.02 and g[1] < 0.8 and rim(o, lo) < 0.02
+              and 45 < X[:11, 1].min() < 55 and 145 < X[:11, 1].max() < 155 and e2 and 12 <= e2["edges"] <= 14 and g2[0] < 0.1 and g2[1] < 0.8,
+              (g.tolist(), X[:11, 1].min(), X[:11, 1].max(), e2, g2.tolist()))
+        # a trimmed surface: its trim edge, picked as an edge
+        t = surf("SMOKE_sb_trim", bent)
+        t["sc_trim"] = json.dumps({"loops": [[(0.0, 0.0)] + [(0.7 + 0.12 * float(np.sin(np.pi * x)), float(x)) for x in np.linspace(0, 1, 41)] + [(0.0, 1.0)]]})
+        root.rebuild_display(t)
+        e = max(te.stretches(t), key=lambda x: min(q[0] for q in x[1]))[0]
+        o = mesh("SMOKE_sb_totrim", grid(4, 16, lambda u, v: (85 + u * 60, 2 + v * 196, 25 + 5 * u)))
+        ed.set_picked(ctx.scene, [(t.name, e)])
+        pick(o)
+        r = align('EXEC_DEFAULT', align='SURFACE', continuity='G2', projection='UNIFORM', distribution='ARC')
+        ed.set_picked(ctx.scene, [])
+        g = joint(o, t, e)
+        side = cvs(o)[17 * 4:17 * 5, 0].min() > 100
+        check("Subdiv Align Surface: a curved trim edge with G2, the sheet leaves the kept part", r == D and te.is_trim(e) and g[0] < 0.06 and g[1] < 1.2 and g[2] < 2e-4 and side,
+              (e[:20], g.tolist(), text(o)))
+        # a Mirror in front of the subdivision: only one half is the mesh's own
+        half = surf("SMOKE_sb_half", lambda u, v: (-100 + 200 * v, u * 80, 20 * np.cos(2 * v - 1) + 10 * u * u))
+        o = mesh("SMOKE_sb_mirror", grid(8, 3, lambda u, v: (u * 99, 90 + 50 * v, 15)))
+        for q in o.data.polygons:
+            q.flip()
+        o.modifiers.new("Mirror", 'MIRROR')
+        o.modifiers.move(1, 0)
+        ctx.view_layer.update()
+        n = len(o.data.polygons)
+        pick(o, half)
+        r = align('EXEC_DEFAULT', align='SURFACE', continuity='G2')
+        g = joint(o, half, "U1", 0.02, 0.98)
+        plane = np.abs(cvs(o)[:, 0]).min(), (np.abs(cvs(o)[:, 0]) < 1e-3).sum()
+        check("Subdiv Align Surface: through a Mirror before the subdivision both halves meet the edge", r == D and g[0] < 0.03 and g[1] < 0.8 and g[2] < 1e-4
+              and plane[1] == 5 and len(o.data.polygons) == n + 8, (g.tolist(), plane, len(o.data.polygons) - n, text(o)))
+        # two sides at a corner, both G2: one face between the rows
+        sq = lambda lo, hi, t: lo * lo + 2 * lo * (hi - lo) * t + (hi - lo) ** 2 * t * (5 * t - 1) / 4       # the CVs of x^2 from lo to hi
+        a, b = (surf("SMOKE_sb_" + n, lambda u, v, x0=x0, x1=x1, y0=y0, y1=y1: (x0 + (x1 - x0) * u, y0 + (y1 - y0) * v, 14 + sq(x0, x1, u) / 900 - sq(y0, y1, v) / 1200
+                                                                              + (x0 + (x1 - x0) * u) * 0.1))
+                for n, x0, x1, y0, y1 in (("a", -100, 0, 0, 200), ("b", 0, 200, -100, 0)))
+        o = mesh("SMOKE_sb_corner", grid(12, 12, lambda u, v: (4 + 190 * u, 4 + 190 * v, 20)))
+        n = len(o.data.polygons)
+        rs = []
+        for w in (a, b):
+            pick(o, w)
+            rs.append(align('EXEC_DEFAULT', align='SURFACE', continuity='G2', projection='UNIFORM'))
+        ga, gb = joint(o, a, "U1", 0.1, 0.9), joint(o, b, "V1", 0.1, 0.9)
+        check("Subdiv Align Surface: two sides at a corner with G2, one face in the corner beyond", rs == [D, D] and len(sa.records(o)) == 2 and len(o.data.polygons) == n + 25
+              and max(ga[0], gb[0]) < 0.03 and max(ga[1], gb[1]) < 0.6 and max(ga[2], gb[2]) < 2e-4, (rs, len(o.data.polygons) - n, ga.tolist(), gb.tolist()))
+        # a star point at the border: said, not hidden
+        o = mesh("SMOKE_sb_star", grid(4, 8, beside))
+        q = min(o.data.polygons, key=lambda f: np.linalg.norm(np.array(f.center) / k - (115, 90, 14)))
+        bm = bmesh.new()
+        bm.from_mesh(o.data)
+        bm.faces.ensure_lookup_table()
+        bmesh.ops.poke(bm, faces=[bm.faces[q.index]])
+        bm.to_mesh(o.data)
+        bm.free()
+        ctx.view_layer.update()
+        pick(o, s)
+        r = align('EXEC_DEFAULT', align='SURFACE', continuity='G2', projection='UNIFORM')
+        check("Subdiv Align Surface: star points at the border are counted, the position still holds", r == D and text(o)["stars"] == 2
+              and joint(o, s, "U1")[0] < 0.1, (r, text(o), joint(o, s, "U1").tolist()))
+        # edges picked in Edit Mode; history off
+        o = mesh("SMOKE_sb_edit", grid(6, 12, beside))
+        select(o, lambda x, y, _z: x < 109)
+        pick(o, s)
+        was = cvs(o)
+        r = align('EXEC_DEFAULT', align='SURFACE', continuity='G1', create_history=False)
+        g = joint(o, s, "U1", 0.03, 0.97)
+        done = cvs(o)
+        change(s, lambda p: p + np.array([0, 0, 4]))
+        still = np.abs(cvs(o) - done).max()
+        change(s, lambda p: p - np.array([0, 0, 4]))
+        check("Subdiv Align Surface without Create History: aligned once, nothing kept on the mesh", r == D and g[0] < 0.05 and g[1] < 1 and sa.KEY not in o and still == 0
+              and np.abs(cvs(o) - was).max() > 3 and not [x.name for x in o.data.attributes if x.name.startswith("sc_align")], (r, g.tolist()))
+        # Align > CVs: the picked points themselves, as in Alias; they follow too
+        c = mk("sb_crv", [(0, 260, 0), (60, 300, 30), (120, 240, -10), (180, 270, 20)])
+        o = mesh("SMOKE_sb_cvs", grid(6, 4, lambda u, v: (10 + u * 150, 255 - 60 * v, 5)))
+        select(o, lambda x, y, _z: y > 250)
+        pick(o, c)
+        r = alignc('EXEC_DEFAULT', align='CVS')
+        C = st.curve_world(c)
+        on = lambda i: float(max(np.linalg.norm(np.array(sc.curve_closest(C, tuple(np.array(p) * k))[1]) / k - p) for p in cvs(o)[i]))
+        row, rest = [i * 5 for i in range(7)], [i for i in range(35) if i % 5]
+        a1, was = on(row), cvs(o)[rest]
+        change(c, lambda p: p + np.array([0, 5, 12]))
+        C = st.curve_world(c)
+        a2 = on(row)
+        select(o, lambda x, y, _z: True)
+        w = surf("SMOKE_sb_flat", lambda u, v: (-20 + 220 * u, 150 + 200 * v, 40 + 15 * u + 6 * v * v))
+        o2 = mesh("SMOKE_sb_cvs2", grid(4, 4, lambda u, v: (10 + u * 150, 180 + 60 * v, 5)))
+        select(o2, lambda x, y, _z: 40 < x < 130)
+        xy = cvs(o2)[:, :2]
+        pick(o2, w)
+        r2 = align('EXEC_DEFAULT', align='CVS', direction='Z')
+        W = st.surface_world(w.name)
+        off = [sc.surface_closest(W, tuple(np.array(p) * k))[2] / k for p in cvs(o2)]
+        check("Subdiv Align Curve / Surface, Align CVs: the picked points go onto the curve, the surface (along Z); with history", r == r2 == D and a1 < 1e-3 and a2 < 1e-3
+              and np.abs(cvs(o)[rest] - was).max() == 0 and sum(x < 1e-3 for x in off) == 15 and np.abs(cvs(o2)[:, :2] - xy).max() < 1e-3, (r, a1, a2, r2, sorted(off)[:16]))
+        # one model: an area settled without Link, its surface changed, the rest joined to it again
+        o = mesh("SMOKE_sb_model", grid(10, 10, lambda u, v: (400 + 200 * u, 200 * v, 12 * np.sin(3 * u) + 8 * np.cos(2 * v))))
+        for f in o.data.polygons:
+            f.select = f.center.x < 500 * k
+        for v in o.data.vertices:
+            v.select = v.co.x < 501 * k
+        for x in o.data.edges:
+            x.select = all(o.data.vertices[i].select for i in x.vertices)
+        pick(o)
+        modes = tuple(ctx.tool_settings.mesh_select_mode)
+        ctx.tool_settings.mesh_select_mode = (False, False, True)
+        bpy.ops.object.mode_set(mode='EDIT')
+        bpy.ops.surfcore.subdiv_settle('EXEC_DEFAULT', link=False)
+        ctx.tool_settings.mesh_select_mode = modes
+        mine = sd.surfaces_of(o.name)
+        n, faces = len(mine), len(o.data.polygons)
+        for x in o.data.edges:
+            x.select = False
+        area = mine[0]
+        e = min(("U0", "U1", "V0", "V1"), key=lambda e: abs(np.mean([p[0] for p in te.points(area.name, e, 9)]) / k - 500))
+        change(area, lambda p: p + np.array([3, 0, 9 * ((p[0] - 400) / 100) ** 2 + 4 * np.sin(p[1] / 50)]))
+        before = joint(o, area, e)
+        pick(o, area)
+        r = align('EXEC_DEFAULT', align='SURFACE', continuity='G2')
+        g = joint(o, area, e)
+        check("Subdiv Align Surface: the rest of a mesh joined with G2 to its own area, settled without Link and changed", r == D and n == 1 and before[0] > 3
+              and g[0] < 0.05 and g[1] < 0.8 and g[2] < 2e-4 and len(o.data.polygons) == faces, (n, before.tolist(), g.tolist(), text(o), len(o.data.polygons) - faces))
+        # surfaces made from the aligned mesh (hidden by Surface From Subdiv) follow through it, without the faces beyond the border
+        made, tops = [], []
+        for how in ("settle", "convert"):
+            o = mesh("SMOKE_sb_" + how, grid(4, 16, beside))
+            pick(o, s)
+            align('EXEC_DEFAULT', align='SURFACE', continuity='G2')
+            before = {x.name for x in bpy.data.objects}
+            pick(o)
+            if how == "settle":
+                bpy.ops.object.mode_set(mode='EDIT')
+                bpy.ops.mesh.select_all(action='SELECT')
+                bpy.ops.surfcore.subdiv_settle('EXEC_DEFAULT')
+                pick(o)
+            else:
+                bpy.ops.surfcore.surface_from_subdiv('EXEC_DEFAULT', per_face=False)
+            made.append([x.name for x in bpy.data.objects if x.name not in before and root.is_surface(x)])
+
+        def seam(x):
+            """the best edge of the surface x along the aligned edge: (gap mm, degrees, points)"""
+            T, L, out = st.surface_world(x), np.array(te.points(s.name, "U1", 41)[2:-2]), []
+            for e in ("U0", "U1", "V0", "V1"):
+                P = np.array(te.points(x, e, 2001))
+                out.append((max(np.linalg.norm(P - p, axis=1).min() for p in L) / k, e))
+            W = st.surface_world(s.name)
+            n = [[z.form(sc.surface_derivs(X, *sc.surface_closest(X, tuple(p))[:2], 2))[0] for p in L] for X in (W, T)]
+            return min(out)[0], max(np.degrees(np.arccos(min(1.0, abs(a @ b)))) for a, b in zip(*n))
+        for f in (lambda p: p, lambda p: p + np.array([4, 0, 7 + 5 * np.sin(p[1] / 60)])):
+            change(s, f)
+            tops.append([seam(x[0]) for x in made if len(x) == 1])
+        o = bpy.data.objects["SMOKE_sb_settle"]                  # its border gone: said, and the shape stays
+        was, runs = cvs(o), o.data.attributes["sc_align_run"]
+        runs.data.foreach_set("value", [0] * len(runs.data))
+        change(s, lambda p: p + np.array([0, 0, 3]))
+        check("Subdiv Align Surface: a mesh whose aligned border is gone keeps its shape", "error" in sa.records(o)[0] and np.abs(cvs(o) - was).max() == 0,
+              (sa.records(o)[0].get("error"), np.abs(cvs(o) - was).max()))
+        check("Subdiv Align Surface: surfaces settled or converted from the aligned mesh end on the edge and follow it", [len(x) for x in made] == [1, 1]
+              and all(len(x) == 2 and all(g < 0.1 and a < 0.8 for g, a in x) for x in tops), (made, tops))
+        # what follows the mesh cannot lead it
+        o = mesh("SMOKE_sb_ring", grid(6, 6, lambda u, v: (700 + 100 * u, 100 * v, 5 * np.sin(4 * u))))
+        for f in o.data.polygons:
+            f.select = f.center.x < 750 * k
+        for v in o.data.vertices:
+            v.select = v.co.x < 751 * k
+        pick(o)
+        ctx.tool_settings.mesh_select_mode = (False, False, True)
+        bpy.ops.object.mode_set(mode='EDIT')
+        bpy.ops.surfcore.subdiv_settle('EXEC_DEFAULT')
+        ctx.tool_settings.mesh_select_mode = modes
+        was, area = cvs(o), sd.surfaces_of(o.name)[0]
+        pick(o, area)
+        r = align('EXEC_DEFAULT', align='SURFACE', continuity='G2')
+        check("Subdiv Align Surface: a surface that follows the mesh (settled with Link) is refused, nothing changes", r == {'CANCELLED'} and sa.KEY not in o
+              and np.abs(cvs(o) - was).max() == 0 and not [x.name for x in o.data.attributes if x.name.startswith("sc_align")], r)
+    finally:
+        z.clean()
+
+
+def t_subdiv_align_alias():
+    """Subdiv Align Curve / Surface, Align > Control Cage and Limit Surface: as recorded in Alias 2027.1 (alias_check/SUBDIV_ALIGN_2027.md)."""
+    data = json.load(open(os.path.join(os.environ.get("SC_TREE") or os.path.expanduser("~/Documents/surfcore"), "alias_check", "subdiv_align_2027.json")))
+    sa = sys.modules[M + ".subdalign"]
+    align, alignc = bpy.ops.surfcore.subdiv_align_surface, bpy.ops.surfcore.subdiv_align_curve
+    u = 10 * k                                                  # (recorded in cm)
+    P = [[(10 * i / 5, 20 + 8 * j / 5, 1.5 * np.sin(3 * i / 5) * np.cos(2.5 * j / 5)) for j in range(6)] for i in range(6)]
+    srf = root.create_cage("SMOKE_saa_srf", (5, 5, [0.0] * 6 + [1.0] * 6, [0.0] * 6 + [1.0] * 6, 6, 6, [tuple(np.array(q) * u) for r in P for q in r], None),
+                           [ctx.collection])
+    root.rebuild_display(srf)
+    crv = mk("saa_crv", [tuple(np.array(q) * 10) for q in data["curve"]])
+    made = []
+
+    def sheet(name, border, step, rows, corners='PRESERVE_CORNERS'):
+        n = len(border)
+        V = [np.array(q) + np.array(step) * i for i in range(rows) for q in border]
+        me = bpy.data.meshes.new(name)
+        me.from_pydata([tuple(q * u) for q in V], [], [(i * n + j, i * n + n + j, i * n + n + j + 1, i * n + j + 1) for i in range(rows - 1) for j in range(n - 1)])
+        o = bpy.data.objects.new(name, me)
+        ctx.scene.collection.objects.link(o)
+        o.modifiers.new("Subdivision", 'SUBSURF').boundary_smooth = corners
+        made.append(o)
+        return o
+
+    def pick(o, t, on=None):
+        for x in ctx.selected_objects:
+            x.select_set(False)
+        for v in o.data.vertices:
+            v.select = on is None or v.index in on
+        for e in o.data.edges:
+            e.select = all(o.data.vertices[i].select for i in e.vertices)
+        o.select_set(True)
+        t.select_set(True)
+        ctx.view_layer.objects.active = o
+        root.remember_selection(ctx.view_layer)
+    cvs = lambda o: np.array([o.matrix_world @ v.co for v in o.data.vertices]) / u
+    try:
+        worst, rs = {}, set()
+        for name, r in data["results"].items():
+            g, b = data["grids"][r["points"]], data["points"][r["points"]]
+            o = sheet("SMOKE_saa_" + r["points"], b, g["step"], g["rows"])
+            was = cvs(o)
+            t = crv if r["target"] == "curve" else srf
+            pick(o, t, range(len(b)))
+            opt = {"align": 'CVS' if r["align"] == "cage" else 'LIMIT'}
+            if t is srf:
+                opt["direction"] = 'Z' if r["projection"] == "z" else 'CLOSEST'
+            else:
+                opt.update(projection='CLOSEST' if r["projection"] == "closest" else 'UNIFORM', distribution='ARC' if "arc" in r["projection"] else 'PARAMETRIC')
+            rs.add(tuple((alignc if t is crv else align)('EXEC_DEFAULT', **opt)))
+            now = cvs(o)
+            worst[name] = float(np.abs(now[:len(b)] - np.array(r["after"])).max() * 10) + float(np.abs(now[len(b):] - was[len(b):]).max() * 10)
+        check("Subdiv Align Curve / Surface: Control Cage and Limit Surface as Alias 2027.1 (8 recorded results, mm)", rs == {('FINISHED',)} and max(worst.values()) < 2e-3,
+              (rs, {n: round(v, 5) for n, v in worst.items()}))
+        # the default is Alias' Control Cage; nothing selected: the side of the border next to the curve; history
+        b = data["points"]["csheet"]
+        o = sheet("SMOKE_saa_none", b, (1.2, 0, 0.2), 4)
+        pick(o, crv)
+        r = alignc('EXEC_DEFAULT')
+        a = float(np.abs(cvs(o)[:9] - np.array(data["results"]["curve, cage, closest"]["after"])).max() * 10)
+        check("Subdiv Align Curve: Control Cage is the default; nothing selected: the side next to the curve", r == {'FINISHED'} and a < 2e-3
+              and sa.records(o)[0]["mode"] == "CVS" and sa.records(o)[0]["result"]["points"] == 9, (r, a, sa.records(o)))
+
+        def limit_off(o, verts, t):
+            """the distance of Blender's own limit points at these vertices to the curve or the surface, mm"""
+            m = next(m for m in o.modifiers if m.type == 'SUBSURF')
+            m.use_limit_surface, m.quality, m.levels = True, 10, 1
+            ctx.view_layer.update()
+            ev = o.evaluated_get(ctx.evaluated_depsgraph_get()).data
+            Q = [tuple(o.matrix_world @ ev.vertices[i].co) for i in verts]
+            if t is crv:
+                C = st.curve_world(t)
+                return max(float(np.linalg.norm(np.array(sc.curve_closest(C, q)[1]) - q)) for q in Q) / k
+            return max(sc.surface_closest(st.surface_world(t.name), q)[2] for q in Q) / k
+        r = alignc('EXEC_DEFAULT', align='SURFACE', sc_again=json.dumps({"mesh": o.name, "run": 1}))
+        r2 = alignc('EXEC_DEFAULT', align='LIMIT', sc_again=json.dumps({"mesh": o.name, "run": 1}))
+        a = limit_off(o, range(9), crv)
+        check("Subdiv Align Curve, Query Edit: from Control Cage to Whole Edge to Limit Surface", r == r2 == {'FINISHED'} and a < 2e-3 and len(sa.records(o)) == 1, (r, r2, a))
+        # the buttons Align and Generate Curve: a row on the curve fitted through it, as recorded (degrees 2 and 5)
+        row = bpy.ops.surfcore.subdiv_align_row
+        b = [(34.0, j + 0.2 * np.sin(2 * j), 0.3 * np.cos(1.3 * j)) for j in range(9)]
+        o = sheet("SMOKE_saa_row", b, (1.2, 0, 0.2), 4)
+        pick(o, o, range(9))
+        there = {x.name for x in bpy.data.objects}
+        r = row('EXEC_DEFAULT')
+        a2 = float(np.abs(cvs(o)[:9] - np.array(data["row 2"])).max() * 10)
+        gone = {x.name for x in bpy.data.objects} == there and not sa.records(o)
+        pick(o, o, range(18, 27))
+        r2 = row('EXEC_DEFAULT', generate=True, approximation='5')
+        a5 = float(np.abs(cvs(o)[18:27] - np.array(data["row 5"])).max() * 10)
+        new = [x for x in bpy.data.objects if x.name not in there and "sc_curve" in x]
+        cv = float(np.abs(np.array(st.curve_world(new[0])[2]) / u - np.array(data["spline 5"])).max() * 10) if len(new) == 1 else 9
+        was = cvs(o)
+        if new:
+            new[0].location.z += 5 * k
+            ctx.view_layer.update()
+            st.update_builds_using([new[0].name])
+        up = cvs(o)[18:27, 2] - was[18:27, 2]
+        check("Subdiv Align Curve's Align and Generate Curve as Alias 2027.1 (degrees 2 and 5); the row follows the generated curve", r == r2 == {'FINISHED'} and gone
+              and a2 < 2e-3 and a5 < 2e-3 and cv < 2e-3 and len(sa.records(o)) == 1 and up[0] > 0.3, (r, r2, gone, a2, a5, cv, up.tolist()))
+        made += new
+        pick(o, o, [0, 1, 2, 9, 10, 11])
+        try:
+            r = row('EXEC_DEFAULT')
+        except RuntimeError as e:
+            r = {str(e)}
+        check("Subdiv Align Curve's Align: points in two rows are refused, nothing left behind", r != {'FINISHED'}
+              and len([x for x in bpy.data.objects if x.name not in there and "sc_curve" in x]) == len(new), r)
+        # points inside a sheet, a star point, creases, a corner: measured on Blender's limit surface; the surface moved
+        o = sheet("SMOKE_saa_star", [(3 + 0.2 * j, 21.0 + j, 2.5) for j in range(6)], (1.2, 0, 0.1), 5)
+        import bmesh
+        bm = bmesh.new()
+        bm.from_mesh(o.data)
+        bm.faces.ensure_lookup_table()
+        bmesh.ops.poke(bm, faces=[bm.faces[7]])                 # (triangles, points with 5 and 4 faces)
+        at = bm.edges.layers.float.get("crease_edge") or bm.edges.layers.float.new("crease_edge")
+        bm.verts.ensure_lookup_table()
+        for a, b, s in ((12, 13, 1.0), (13, 14, 1.0), (18, 19, 0.5), (19, 20, 0.5)):
+            e = bm.edges.get((bm.verts[a], bm.verts[b]))
+            e[at] = s
+        bm.to_mesh(o.data)
+        bm.free()
+        on = [0, 1, 7, 8, 9, 13, 14, 15, 19, 20, len(o.data.vertices) - 1]
+        pick(o, srf, on)
+        r = align('EXEC_DEFAULT', align='LIMIT')
+        a1 = limit_off(o, on, srf)
+        srf.location.z += 4 * k
+        ctx.view_layer.update()
+        st.update_builds_using([srf.name])
+        a2 = limit_off(o, on, srf)
+        srf.location.z -= 4 * k
+        ctx.view_layer.update()
+        st.update_builds_using([srf.name])
+        check("Subdiv Align Surface, Limit Surface: star points, triangles, creases and a corner, on Blender's limit surface; follows the surface",
+              r == {'FINISHED'} and a1 < 2e-3 and a2 < 2e-3, (r, a1, a2))
+        # a Mirror before the subdivision: the points on its plane stay there
+        o = sheet("SMOKE_saa_mirror", [(5 + 0.6 * j, 21.5, 2.5) for j in range(5)], (0, 1.2, 0.1), 4)
+        for v in o.data.vertices:
+            v.co.x -= 5 * u
+        o.location.x = 5 * u
+        o.modifiers.new("Mirror", 'MIRROR')
+        o.modifiers.move(1, 0)
+        ctx.view_layer.update()
+        on = [0, 1, 2, 5, 6, 7]
+        pick(o, srf, on)
+        r = align('EXEC_DEFAULT', align='LIMIT', direction='Z')
+        a = limit_off(o, on, srf)
+        check("Subdiv Align Surface, Limit Surface with a Mirror: on the surface, the middle stays on the plane", r == {'FINISHED'} and a < 2e-3
+              and max(abs(o.data.vertices[i].co.x) for i in (0, 5)) < 1e-6 * u, (r, a, [o.data.vertices[i].co.x / k for i in (0, 5)]))
+    finally:
+        for o in [*made, srf, crv]:
+            for ch in list(o.children):
+                bpy.data.objects.remove(ch, do_unlink=True)
+            bpy.data.objects.remove(o, do_unlink=True)
+
+
 def t_surface_from_subdiv():
     """Surface From Subdiv (subdsurf.py, subdnurbs.py): the surfaces lie on Blender's own limit surface, exact away from star points,
     and follow the cage; a cage with more faces keeps its surfaces and gets new ones; picked faces; Mirror before the subdivision."""
@@ -2368,8 +2992,8 @@ def t_surface_from_subdiv():
     new, names = runs(), {s.name for s in runs()}
     fits = [s for s in new if "star point" in s["sc_report"]]
     a, b = off(o), off(o, "exact")
-    check("Surface From Subdiv: a cube's 24 faces at star points fitted, the others exact, on Blender's limit surface", r == {'FINISHED'}
-          and len(fits) == 24 and len(new) > 24 and a < 0.003 and b < 0.002, f"{len(new)} surfaces, {a:.5f} / {b:.5f} mm")
+    check("Surface From Subdiv: a cube's 96 faces one surface each (as Alias), 24 at star points fitted, the others exact, on Blender's limit surface", r == {'FINISHED'}
+          and len(fits) == 24 and len(new) == 96 and a < 0.003 and b < 0.002, f"{len(new)} surfaces, {a:.5f} / {b:.5f} mm")
     pick(new[0])
     for v in o.data.vertices:
         v.co.x *= 1.3
@@ -2407,11 +3031,18 @@ def t_surface_from_subdiv():
     o.modifiers.move(1, 0)
     pick(o)
     before = len(bpy.data.objects)
-    r = bpy.ops.surfcore.surface_from_subdiv('EXEC_DEFAULT')
+    r = bpy.ops.surfcore.surface_from_subdiv('EXEC_DEFAULT', per_face=False)
     s, a = runs(), off(o)
     check("Surface From Subdiv: a Mirror before the subdivision counts, one surface over both halves", r == {'FINISHED'} and len(s) == 1
           and json.loads(s[0]["sc_surface"])["nu"] + json.loads(s[0]["sc_surface"])["nv"] == 13 + 7 and a < 1e-3 and len(bpy.data.objects) == before + 2,
           f"{len(s)}, {a:.6f} mm")
+    spec = json.loads(s[0]["sc_build"])
+    old = {"sc_reopen": json.dumps({"ob": s[0].name, "first": False, "gone": [], "obs": [o.name], "edges": [], "where": {}, "order": []})}
+    bpy.ops.surfcore.surface_from_subdiv('EXEC_DEFAULT', **old)
+    kept = len(runs())
+    bpy.ops.surfcore.surface_from_subdiv('EXEC_DEFAULT', per_face=True, **old)
+    check("Surface From Subdiv, Query Edit: a run made with the largest rectangles keeps them, One Surface per Face gives 40",
+          "each" not in spec and kept == 1 and len(runs()) == 40, (sorted(spec), kept, len(runs())))
     drop()
     o.modifiers.remove(m)
     pick(o)
@@ -2420,13 +3051,479 @@ def t_surface_from_subdiv():
     for f in bm.faces:
         f.select_set(f.index in (6, 7, 11, 12))
     bmesh.update_edit_mesh(o.data)
-    r = bpy.ops.surfcore.surface_from_subdiv('EXEC_DEFAULT')
+    r = bpy.ops.surfcore.surface_from_subdiv('EXEC_DEFAULT', per_face=False)
     s, a = runs(), off(o)
     d = json.loads(s[0]["sc_surface"]) if s else {}
     check("Surface From Subdiv: faces picked in Edit Mode", r == {'FINISHED'} and ctx.mode == 'OBJECT' and len(s) == 1
           and (d["nu"], d["nv"]) == (5, 5) and a < 1e-3 and "sc_tool" in s[0], f"{len(s)}, {a:.6f} mm")
     drop()
 
+
+
+def t_nurbs_to_subdiv():
+    """NURBS to Subdiv (srfsubdiv.py, nurbssubd.py): Blender's own limit surface of the cage (Use Limit Surface, Quality 10, level 4 without the
+    points of level 2, which the tool fits) lies on the surfaces, and the surfaces are covered: even cubic, degree 5, uneven knots, two joined,
+    closed; there and back with Surface From Subdiv; history, Query Edit; a trimmed surface, a pole."""
+    import bmesh
+    from mathutils import Vector
+    from mathutils.bvhtree import BVHTree
+    names, meshes = set(bpy.data.objects.keys()), set(bpy.data.meshes.keys())
+    sd = sys.modules[M + ".srfsubdiv"]
+    f = lambda x, y: (100 * x, 100 * y, 12 * math.sin(2.5 * x) * math.cos(2 * y) + 8 * x * x)
+
+    def surf(name, du, dv, iu, iv, fn, w=None):
+        ku, kv = ([0.0] * (p + 1) + [float(x) for x in i] + [1.0] * (p + 1) for p, i in ((du, iu), (dv, iv)))
+        g = lambda p, q: [sum(q[i + 1:i + p + 1]) / p for i in range(len(q) - p - 1)]
+        U, V = g(du, ku), g(dv, kv)
+        o = root.create_cage("SMOKE_n2s_" + name, (du, dv, ku, kv, len(U), len(V), [tuple(float(c) * k for c in fn(x, y)) for x in U for y in V], w),
+                             [ctx.collection])
+        root.rebuild_display(o)
+        return o
+
+    def pick(*obs):
+        for x in ctx.selected_objects:
+            x.select_set(False)
+        for o in obs:
+            o.select_set(True)
+        ctx.view_layer.objects.active = obs[0]
+        root.remember_selection(ctx.view_layer)
+
+    def cages():
+        return [o for o in bpy.data.objects if o.name not in names and sd.MADE_KEY in o]
+
+    def run(*obs, **kw):
+        """(result, cages made) from default options"""
+        there = {o.name for o in cages()}
+        pick(*obs)
+        opt = {"explicit": False, "tolerance": 0.01 * k, "max_gap": 1.0 * k, "short_edge": 0.3 * k, "smooth": True, "border": True, "show_deviation": False,
+               "create_history": True, "auto_update": True, **kw}
+        try:
+            r = bpy.ops.surfcore.nurbs_to_subdiv('EXEC_DEFAULT', **opt)
+        except RuntimeError as e:
+            r = {str(e)}
+        ctx.view_layer.update()
+        return r, [o for o in cages() if o.name not in there]
+
+    def off(cage, obs):
+        """(largest distance of the subdivision from the surfaces, of the surfaces' points from the subdivision) in mm"""
+        sub = next(m for m in cage.modifiers if m.type == 'SUBSURF')
+        was = sub.levels, sub.quality
+
+        def limit(level):
+            sub.levels, sub.quality = level, 10
+            ctx.view_layer.update()
+            ev = cage.evaluated_get(ctx.evaluated_depsgraph_get())
+            me = ev.to_mesh()
+            P, F = [cage.matrix_world @ v.co for v in me.vertices], [tuple(p.vertices) for p in me.polygons]
+            ev.to_mesh_clear()
+            return P, F
+        P, F = limit(4)
+        fit = BVHTree.FromPolygons(P, F)
+        Q = [p for p in limit(2)[0]]
+        near = {tuple(round(c / (0.0005 * k)) for c in q) for q in Q}
+        test = [tuple(p) for p in P if tuple(round(c / (0.0005 * k)) for c in p) not in near]
+        S = [st.surface_world(o.name) for o in obs]
+        d = np.min([[c[3] for c in sc.face_closest_many(s, [], test)] for s in S], axis=0)
+        t = np.linspace(0.0, 1.0, 14)
+        back = max(fit.find_nearest(Vector(p))[3] for s in S for p in
+                   sc.surface_eval(s, [(s[2][0] + (s[2][-1] - s[2][0]) * u, s[3][0] + (s[3][-1] - s[3][0]) * v) for u in t for v in t])[0])
+        sub.levels, sub.quality = was
+        return float(d.max()) / k, back / k
+
+    def inner(o):
+        a = o.data.attributes.get("sc_outer")
+        return len(o.data.polygons) - (sum(x.value for x in a.data) if a else 0)
+    try:
+        # (the surfaces' points against facets of level 4: a limit of 0.05 mm there)
+        even = surf("even", 3, 3, (0.25, 0.5, 0.75), (1 / 3, 2 / 3), f)
+        r, c = run(even)
+        a, b = off(c[0], [even]) if c else (9, 9)
+        check("NURBS to Subdiv: an even cubic surface of 4 x 3 spans is exact, 12 faces and a hidden row outside", r == {'FINISHED'} and len(c) == 1 and a < 1e-4
+              and b < 0.05 and inner(c[0]) == 12 and len(c[0].data.vertices) == 42 and "exact" in c[0]["sc_report"], f"{a:.7f} / {b:.4f} mm, {c and c[0]['sc_report']}")
+        q = surf("deg5", 5, 5, (), (), f)
+        r, d5 = run(q)
+        a, b = off(d5[0], [q]) if d5 else (9, 9)
+        check("NURBS to Subdiv: degree 5 within 0.01 mm, the deviation in the report is the one measured", len(d5) == 1 and a < 0.0101 and b < 0.05
+              and abs(float(d5[0]["sc_report"].split("deviation ")[1].split()[0]) - a) < 0.002, f"{a:.5f} / {b:.4f} mm, {d5 and d5[0]['sc_report']}")
+        r, e2 = run(q, explicit=True, spans_u=2, spans_v=2)
+        check("NURBS to Subdiv, Explicit Control: Alias' 2 x 2 spans", len(e2) == 1 and inner(e2[0]) == 4, e2 and e2[0]["sc_report"])
+        q = surf("uneven", 3, 3, (0.137, 0.61), (0.45,), f)
+        r, c = run(q)
+        a, b = off(c[0], [q]) if c else (9, 9)
+        check("NURBS to Subdiv: uneven knots within 0.01 mm", len(c) == 1 and a < 0.0101 and b < 0.05, f"{a:.5f} / {b:.4f} mm, {c and c[0]['sc_report']}")
+        r, c = run(q, border=False)
+        a, b = off(c[0], [q]) if c else (9, 9)
+        check("NURBS to Subdiv, Exact Borders off: no hidden row, more faces", len(c) == 1 and "sc_outer" not in c[0].data.attributes and a < 0.0101 and b < 0.05,
+              f"{a:.5f} / {b:.4f} mm, {c and c[0]['sc_report']}")
+
+        # two joined: tangent ones of different degree and direction, then a sharp edge
+        A = surf("left", 5, 3, (), (), f)
+        s = st.surface_world(A.name)
+        P = np.array(s[6]).reshape(s[4], s[5], 3)
+        ext = np.stack([P[-1], P[-1] + 1.3 * (P[-1] - P[-2]), P[-1] + 2.5 * (P[-1] - P[-2]) + [0, 0, -1.0 * k]], axis=1)          # [v, across]
+        B = root.create_cage("SMOKE_n2s_right", (3, 2, list(s[3]), [0.0] * 3 + [1.0] * 3, s[5], 3, [tuple(map(float, p)) for p in ext.reshape(-1, 3)], None),
+                             [ctx.collection])
+        root.rebuild_display(B)
+        r, c = run(A, B)
+        a, b = off(c[0], [A, B]) if c else (9, 9)
+        me = c[0].data if c else None
+        check("NURBS to Subdiv: two tangent surfaces of other degrees and directions as one cage without a crease", len(c) == 1 and a < 0.0101 and b < 0.05
+              and "crease_edge" not in me.attributes and _pieces(me) == 1, f"{a:.5f} / {b:.4f} mm, {c and c[0]['sc_report']}")
+        roof = [surf(f"roof{i}", 3, 3, (), (), lambda x, y, i=i: (100 * (x + i), 100 * y, 60 * (x if i == 0 else 1 - x) + 5 * y * y)) for i in (0, 1)]
+        r, c = run(*roof)
+        a, b = off(c[0], roof) if c else (9, 9)
+        cr = c[0].data.attributes.get("crease_edge") if c else None
+        check("NURBS to Subdiv: a sharp joint is a full crease, exact", len(c) == 1 and a < 1e-4 and b < 0.05 and cr is not None and _pieces(c[0].data) == 1
+              and inner(c[0]) == 2, f"{a:.7f} / {b:.4f} mm, {c and c[0]['sc_report']}")
+        far = surf("far", 3, 3, (), (), lambda x, y: (100 * x, 100 * y, 400.0))
+        r, c = run(even, far)
+        check("NURBS to Subdiv: surfaces apart from each other are cages of their own", r == {'FINISHED'} and len(c) == 2, r)
+
+        # closed: a rational cylinder
+        w = math.sqrt(0.5)
+        ring = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1), (1, 0)]
+        cyl = root.create_cage("SMOKE_n2s_cyl", (2, 1, [0, 0, 0, .25, .25, .5, .5, .75, .75, 1, 1, 1], [0, 0, 1, 1], 9, 2,
+                                                 [(50.0 * k * x, 50.0 * k * y, 80.0 * k * z) for x, y in ring for z in (0, 1)],
+                                                 [w if i % 2 else 1.0 for i in range(9) for _z in (0, 1)]), [ctx.collection])
+        root.rebuild_display(cyl)
+        r, c = run(cyl)
+        a, b = off(c[0], [cyl]) if c else (9, 9)
+        bm = bmesh.new()
+        bm.from_mesh(c[0].data)
+        loops = sum(e.is_boundary for e in bm.edges)            # (two rings: every border point has two border edges, none a corner)
+        ok = all(len(v.link_edges) == 3 and len(v.link_faces) == 2 for v in bm.verts if v.is_boundary)
+        bm.free()
+        check("NURBS to Subdiv: a rational cylinder stays closed", len(c) == 1 and a < 0.0101 and b < 0.1 and ok and loops >= 6,
+              f"{a:.5f} / {b:.4f} mm, {loops} border edges, {c and c[0]['sc_report']}")
+
+        # there and back
+        bm = bmesh.new()
+        bmesh.ops.create_cube(bm, size=100 * k)
+        bmesh.ops.subdivide_edges(bm, edges=bm.edges[:], cuts=2, use_grid_fill=True)
+        for v in bm.verts:
+            v.co.x *= 1.3
+        me = bpy.data.meshes.new("SMOKE_n2s_cube")
+        bm.to_mesh(me)
+        bm.free()
+        cube = bpy.data.objects.new("SMOKE_n2s_cube", me)
+        ctx.scene.collection.objects.link(cube)
+        cube.modifiers.new("Subdivision", 'SUBSURF')
+        pick(cube)
+        ctx.view_layer.update()
+        there = set(bpy.data.objects.keys())
+        bpy.ops.surfcore.surface_from_subdiv('EXEC_DEFAULT', tolerance=0.01 * k, angle=0.1, levels=3)
+        srf = [o for o in bpy.data.objects if o.name not in there and "sc_surface" in o]
+        r, c = run(*srf)
+        P, Q = (np.array([o.matrix_world @ v.co for v in o.data.vertices]) for o in (cube, c[0])) if c else (np.zeros((1, 3)), np.ones((1, 3)))
+        d = np.linalg.norm(P[:, None] - Q[None], axis=2).min(axis=1).max() / k
+        check("NURBS to Subdiv: the surfaces of Surface From Subdiv give the cage back", len(c) == 1 and len(Q) == len(P) == 56 and len(c[0].data.polygons) == 54
+              and d < 0.02, f"{len(srf)} surfaces, points {d:.5f} mm off, {c and c[0]['sc_report']}")
+        # the other way: the cage's surfaces are the surface again, without its hidden row
+        r, c = run(even)
+        pick(c[0])
+        there = set(bpy.data.objects.keys())
+        bpy.ops.surfcore.surface_from_subdiv('EXEC_DEFAULT', per_face=False, tolerance=0.01 * k, angle=0.1, levels=3)
+        srf = [o for o in bpy.data.objects if o.name not in there and "sc_surface" in o]
+        A, B = (np.array(st.surface_world(o.name)[6]) for o in (even, srf[0]))
+        d = min(np.abs(A.reshape(7, 6, 3)[::i, ::j] - X).max() for i in (1, -1) for j in (1, -1) for X in
+                (B.reshape(st.surface_world(srf[0].name)[4], -1, 3),) for X in (X, X.swapaxes(0, 1)) if X.shape == (7, 6, 3)) / k if len(srf) == 1 else 9
+        check("Surface From Subdiv: a cage with a hidden row gives the surface back, CV for CV", len(srf) == 1 and d < 1e-3, f"{len(srf)} surfaces, {d:.6f} mm")
+
+        # history: a CV moved, a renamed surface, Query Edit, the cage changed by hand
+        cage = c[0]
+        X = np.array(st.surface_world(even.name)[6])
+        X[17] += [0, 0, 9 * k]
+        root.set_cage_points(even, [tuple(map(float, p)) for p in X])
+        st.update_builds_using([even.name])
+        a, b = off(cage, [even])
+        check("NURBS to Subdiv, history: the cage follows a moved CV, exact", a < 1e-4 and b < 0.06 and inner(cage) == 12, f"{a:.7f} / {b:.4f} mm, {cage['sc_report']}")
+        wrong = _qe([(cage, {"explicit": True, "spans_u": 6, "spans_v": 5})])
+        check("NURBS to Subdiv, Query Edit: opens without a change, other spans change it in place", not wrong and inner(cage) == 30, (wrong, inner(cage)))
+        cage.data.vertices[0].co.z += 3 * k
+        z = cage.data.vertices[0].co.z
+        X[17] += [0, 0, 9 * k]
+        root.set_cage_points(even, [tuple(map(float, p)) for p in X])
+        st.update_builds_using([even.name])
+        check("NURBS to Subdiv, history: a cage changed by hand is not overwritten", cage.data.vertices[0].co.z == z and "by hand" in cage["sc_report"], cage["sc_report"])
+
+        # trims are left out with a warning; a pole is refused
+        tr = surf("trimmed", 3, 3, (), (), f)
+        tr["sc_trim"] = json.dumps({"loops": [[[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8]]]})
+        r, c = run(tr)
+        a, b = off(c[0], [tr]) if c else (9, 9)
+        check("NURBS to Subdiv: a trimmed surface is converted whole", r == {'FINISHED'} and a < 1e-4 and b < 0.1, f"{a:.7f} / {b:.4f} mm")
+        r, c = run(surf("pole", 3, 3, (), (), lambda x, y: (100 * x * y, 100 * y, 0.0)))
+        check("NURBS to Subdiv: a surface with a pole is refused", r != {'FINISHED'} and not c, r)
+    finally:
+        for x in [x for x in bpy.data.objects if x.name not in names]:
+            bpy.data.objects.remove(x)
+        for x in [x for x in bpy.data.meshes if x.name not in meshes and not x.users]:
+            bpy.data.meshes.remove(x)
+        for n in (sd.GROUP, "Surfcore Settled Areas"):
+            x = bpy.data.node_groups.get(n)
+            if x is not None and not x.users:
+                bpy.data.node_groups.remove(x)
+
+
+def _pieces(me):
+    """How many parts of a mesh hang together"""
+    root_ = list(range(len(me.vertices)))
+
+    def find(x):
+        while root_[x] != x:
+            x = root_[x]
+        return x
+    for e in me.edges:
+        a, b = map(find, e.vertices)
+        root_[max(a, b)] = min(a, b)
+    return len({find(i) for i in range(len(root_))})
+
+
+def _subdiv_cage(name, build, **sub):
+    """A mesh with a Subdivision Surface modifier, its faces pointing outwards."""
+    import bmesh
+    bm = bmesh.new()
+    build(bm)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    me = bpy.data.meshes.new(name)
+    bm.to_mesh(me)
+    bm.free()
+    o = bpy.data.objects.new(name, me)
+    ctx.scene.collection.objects.link(o)
+    m = o.modifiers.new("Subdivision", 'SUBSURF')
+    for a, v in sub.items():
+        setattr(m, a, v)
+    ctx.view_layer.update()
+    return o
+
+
+def _subdiv_run(o, faces=None, settle=False, **kw):
+    """Surface From Subdiv or Settle Area on these faces (None: all): the new surfaces."""
+    import bmesh
+    pick([o])
+    if faces is not None:
+        bpy.ops.object.mode_set(mode='EDIT')
+        bm = bmesh.from_edit_mesh(o.data)
+        for f in bm.faces:
+            f.select_set(f.index in faces)
+        bmesh.update_edit_mesh(o.data)
+    have = {x.name for x in bpy.data.objects}
+    (bpy.ops.surfcore.subdiv_settle if settle else bpy.ops.surfcore.surface_from_subdiv)('EXEC_DEFAULT', **kw)
+    return [x for x in bpy.data.objects if x.name not in have and root.is_surface(x) and not x.get("sc_display")]
+
+
+def _cube_cage(bm, cuts=3):
+    import bmesh
+    bmesh.ops.create_cube(bm, size=100 * k)
+    bmesh.ops.subdivide_edges(bm, edges=bm.edges[:], cuts=cuts, use_grid_fill=True)
+
+
+def _remove_new(names, colls):
+    """Every object, mesh and collection made since."""
+    for o in [o for o in bpy.data.objects if o.name not in names]:
+        bpy.data.objects.remove(o, do_unlink=True)
+    for c in [c for c in bpy.data.collections if c.name not in colls]:
+        bpy.data.collections.remove(c)
+
+
+def t_subdiv_shell_export():
+    """Surfaces of converted cages stitched to one shell, out as STEP and IGES and in again: star points of 3, 5 and 6 edges, creases,
+    a closed body and an open one, two settled areas side by side. Large surfaces lie there beside several small ones: the vertices
+    must be at the small ones' corners, and closed bands whose seams lie apart must share their ring."""
+    import bmesh
+    breptopo = importlib.import_module(M + ".breptopo")
+    names, colls = {o.name for o in bpy.data.objects}, {c.name for c in bpy.data.collections}
+    folder = tempfile.mkdtemp(prefix="surfcore_smoke_subd_")
+
+    def prism(n, bottom=True, crease=0.0):
+        """n faces round a point on top (and below), 2 n x 2 faces at the side, all cut once"""
+        def build(bm):
+            rings = []
+            for j in range(3):
+                ring = []
+                for i in range(n):
+                    p, q = (np.array([math.cos(a), math.sin(a)]) * 50 * k for a in (math.tau * i / n, math.tau * (i + 1) / n))
+                    ring += [bm.verts.new((*p, (50 * j - 50) * k)), bm.verts.new((*((p + q) / 2), (50 * j - 50) * k))]
+                rings.append(ring)
+            for a, b in zip(rings, rings[1:]):
+                for i in range(2 * n):
+                    bm.faces.new((a[i - 1], a[i], b[i], b[i - 1]))
+            for ring, z in ((rings[2], 50), (rings[0], -50))[:2 if bottom else 1]:
+                c = bm.verts.new((0, 0, z * k))
+                for i in range(0, 2 * n, 2):
+                    bm.faces.new((c, ring[i - 1], ring[i], ring[i + 1]))
+            if crease:
+                lay = bm.edges.layers.float.new("crease_edge")
+                for i in range(2 * n):
+                    bm.edges.get((rings[2][i - 1], rings[2][i]))[lay] = crease
+            bmesh.ops.subdivide_edges(bm, edges=bm.edges[:], cuts=1, use_grid_fill=True)
+        return build
+
+    def measure(obs):
+        """(free edges, closed, largest gap along shared edges, largest at vertices), mm: the shared edges as the exports find them, the
+        gaps from the surfaces themselves"""
+        S = [st.surface_world(o.name) for o in obs]
+        t = breptopo.native(sc.shell_topology, S, [[list(map(tuple, lp)) for lp in se_mod().current_loops(o)] for o in obs], 0.1 * k, True)
+        uses, gap, corner = {}, 0.0, 0.0
+
+        def off(f, p):
+            return sc.surface_closest(S[f], tuple(p))[2]
+        for f, x in enumerate(t["faces"]):
+            for u in (u for lp in x["loops"] for u in lp if not u["vertex"]):
+                uses.setdefault(u["index"], []).append((f, u["uv"]))
+                corner = max([corner] + [off(f, t["vertices"][v]) for v in t["edges"][u["index"]][1:]])
+        for us in uses.values():
+            if len(us) == 2:
+                for (f, uv), (g, _x) in (us, us[::-1]):
+                    q = [(a[0] + (b[0] - a[0]) * w, a[1] + (b[1] - a[1]) * w) for a, b in zip(uv, uv[1:]) for w in (0.0, 0.31, 0.77)]
+                    gap = max([gap] + [off(g, p) for p in sc.surface_eval(S[f], q[1::max(1, len(q) // 9)])[0]])
+        return t["free"], t["closed"], gap / k, corner / k
+
+    def volume(obs):
+        ctx.view_layer.update()
+        v = 0.0
+        for o in map(root.display_child, obs):
+            o.data.calc_loop_triangles()
+            t, p = np.empty(3 * len(o.data.loop_triangles), dtype=np.int32), np.empty(3 * len(o.data.vertices))
+            o.data.loop_triangles.foreach_get("vertices", t)
+            o.data.vertices.foreach_get("co", p)
+            W = np.array(o.matrix_world)
+            a, b, c = np.moveaxis((p.reshape(-1, 3) @ W[:3, :3].T + W[:3, 3])[t.reshape(-1, 3)], 1, 0)
+            v += float((np.cross(a, b) * c).sum()) / 6
+        return v / k ** 3
+    try:
+        for i, (what, build, sub, free) in enumerate((
+                ("closed, 3 edges, two settled areas", _cube_cage, {}, 0), ("closed, 5 edges, a crease", prism(5, crease=1.0), {}, 0),
+                ("closed, 6 edges, a partial crease", prism(6, crease=0.5), {}, 0),
+                ("open, 5 edges", prism(5, bottom=False), {"boundary_smooth": 'PRESERVE_CORNERS'}, 1))):
+            o = _subdiv_cage(f"SMOKE_subd_out{i}", build, **sub)
+            if i:
+                srf = _subdiv_run(o, per_face=not free)
+            else:
+                top = {p.index for p in o.data.polygons if p.center.z > 49 * k}
+                srf = _subdiv_run(o, top, True)
+                srf += _subdiv_run(o, set(range(len(o.data.polygons))) - top, True)
+            pick(srf)
+            have = {x.name for x in bpy.data.objects}
+            r = bpy.ops.surfcore.shell_stitch('EXEC_DEFAULT')
+            new = [x for x in bpy.data.objects if x.name not in have and root.is_surface(x) and not x.get("sc_display")]
+            m = measure(new)
+            check(f"Subdiv surfaces, {what}: Shell Stitch makes one shell, {free} free edges, gaps below 0.001 mm", r == {'FINISHED'}
+                  and len(new) == len(srf) and len({x["sc_shell"] for x in new}) == 1 and m[:2] == (free, not free) and max(m[2:]) < 1e-3,
+                  f"{len(new)} surfaces, {m}")
+            vol = abs(volume(new))
+            for kind, ext in (("step", "stp"), ("iges", "igs")):
+                path = os.path.join(folder, f"{i}.{ext}")
+                pick(new)
+                r = getattr(bpy.ops.surfcore, "export_" + kind)('EXEC_DEFAULT', filepath=path, scope="SELECTED", shells=True)
+                text = open(path, encoding="ascii").read()
+                if kind == "step":                          # from the text alone: how often every edge is used, one solid
+                    edges = {int(x) for x in re.findall(r"#(\d+) ?= ?EDGE_CURVE", text)}
+                    used = [int(x) for x in re.findall(r"ORIENTED_EDGE\([^)]*#(\d+)", text)]
+                    once = sum(used.count(e) != 2 for e in edges)
+                    solid = text.count("MANIFOLD_SOLID_BREP(")
+                else:
+                    once = free
+                    solid = sum(ln[72:73] == "D" and ln[:8].strip() == "186" for ln in text.splitlines()) // 2
+                have = {x.name for x in bpy.data.objects}
+                r2 = getattr(bpy.ops.surfcore, "import_" + kind)('EXEC_DEFAULT', filepath=path)
+                got = [x for x in bpy.data.objects if x.name not in have and root.is_surface(x) and not x.get("sc_display")]
+                m = measure(got)
+                v = volume(got)
+                check(f"Subdiv surfaces, {what}: {kind.upper()} out and in: " + ("one closed solid" if not free else "one open shell")
+                      + ", every edge shared, gaps below 0.001 mm", r == r2 == {'FINISHED'} and len(got) == len(new) and once == free
+                      and solid == (not free) and m[:2] == (free, not free) and max(m[2:]) < 1e-3 and (free or abs(v - vol) < 1e-3 * vol),
+                      f"{len(got)} faces, edges not used twice {once}, solids {solid}, {m}, volume {v:.0f} / {vol:.0f}")
+            _remove_new(names, colls)
+    finally:
+        _remove_new(names, colls)
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def t_combine_subdiv_area():
+    """Combine Surfaces on converted areas: long edges beside short ones, star points inside; the sides stay on the neighbours' edges."""
+    import bmesh
+    names, colls = {o.name for o in bpy.data.objects}, {c.name for c in bpy.data.collections}
+
+    def poles(bm):                                              # a bulged plate; one edge turned: points of 3 and 5 edges
+        bmesh.ops.create_grid(bm, x_segments=8, y_segments=8, size=80 * k)
+        for v in bm.verts:
+            v.co.z = 12 * k * math.cos(v.co.x / (60 * k)) * math.cos(v.co.y / (70 * k))
+        e = min(bm.edges, key=lambda e: abs((e.verts[0].co + e.verts[1].co).x) + abs((e.verts[0].co + e.verts[1].co).y - 20 * k))
+        bmesh.ops.rotate_edges(bm, edges=[e], use_ccw=True)
+
+    def inside(S, u, v):
+        a, b, c, d = S[2][S[0]], S[2][-S[0] - 1], S[3][S[1]], S[3][-S[1] - 1]
+        P, N = sc.surface_eval(S, [(a + (b - a) * x, c + (d - c) * y) for x, y in zip(u, v)])
+        return np.array(P), np.array(N)
+
+    def measure(R, pieces, beside):
+        """deviation of the pieces' points (no fit points) from R and back; from R's border to the neighbours: gap (mm), angle"""
+        P, Q = ([st.surface_world(o.name) for o in x] for x in (pieces, beside))
+        u, v = (x.ravel() for x in np.meshgrid(np.linspace(.013, .987, 9), np.linspace(.013, .987, 9)))
+        dev = max(sc.surface_closest(R, tuple(p))[2] for S in P for p in inside(S, u, v)[0])
+        back = max(min(sc.surface_closest(S, tuple(p))[2] for S in P) for p in inside(R, u, v)[0])
+        gap = angle = 0.0
+        s = np.linspace(.01, .99, 23)
+        for a, b in ((s, 0 * s), (s, 0 * s + 1), (0 * s, s), (0 * s + 1, s)):
+            for p, n in zip(*inside(R, a, b)):
+                (_u, _v, d), S = min(((sc.surface_closest(S, tuple(p)), S) for S in Q), key=lambda x: x[0][2])
+                m = np.array(sc.surface_eval(S, [(_u, _v)])[1][0])
+                gap = max(gap, d)
+                angle = max(angle, math.degrees(math.asin(min(1.0, np.linalg.norm(np.cross(n, m)) / np.linalg.norm(n) / np.linalg.norm(m)))))
+        return max(dev, back) / k, gap / k, angle
+
+    def area(name, build, sel, per_face=False, **sub):
+        o = _subdiv_cage(name, build, **sub)
+        a = {p.index for p in o.data.polygons if sel(p.center / k)}
+        return o, _subdiv_run(o, a, per_face=per_face), _subdiv_run(o, set(range(len(o.data.polygons))) - a, per_face=per_face)
+
+    def combine(obs, **kw):
+        pick(obs)
+        return _new_surface(bpy.ops.surfcore.combine_surfaces, show_deviation=False, **kw)
+    near = {"spans_mode": "TOLERANCE", "degree": 5, "tolerance": 0.05 * k}
+    try:
+        o, a, b = area("SMOKE_comb_top", _cube_cage, lambda c: c.z > 49)
+        r, new = combine(a[:2], **near)
+        check("Combine Surfaces on two pieces of a converted area: refused, nothing made", r == {'CANCELLED'} and not new, (r, len(new)))
+        r, new = combine(a[:2], whole_area=True, **near)
+        S = st.surface_world(new[0].name) if new else None
+        m = measure(S, a, b) if new else None
+        check("Combine Surfaces, Whole Area: seven surfaces with four star points as one, degree 5, at most 3 x 3 spans, within 0.05 mm of them, "
+              "its edges on the neighbours' within 0.05 mm and 1 degree", len(a) == 7 and len(new) == 1 and S[:2] == (5, 5) and max(S[4:6]) <= 8
+              and m[0] < 0.052 and m[1] < 0.05 and m[2] < 1.0, (len(a), m and [round(x, 4) for x in m], S and S[4:6]))
+        for v in o.data.vertices:
+            if v.co.z > 49 * k:
+                v.co.z += 5 * k
+        o.data.update()
+        ctx.view_layer.update()
+        S = st.surface_world(new[0].name)
+        m = measure(S, a, b)
+        check("Combine Surfaces, history: the combined surface follows the cage through its originals", inside(S, [.5], [.5])[0][0][2] > 53 * k
+              and m[0] < 0.052 and m[1] < 0.05, [round(x, 4) for x in m])
+        _remove_new(names, colls)
+        o, a, b = area("SMOKE_comb_poles", poles, lambda c: max(abs(c.x), abs(c.y)) < 45, boundary_smooth='PRESERVE_CORNERS')
+        r, new = combine(a, **near)
+        m = measure(st.surface_world(new[0].name), a, b) if new else None
+        check("Combine Surfaces: an area with star points of 3 and 5 edges inside, within 0.05 mm, its edges within 0.001 mm and 0.2 degrees",
+              len(a) > 8 and m is not None and m[0] < 0.052 and m[1] < 1e-3 and m[2] < 0.2, (len(a), m and [round(x, 4) for x in m]))
+        _remove_new(names, colls)
+        o, a, b = area("SMOKE_comb_faces", poles, lambda c: max(abs(c.x), abs(c.y)) < 45, per_face=True, boundary_smooth='PRESERVE_CORNERS')
+        r, new = combine(a, **near)
+        m = measure(st.surface_world(new[0].name), a, b) if new else None
+        check("Combine Surfaces: the same area with one surface per face (corner to corner, but in no grid)", len(a) == 16 and m is not None and m[0] < 0.052
+              and m[1] < 0.05 and m[2] < 1.0, (len(a), m and [round(x, 4) for x in m]))
+        _remove_new(names, colls)
+        o, a, b = area("SMOKE_comb_grid", lambda bm: _cube_cage(bm, 1), lambda c: c.z > 49)
+        res = []
+        for hold in (False, True):
+            r, new = combine(a, hold_edges=hold, **near)
+            res.append(measure(st.surface_world(new[0].name), a, b))
+        check("Combine Surfaces, Keep Outer Edges: four surfaces that meet corner to corner, the angle to the neighbours below 1 degree (more "
+              "than twice that without)", len(a) == 4 and res[1][2] < 1.0 and res[0][2] > 2 * res[1][2] and res[1][0] < 0.052 and res[1][1] < 0.05,
+              [[round(x, 4) for x in m] for m in res])
+    finally:
+        _remove_new(names, colls)
 
 
 def t_surface_from_mesh():
@@ -5597,7 +6694,7 @@ def t_query_edit_tools():
 QE_OPENS = set("""feature_modifier accelerated_surface align array_tool ball_corner blend_surface bridge_fillet combine_curves combine_surfaces corner_blend
     contour curvature_curves curve_fillet curve_fit curve_offset curve_project_tangent curve_trim draft extrude fillet_flange fit_scan geometry_mapping highlights horizon intersect isoangle_curves
     mesh_collar mesh_project_curve mesh_project_normal
-    mirror multi_blend object_offset panel_gap path_array profile profile_blend project rail refit_surfaces revolve round set_planar skin square
+    mirror multi_blend nurbs_to_subdiv object_offset panel_gap path_array profile profile_blend project rail refit_surfaces revolve round set_planar skin square
     stitch_seam surface_array surface_fillet surface_from_mesh surface_from_subdiv subdiv_settle surface_offset symmetric_fillet_line trim tube tube_flange variable_offset""".split())
 # ... and those that leave nothing to open: they change an object in place, only look, or have no construction history in Surfcore
 QE_NOT = set("""angular_deviation clean_up contact_analysis edit_comment lattice_center_pivot lattice_clear bend_rig object_editor bevel blend_constraint_dissociate blend_constraint_type blend_curve blend_curve_add_points blend_curve_knot_spacing
@@ -5614,7 +6711,7 @@ QE_NOT = set("""angular_deviation clean_up contact_analysis edit_comment lattice
     subdiv_to_mesh surface_attach surface_close surface_continuity surface_detach surface_extend surface_insert surface_rebuild
     symmetric_modeling symmetry_align text to_bezier toggle_cplane transform_curve transform_cv trim_convert twist_rig unify_normals untrim
     visual_clip wheel_instances zero_transforms add_points blend_constraint_continuity blend_curve_degree grow_shrink primitive selection_set
-    subdiv_edge_loop subdiv_loop_from_edge subdiv_take_back transformer_rig transformer_rig_flexible transformer_rig_rigid transformer_rig_free_modifier
+    subdiv_align_curve subdiv_align_surface subdiv_edge_loop subdiv_loop_from_edge subdiv_take_back transformer_rig transformer_rig_flexible transformer_rig_rigid transformer_rig_free_modifier
     transformer_rig_predefined_modifier transformer_rig_constraint transformer_rig_clamper transformer_rig_remove transformer_rig_revert
     transformer_rig_commit""".split())
 
@@ -8563,9 +9660,12 @@ def t_palette_names():
     for t in pal.ALL_TABLES:
         names = [pal.shown(e[0], 64.0) for e in t if e[0] != "-"]
         twice += [n for n in set(names) if names.count(n) > 1]
-    check("Palette names: none cut off in the two-column palette at its normal width, no name twice in a tab; Surface Fillet = srfillet, "
-          "whole where there is room", not cut and not twice and pal.shown("Surface Fillet", 60.0) == "srfillet"
+    check("Palette names: none cut off in the two-column palette at its normal width, no name twice in a tab; Surface Fillet = Srfillet, "
+          "whole where there is room", not cut and not twice and pal.shown("Surface Fillet", 60.0) == "Srfillet"
           and pal.shown("Surface Fillet", 200.0) == "Surface Fillet", f"cut {cut}, twice {twice[:8]}")
+    small = [n for t in pal.ALL_TABLES for e in t if e[0] != "-" for n in (e[0], pal.SHORT.get(e[0], "X")) if n.lstrip("0123456789 ")[:1].islower()]
+    small += [n for n in pal.SHORT.values() if any(w.lstrip("0123456789")[:1].islower() for w in n.split())]
+    check("Palette names: whole and short ones start with a capital letter", not small, str(small[:12]))
     bad = []
     for t in pal.ALL_TABLES:
         for e in t:
@@ -13789,6 +14889,123 @@ def t_personal_marking_menus():
           f"cleared {cleared}, back {back}, imported {imported}")
 
 
+def t_alias_marking_menus():
+    """Marking menus of an Alias user (user request 2026-12-24): the set of the workspace in use, the menu of each mouse button by its
+    name, the user's names, option values, empty places, commands Surfcore lacks; a profile, a set alone, a packed file, an older
+    file; taken over as personal menus. Written to a temporary folder, never to the user's own file."""
+    import tempfile
+    import zipfile
+    ma, me_, mm_ = (sys.modules[M + "." + n] for n in ("mmalias", "mmedit", "mmenus"))
+
+    def it(cmd, title, **syms):
+        return {"__type__": "layout.menuitem", "__name__": cmd + "#7", "instanceOf": cmd, "title": title,
+                "__children__": [dict(syms, __name__="symbols")]}
+    blank = it("ShelfExtras_BLANK_NoOp_function", "Blank")
+    kinds = {k_: 0 for k_ in mm_.COMPONENTS}
+    left = [it("Nothing", "nothing"), it("Component", "My Mesh", **dict(kinds, mo_pick_meshes=1)), blank, it("TglModel", "Hide Model"),
+            it("Component", "Crv", **dict(kinds, mo_pick_curves=1)), it("PickReference", "Refs"), it("HullFace", " Face  Pick "), it("LayerPickObjects", "On Layer"),
+            blank, it("Extend", "Extend Merge", mo_extend_merge=1), it("Extend", "Extend", mo_extend_merge=["bounded", 0, 1, 0])]
+    right = [it("DisplayControl", "Controls ON", mo_disp_active_cv=1, mo_disp_object=1),
+             it("DisplayControl", "Controls OFF", mo_disp_active_cv=1, mo_disp_object=["bounded", 0, 6, 0]), it("DiagnosticShade_Zebra", "Stripes")]
+    menu = lambda name, items: {"__type__": "layout.menu", "__name__": name, "__children__": items}
+    mine = {"__type__": "layout.menulevel", "__name__": "Anna#1", "title": "Anna Class A", "MmLeft": "L", "MmMiddle": "M", "MmRight": "R",
+            "__children__": [menu("R", right), menu("L", left), menu("M", [it("Move", "Move")])]}
+    other = dict(mine, __name__="Default_MMenus", title="Default Marking Menus")
+    ws = lambda name, s: {"__name__": name + "#1", "Name": name, "__children__": [{"__name__": "Config", "MarkingMenu": s}]}
+    prof = {"__name__": "DefaultPrefs", "__children__": [
+        {"__name__": "Workspaces", "active_workspace": "Class A#1", "__children__": [ws("Default", "Default_MMenus"), ws("Class A", "Anna#1")]},
+        {"__name__": "BaseWorkspace", "__children__": [{"__name__": "Layouts", "__children__": [other, mine]}]}]}
+    tmp = tempfile.mkdtemp()
+    at = lambda n: os.path.join(tmp, n)
+    for n, d in (("User Profile.json", prof), ("set.json", mine)):
+        with open(at(n), "w", encoding="utf-8") as f:
+            json.dump(d, f)
+    with zipfile.ZipFile(at("anna.aps"), "w") as z:
+        z.writestr("icons/a.png", b"no text")
+        z.writestr("prefs/profile.json", json.dumps(prof))
+    with open(at("old.aps"), "w") as f:
+        f.write("(define ui-menus '((left . pick)))")
+    sets, active = ma.read_sets(at("User Profile.json"))
+    s = ma.pick_set(sets, active)
+    lay = ma.items_of(s)
+    L, X = lay["left"]
+    show = lambda i: i and (i["label"], i["op"], i["props"])
+    only = {n: n == "meshes" for n in mm_.COMPONENTS.values()}
+    check("Alias marking menus: the set of the workspace in use is chosen, each button's menu is found by its name, names are the user's "
+          "and start with a capital letter",
+          [x["name"] for x in sets] == ["Default_MMenus", "Anna#1"] and active == "Anna#1" and s["used"] == ["Class A"]
+          and [i and i["label"] for i in L] == ["Nothing", "My Mesh", None, "Hide Model (later)", "Crv", "Refs", "Face Pick", "On Layer"]
+          and lay["middle"][0][0]["label"] == "Move" and lay["middle"][0][1] is None and ma.missing(s) == ["Hide Model"],
+          (active, [i and i["label"] for i in L], ma.missing(s)))
+    check("Alias marking menus: option values of an entry are used: Pick Mesh, Pick Curve, Extend with and without Merge, Controls ON / OFF",
+          show(L[1])[1:] == ("surfcore.pick_component", only) and L[4]["props"] == {"mode": "CURVES"}
+          and [json.loads(i["props"]["options"]) for i in X] == [{"merge": True}, {"merge": False}]
+          and [i["props"] for i in lay["right"][0][:2]] == [{"show": True}, {"show": False}]
+          and L[5]["op"] == "surfcore.pick_reference" and L[6]["props"] == {"mode": "FACE"}, [show(i) for i in L + X])
+    same = [ma.pick_set(*ma.read_sets(at(n)))["menus"] == s["menus"] for n in ("set.json", "anna.aps")]
+    try:
+        ma.read_sets(at("old.aps"))
+        refused = ""
+    except ValueError as e:
+        refused = str(e)
+    check("Alias marking menus: a set exported alone and a packed file give the same; an older file is refused with a hint",
+          same == [True, True] and "2024" in refused, (same, refused))
+    me_._path_override[0] = at("marking_menus.json")
+    try:
+        me_.reset()
+        me_.assign("left", 0, me_.entry_for(0))
+        before = open(at("marking_menus.json"), encoding="utf-8").read()
+        got, n, gone, kept = ma.take_over(at("anna.aps"), "Anna Class A")
+        cur = mm_.current_layout()
+        labels = [i and i["label"] for i in cur["left"][0]]
+        me_.rename("left", 3, "Model")                    # the greyed entry stays what it is when the menu is edited
+        me_.move("left", 0, 1)
+        after = [i and i["label"] for i in mm_.current_layout()["left"][0]]
+        backup = open(kept, encoding="utf-8").read() == before
+        note = me_.source_note()
+        me_.save(me_.editable(), at("export.json"))
+        me_.reset()
+        me_.import_file(at("export.json"))
+        back = [i and i["label"] for i in mm_.current_layout()["left"][0]] == after
+        try:
+            ma.take_over(at("anna.aps"), "Bert")
+            wrong = ""
+        except ValueError as e:
+            wrong = str(e)
+        kinds_ = me_._is_alias(at("anna.aps")), me_._is_alias(at("export.json"))
+    finally:
+        me_._path_override[0] = None
+        me_._changed()
+    check("Alias marking menus: taken over as the personal ones (the ones before kept in a file), then edited, exported and imported; an "
+          "unknown set name is refused with the names there are",
+          got["name"] == "Anna#1" and n == 13 and gone == ["Hide Model"] and labels == [i and i["label"] for i in L] and backup and "Anna Class A" in note
+          and after == ["My Mesh", "Nothing", None, "Model (later)", "Crv", "Refs", "Face Pick", "On Layer"] and back and "Anna#1" in wrong and kinds_ == (True, False),
+          (n, gone, labels, after, backup, note, back, wrong, kinds_))
+    bad = []
+    for name in sorted(mm_.alias_names()):
+        i = mm_.map_command(name, {})
+        if i is None or i["op"] is None:
+            continue
+        if not me_._op_exists(i["op"]):
+            bad.append((name, i["op"]))
+            continue
+        mod, fn = i["op"].split(".")
+        rna = getattr(getattr(bpy.ops, mod), fn).get_rna_type().properties
+        for p, v in i["props"].items():
+            if p not in rna or (rna[p].type == 'ENUM' and rna[p].enum_items and v not in rna[p].enum_items):
+                bad.append((name, i["op"], p, v))
+        if not i["label"][:1].isupper() and not i["label"][:1].isdigit():
+            bad.append((name, i["label"]))
+    check("Alias marking menus: every connected command has its operator and options, and a name with a capital letter", not bad, str(bad[:8]))
+    sce = ctx.scene
+    bpy.ops.surfcore.diagnostic_shade(shade="surfcore_random_color")
+    a = sce.surfcore_random_color
+    bpy.ops.surfcore.diagnostic_shade(shade="surfcore_zebra")
+    b = (sce.surfcore_random_color, sce.surfcore_zebra)
+    bpy.ops.surfcore.diagnostic_shade(shade="OFF")
+    check("Diagnostic Shade from a marking menu: on, another one in its place, Shading Off", a and b == (False, True) and not sce.surfcore_zebra, (a, b))
+
+
 def t_extend_free():
     """Extend Free (user request 2026-12-06: drag a curve's end or a surface's edge longer or shorter, the change
     shown): +20 / -30 mm at either end of a line and of a quarter arc R 50, and across each edge of a 100 x 100 mm
@@ -16761,6 +17978,8 @@ def _xfr_as_before():
     if rig is not None:
         d = tr.data(rig)
         d["auto_update"], d["max_samples"] = True, tr.MAX_SAMPLES
+        d.pop("rule", None)                                           # (the warp of rigs made before v0.460.0, box corners and samples per span)
+        d["density"] = 1.0
         tr._save(rig, d)
 
 
@@ -16904,6 +18123,89 @@ def t_transformer_renamed():
     check("Transformer Rig follows with its target, modifier and constraint renamed", abs(res[0]) < 1e-3 and abs(res[1] - 10) < 0.05, res)
 
 
+def t_transformer_rig_alias():
+    """Transformer Rig against Alias 2027.1 (four rigs of alias_check/transformer_rig3 / 4 / 5 / 6_2027.json, recorded in cm over
+    Alias' script interface; Positional constraints, all defaults, geometry in alias_check/TRANSFORMER_RIG_2027.md): Number of Samples
+    63, 46, 40 and 12; every CV of the targets where Alias has it, except where Alias holds a stretch beyond a constraint the curve
+    only passes at a distance (left out: listed per curve), and the inner CVs of a surface (0.05 mm)."""
+    folder = os.environ.get("SC_TREE") or os.path.join(os.path.expanduser("~"), "Documents", "surfcore")
+    tr = sys.modules[M + ".transformerrig"]
+    rg = sys.modules[M + ".rigs"]
+    y0 = 14000.0                                                       # mm: away from everything else
+    before = set(bpy.data.objects.keys())
+    res = {}
+    seg = lambda a, b, g: [tuple(10 * (a[i] + (b[i] - a[i]) * t) for i in range(3)) for t in g]
+    grev = lambda U, d: [sum(U[i + 1:i + d + 1]) / d for i in range(len(U) - d - 1)]
+
+    def curve(name, a, b, deg, n):
+        U = [0.0] * (deg + 1) + [float(i) for i in range(1, n)] + [float(n)] * (deg + 1)
+        P = [(x * k, (y + y0) * k, z * k) for x, y, z in seg(a, b, [t / n for t in grev(U, deg)])]
+        return ce.new_curve(ctx, "SMOKE_" + name, (deg, U, P, [1.0] * len(P)))
+
+    def sheet(name, f, deg=1):
+        P = [f(i / deg, j / deg) for i in range(deg + 1) for j in range(deg + 1)]
+        o = root.create_cage("SMOKE_" + name, (deg, deg, [0.0] * (deg + 1) + [1.0] * (deg + 1), [0.0] * (deg + 1) + [1.0] * (deg + 1), deg + 1, deg + 1,
+                                               [(10 * x * k, (10 * y + y0) * k, 10 * z * k) for x, y, z in P], None), [ctx.collection])
+        root.rebuild_display(o)
+        return o
+    line5 = ((3, 1), (3, 2), (5, 1), (5, 2), (2, 2), (1, 1), (3, 4))
+    RIGS = [
+        ("3", 63, lambda: ([curve("tc_T%d" % i, (-5, y, z), (15, y, z), 3, 40) for i, (y, z) in enumerate(((83, 0), (86, 1.5), (90, 0)))]
+                           + [sheet("tc_S2", lambda u, v: (1 + 8 * u, 81 + 7 * v, 1 + 2 * u * v + u * u), 3)],
+                           [sheet("tc_CA", lambda u, v: (-2 + 2 * u, 80 + 9 * v, 0)), sheet("tc_CB", lambda u, v: (12 + u, 80 + 3 * v, .5 * u))],
+                           sheet("tc_M", lambda u, v: (4.5 + 3 * u, 84 + 6 * v, 3))), (0, 3, 0),
+         {"tc_T0": slice(0, 30)}),                  # (touches the corner of tc_CB at x 12: Surfcore stops there, Alias goes on)
+        ("4", 46, lambda: ([curve("te_T%d" % i, (-4, 121 + 1.5 * i, .3 * i), (14, 122 + 1.5 * i, .3 * i + 1), d, n) for i, (d, n) in enumerate(line5)],
+                           [curve("te_C", (0, 120, 0), (0, 130, 0), 3, 1)], curve("te_M", (8.3, 122.2, 1), (8.3, 128.2, 1), 3, 1)), (3, 2, 10),
+         {"te_T%d" % i: slice(-1, None) for i in range(5)}),
+        ("5", 40, lambda: ([curve("tf_T%d" % i, (-10, y, z), (50, y, z), 3, 20) for i, (y, z) in enumerate(((170, 0), (185, 3)))],
+                           [curve("tf_C", (0, 160, 0), (0, 200, 0), 3, 1)], curve("tf_M", (30, 172, 1), (30, 178, 1), 3, 1)), (0, 0, 20),
+         {"tf_T0": slice(12, None), "tf_T1": slice(12, None)}),
+        ("6", 12, lambda: ([curve("tg_T%d" % i, (-5, y, z), (15, y, z), 3, 8) for i, (y, z) in enumerate(((220, 0), (226, 1.5)))],
+                           [], curve("tg_M", (5, 221, 1), (5, 225, 1), 3, 1)), (2, 0, 10), {})]
+    try:
+        for tag, count, build, move, part in RIGS:
+            with open(os.path.join(folder, "alias_check", f"transformer_rig{tag}_2027.json"), encoding="utf-8") as fh:
+                want = json.load(fh)
+            targets, walls, mod = build()
+            pick(targets)
+            bpy.ops.surfcore.transformer_rig('EXEC_DEFAULT')
+            rig = tr.current(ctx)
+            if walls:
+                pick(walls)
+                bpy.ops.surfcore.transformer_rig_constraint('EXEC_DEFAULT', continuity="POSITION")
+            pick([mod])
+            bpy.ops.surfcore.transformer_rig_free_modifier('EXEC_DEFAULT')
+            rg._write(mod, rg._world_points(mod) + np.array(move, float) * k)
+            ctx.view_layer.update()
+            pick([rig])
+            bpy.ops.surfcore.transformer_rig_go('EXEC_DEFAULT')
+            res[tag + " samples"] = (tr._stats[rig.name][0], count, 0)
+            for o in targets:
+                nm = o.name.replace("SMOKE_", "")
+                if nm not in want:
+                    res[nm] = ("no recorded CVs", 0, 0)
+                    continue
+                A = np.array(want[nm], float) * 10
+                B = np.array(rg._world_points(o)) / k - [0, y0, 0]
+                if A.shape != B.shape:
+                    res[nm] = (B.shape, A.shape, 0)
+                    continue
+                E = np.abs(A - B).max(axis=1)
+                if nm == "tc_S2":
+                    E = E.reshape(4, 4)
+                    res[nm + " inner"] = (float(E[1:3, 1:3].max()), 0, 0.05)
+                    E = np.r_[E[[0, -1]].ravel(), E[:, [0, -1]].ravel()]
+                res[nm] = (float(E[part.get(nm, slice(None))].max()), 0, 0.003 if tag != "6" else 0.65)     # (no constraint: Alias' rule only fitted)
+            for o in list(targets) + list(walls) + [mod]:
+                o.select_set(False)
+    finally:
+        _xfr_clean(before)
+    good = lambda v: isinstance(v[0], (int, float)) and abs(v[0] - v[1]) <= v[2]
+    check("Transformer Rig as Alias 2027.1: samples (63, 46, 40, 12), curves within 0.003 mm, a surface's edges within 0.003 and inner CVs within 0.05 mm; without a constraint within 0.65 mm of a 10 mm move",
+          len(res) == 4 + 5 + 7 + 2 + 2 and all(good(v) for v in res.values()), {n: v[:2] if not good(v) else round(float(v[0]), 5) for n, v in res.items()})
+
+
 def t_transformer_rig_new_defaults():
     """Transformer Rig's Auto Update and Maximum Number of Samples as Alias' defaults for new rigs (DefaultPrefs.json
     TransformerRig_AutoRecalc 0, 1000 samples), kept per rig: a new rig's plate waits for Go after the modifier moved 10 mm, Go
@@ -16956,7 +18258,7 @@ def t_transformer_rig_new_defaults():
         ctx.scene.surfcore_transformer_auto_update = True
         d = tr.data(rig)
         res["control box sets the current rig's values"] = (d.get("max_samples") == 20 and d.get("auto_update") is True
-                                                            and tr._stats[rig.name][0] == 3 * 20 + 8 + 2 * 20 + 8) or (d, tr._stats.get(rig.name))
+                                                            and d.get("density") == 0.5 and tr._stats[rig.name][0] == 3 * 20) or (d, tr._stats.get(rig.name))
         d.pop("auto_update")
         d.pop("max_samples")
         tr._save(rig, d)
@@ -47434,6 +48736,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Transformer rig renamed", t_transformer_renamed),
     ("Transformer rig options", t_transformer_rig_options),
     ("Transformer rig new defaults", t_transformer_rig_new_defaults),
+    ("Transformer rig as Alias", t_transformer_rig_alias),
     ("Transformer rig parts", t_transformer_rig_parts),
     ("Transformer rig trim shrink", t_transformer_rig_trim_shrink),
     ("Transformer rig region of interest", t_transformer_rig_roi),
@@ -47503,6 +48806,12 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Surface from mesh", t_surface_from_mesh),
     ("Surface From Subdiv", t_surface_from_subdiv),
     ("Settle Area", t_settle_area),
+    ("Subdiv Align", t_subdiv_align),
+    ("Subdiv Align borders", t_subdiv_align_borders),
+    ("Subdiv Align as Alias", t_subdiv_align_alias),
+    ("NURBS to Subdiv", t_nurbs_to_subdiv),
+    ("Subdiv shell export", t_subdiv_shell_export),
+    ("Combine subdiv area", t_combine_subdiv_area),
     ("Surface From Mesh as Alias", t_surface_from_mesh_alias),
     ("Combine manipulators", t_combine_manipulators),
     ("Curve manipulators", t_curve_manipulators),
@@ -47978,6 +49287,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Rigs", t_rigs),
     ("Rig axis and turn", t_rig_axis_and_turn),
     ("Personal marking menus", t_personal_marking_menus),
+    ("Alias marking menus", t_alias_marking_menus),
     ("Extend Free", t_extend_free),
     ("Extend Free picking", t_extend_free_view),
     ("Extend Free trimmed", t_extend_free_trim),

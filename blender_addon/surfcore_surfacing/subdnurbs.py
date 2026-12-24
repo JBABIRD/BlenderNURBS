@@ -82,7 +82,8 @@ def step(m):
     vertex j, that vertex first, then the point of the edge j -> j + 1, the face's point, the point of the edge before."""
     V, F, n, ne = m.V, m.F, len(m.V), len(m.ends)
     fp = V[F].mean(axis=1)
-    side = np.zeros((ne, 3))
+    k3 = V.shape[1]                                         # (3; more: weights in place of points, subdseam.py)
+    side = np.zeros((ne, k3))
     np.add.at(side, m.edge, np.repeat(fp, 4, axis=0))
     mid = V[m.ends].mean(axis=1)
     smooth = np.where(m.open[:, None], mid, (V[m.ends].sum(axis=1) + side) / 4.0)
@@ -92,7 +93,7 @@ def step(m):
     vchild = np.where(m.vsharp >= FULL, FULL, np.maximum(m.vsharp - 1.0, 0.0))
     # the vertices: smooth, crease or corner rule, blended while the sharpness runs out
     val = np.bincount(m.ends.ravel(), minlength=n).astype(float)
-    esum, fsum, csum = np.zeros((n, 3)), np.zeros((n, 3)), np.zeros((n, 3))
+    esum, fsum, csum = np.zeros((n, k3)), np.zeros((n, k3)), np.zeros((n, k3))
     np.add.at(esum, m.ends[:, 0], V[m.ends[:, 1]])
     np.add.at(esum, m.ends[:, 1], V[m.ends[:, 0]])
     np.add.at(fsum, F.ravel(), np.repeat(fp, 4, axis=0))
@@ -238,7 +239,7 @@ def nets(m, faces, end):
     prev = lambda x: np.where(x % 4, x - 1, x + 3)
     faces = np.asarray(faces, int)
     n, v = len(faces), m.F.ravel()
-    C = np.full((n, 4, 4, 3), np.nan)
+    C = np.full((n, 4, 4, m.V.shape[1]), np.nan)
     inner = [(1, 1), (2, 1), (2, 2), (1, 2)]
     step2 = [(1, 0), (0, 1), (-1, 0), (0, -1)]
     for (i, j), k in zip(inner, range(4)):
@@ -771,13 +772,13 @@ def fit(m, faces, good, end, P, N, net):
 
 # --------------------------------------------------------------------------- all of it
 def convert(V, polys, creases=None, corners=None, smooth_corners=False, picked=None, tol=1e-5, angle=0.1, levels=3, most=48,
-            again=None):
+            again=None, each=False):
     """The limit surface of a cage as NURBS. creases: (pairs of vertices, sharpnesses), corners: sharpness of the vertices,
     picked: the faces wanted (all; patches at a star point are solved with all its faces, so areas converted one by one meet), tol: distance allowed for the fitted patches, angle: degrees at their seams, levels: how
     often the faces beside star points may be subdivided. Returns a dict: surfaces: [(du, dv, ku, kv, CVs [nu, nv, 3])],
     kind: "exact" / "fit" of each, faces: the cage's faces of each, gap, angle: the largest left (over: how many groups are
     over a limit), flat: points with two edges only (the patches are flat angles there, no tangent plane of their own),
-    again: per level the faces that were subdivided again; given back as `again`, the same cage in another shape gets the same
+    each: one surface per face, as Alias (else the largest rectangles of faces); again: per level the faces that were subdivided again; given back as `again`, the same cage in another shape gets the same
     surfaces."""
     polys = [list(p) for p in polys]
     if creases is not None:
@@ -803,7 +804,13 @@ def convert(V, polys, creases=None, corners=None, smooth_corners=False, picked=N
             C = nets(m, exact, end)
             where = -np.ones(len(m.F), int)
             where[exact] = np.arange(len(exact))
-            for G in rectangles(m, ok & emit, end):
+            if not each:
+                grids = rectangles(m, ok & emit, end)
+            elif not depth:
+                grids = [[[(int(f), 0)]] for f in exact]
+            else:                                               # (parts of a face at a star point: gathered inside that face)
+                grids = [G for o in np.unique(m.origin[exact]) for G in rectangles(m, ok & emit & (m.origin == o), end)]
+            for G in grids:
                 X, ku, kv = grid_surface(m, G, C, where)
                 if coarse or depth:
                     X, ku = thin(X, ku)

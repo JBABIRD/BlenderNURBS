@@ -24,6 +24,7 @@ TOOLS = {
     "surfcore.surface_offset": "mo_surface_offset_create_metadata",
     "surfcore.object_offset": "mo_ch_offset_create_metadata",
     "surfcore.feature_modifier": "mo_feature_modifier_create_metadata",
+    "surfcore.nurbs_to_subdiv": "mo_surface_to_subdiv_create_metadata",
     "surfcore.surface_from_mesh": "mo_quicksrf_create_metadata",
     "surfcore.symmetric_fillet_line": "mo_symmetric_fillet_create_metadata",
     "surfcore.trim_convert": "mo_trim_convert_create_metadata", "surfcore.tube": "mo_tubular_offset_create_metadata",
