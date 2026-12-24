@@ -704,8 +704,9 @@ def t_transformer():
         ctx.view_layer.objects.active = rig
         run("transformer_rig_go")
         up = shape() - was
-        case(f"Transformer Rig on {lab}: the modifier 10 up: the target rises, no further than twice that", np.isfinite(up).all() and up[:, 2].max() > 0.5 * s
-             and np.abs(up).max() < 20 * s, (float(up[:, 2].max()), float(np.abs(up).max())))
+        case(f"Transformer Rig on {lab}: the modifier 10 up: the target rises, no further than six times that", np.isfinite(up).all() and up[:, 2].max() > 0.4 * s
+             and np.abs(up).max() < 60 * s,       # (r^3 kernels without a linear part, as Alias: a line's far end swings to -42)
+             (float(up[:, 2].max()), float(np.abs(up).max())))
         if not mesh:
             sound("Transformer Rig", lab, o, size)
         shift(mod, (0, 0, -10 * s))

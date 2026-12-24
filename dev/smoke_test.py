@@ -2880,7 +2880,7 @@ def t_subdiv_align_alias():
             r = {str(e)}
         check("Subdiv Align Curve's Align: points in two rows are refused, nothing left behind", r != {'FINISHED'}
               and len([x for x in bpy.data.objects if x.name not in there and "sc_curve" in x]) == len(new), r)
-        # Subdiv Align Surface's Align and Generate Surface (Alias' fit of the CVs not found: compared at the points)
+        # Subdiv Align Surface's Align and Generate Surface (the rule from five recordings)
         patch, G = bpy.ops.surfcore.subdiv_align_patch, data["generate srf"]
         P = np.array(G["points"])
         o = sheet("SMOKE_saa_patch", P[:7].tolist(), (1.2, 0, 0), 6)
@@ -2902,22 +2902,29 @@ def t_subdiv_align_alias():
             st.update_builds_using([new[0].name])
         up = (cvs(o) - fitted)[:, 2] * 10
         R3 = np.array(G["surface"])
-        ax = sa.fit_patch(P, 3).reshape(4, 4, 3)
+        ax = sa.fit_patch(P, 3, 1.0).reshape(4, 4, 3)
         turns = [(a, b) for a in (1, -1) for b in (1, -1)]
         near3 = min(np.abs(ax[::a, ::b].reshape(-1, 3) - R3).max() for a, b in turns)
         grid = np.array([(40 + 1.5 * i, 20.0 + j, 0.5 if (i, j) == (1, 2) else 0.0) for i in range(6) for j in range(7)])
-        L3 = sa.fit_patch(grid, 3).reshape(4, 4, 3)
+        L3 = sa.fit_patch(grid, 3, 1.0).reshape(4, 4, 3)
         lifted = min(np.abs(L3[::a, ::b].reshape(-1, 3) - np.array(data["generate srf, one point lifted"]["surface"])).max() for a, b in turns) * 10
         red = np.array([[1, 0, 0, 0], [-0.25, 0.75, 0.75, -0.25], [0, 0, 0, 1.0]])
         two = np.einsum("ai,bj,ijk->abk", red, red, R3.reshape(4, 4, 3)).reshape(-1, 3)
-        same = np.abs(sa.fit_patch(P, 2) - np.einsum("ai,bj,ijk->abk", red, red, ax).reshape(-1, 3)).max()
-        ends = np.abs(sa.fit_patch(P, 1) - ax[[0, 0, 3, 3], [0, 3, 0, 3]].reshape(-1, 3)).max()
-        check("Generate Surface: degrees 2 and 1 are the cubic reduced as Alias 2027.1; a grid with one point lifted by 5 mm: CVs within 0.12 mm of Alias'",
-              np.abs(two - np.array(G["surface 2"])).max() < 1e-9 and same < 1e-9 and ends < 1e-9 and lifted < 0.12 and near3 < 1.2, (near3, lifted, same, ends))
+        same = np.abs(sa.fit_patch(P, 2, 1.0) - np.einsum("ai,bj,ijk->abk", red, red, ax).reshape(-1, 3)).max()
+        ends = np.abs(sa.fit_patch(P, 1, 1.0) - ax[[0, 0, 3, 3], [0, 3, 0, 3]].reshape(-1, 3)).max()
+        others = {}
+        for n_ in ("5 x 5 points", "3 x 6 points"):
+            rec = data["generate srf, " + n_]
+            F_ = sa.fit_patch(np.array(rec["points"]), 3, 1.0).reshape(4, 4, 3)
+            others[n_] = min(np.abs(F_[::a, ::b].reshape(-1, 3) - np.array(rec["surface"])).max() for a, b in turns) * 10
+        check("Generate Surface as Alias 2027.1: a rough sheet of 42 points, one with a point lifted by 5 mm, 25 points: every CV within 0.0005 mm; 18 points in three rows "
+              "(CVs 100 mm out, also in Alias) within 0.01 mm; degrees 2 and 1 are the cubic reduced",
+              np.abs(two - np.array(G["surface 2"])).max() < 1e-9 and same < 1e-9 and ends < 1e-9 and max(lifted, near3 * 10, others["5 x 5 points"]) < 5e-4
+              and others["3 x 6 points"] < 0.01, (near3 * 10, lifted, others, same, ends))
         S = st.surface_world(new[0].name) if new else None
         after = max(sc.surface_closest(S, tuple(q * u))[2] for q in cvs(o)) / k if new else 9
-        check("Subdiv Align Surface's Generate Surface: the points lie on it, also after it moved; Alias 2027.1's surface at most 0.2 mm from them, "
-              "the points before as near to ours as to Alias' (rms)", r == {'FINISHED'} and ours < 2e-3 and after < 2e-3 and theirs < 0.2 and off[0] <= off[1] * 1.001
+        check("Subdiv Align Surface's Generate Surface: the points lie on it, also after it moved; Alias 2027.1's surface at most 0.002 mm from them, "
+              "the points before as near to ours as to Alias' (rms)", r == {'FINISHED'} and ours < 2e-3 and after < 2e-3 and theirs < 2e-3 and off[0] <= off[1] * 1.001
               and len(sa.records(o)) == 1 and up.min() > 1, (r, ours, after, theirs, off, up.min()))
         made += new
         o = sheet("SMOKE_saa_patch2", P[:7].tolist(), (1.2, 0, 0), 6)
@@ -15235,6 +15242,62 @@ _COS_F1 = ([0, 0.77147, 0.77147, 0.77147, 2.0122264, 2.0122264, 2.0122264, 5.036
 _COS_Q4 = [(1.65496, 0.6), (2.3615072, 1.0), (1.65496, 1.4), (0.8681933, 1.0)]
 
 
+def t_offset_crease():
+    """Surfaces with a crease as Alias 2027.1 (2026-12-24, alias_check/OFFSET_2027.md): Surface Offset (every mode) and Variable Surface Offset
+    refuse them over 0.1 degrees, a good surface picked with one is still built; Object Edit > Offset cuts at 1 degree and offsets each side."""
+    ctx = bpy.context
+    seen0 = {x.name for x in bpy.data.objects}
+    K = [0.0, 0.0, 1.0, 1.0]
+
+    def fold(name, deg, y0=0.0, up=None):
+        t = math.tan(math.radians(deg))
+        S = (1, 1, [0.0, 0.0, 0.5, 1.0, 1.0], K, 3, 2, [((9000 + x) * k, (y0 + y) * k, z * k) for x, z in ((-50, 0), (0, 0), (up or (50, 50 * t))) for y in (0, 100)], None)
+        o = root.create_cage(name, S, [ctx.collection])
+        root.rebuild_display(o)
+        return o
+
+    def run(op, obs, **kw):
+        have = {x.name for x in bpy.data.objects}
+        pick(obs)
+        r = op('EXEC_DEFAULT', **kw)
+        return r, [x for x in bpy.data.objects if x.name not in have and root.is_surface(x)]
+    try:
+        so, oo = bpy.ops.surfcore.surface_offset, bpy.ops.surfcore.object_offset
+        got = {}
+        for a in (0.099, 0.101, 0.95, 1.0):
+            o = fold("SMOKE_crease", a)
+            got[a] = (len(run(so, [o], distance=10 * k)[1]), len(run(oo, [o], distance=1 * k)[1]))
+        check("Crease limits as Alias: Surface Offset to 0.1 degrees, Object Edit > Offset cuts from 1 degree",
+              got == {0.099: (1, 1), 0.101: (0, 1), 0.95: (0, 1), 1.0: (0, 2)}, got)
+        B, flat = fold("SMOKE_crease_b", 0, 200, (20, 60)), fold("SMOKE_crease_flat", 0, 400)
+        modes = {m: run(so, [B], distance=10 * k, mode=m)[0] for m in ('AUTOMATIC', 'CV', 'EXPLICIT', 'ORIGINAL')}
+        var = run(bpy.ops.surfcore.variable_offset, [B], d00=5 * k, d10=5 * k, d01=5 * k, d11=5 * k)[0]
+        r, new = run(so, [flat, B], distance=10 * k)
+        check("Surface Offset (four modes) and Variable Surface Offset refuse a creased surface, a flat one with it is offset",
+              all(v == {'CANCELLED'} for v in modes.values()) and var == {'CANCELLED'} and r == {'FINISHED'} and len(new) == 1, (modes, var, r, len(new)))
+        r, new = run(oo, [B], distance=1 * k)
+        # Alias (cm): (15, 0, 0.1) (20, 0, 0.1) and (19.905132, 0, 0.031623) (21.905132, 0, 6.031623) for a crease at x 20
+        want = [[(-50, 1), (0, 1)], [(-0.94868, 0.31623), (19.05132, 60.31623)]]
+
+        def rows(o):
+            t = root.surface_tuple(o, True)
+            return sorted({(round(p[0] / k - 9000, 4), round(p[2] / k, 4)) for p in t[6]})
+        have = sorted(rows(o) for o in new)
+        check("Object Edit > Offset over a crease: Alias' two surfaces",
+              len(have) == 2 and np.abs(np.array(have) - np.array(want)).max() < 2e-3 * max(1.0, 1.0), have)
+        t = root.surface_tuple(B, False)
+        t = (*t[:6], [(p[0], p[1], p[2] + 7 * k) for p in t[6]], t[7])
+        sys.modules[M + ".degree_ui"].write_surface(B, t)
+        root.rebuild_display(B)
+        st.update_builds_using(B.name)
+        have2 = sorted(rows(o) for o in new)
+        check("Object Edit > Offset over a crease: both sides follow the original",
+              np.abs(np.array(have2) - np.array(have) - (0, 7)).max() < 2e-3, have2)
+    finally:
+        for o in [x for x in bpy.data.objects if x.name not in seen0]:
+            bpy.data.objects.remove(o, do_unlink=True)
+
+
 def t_object_offset_corners():
     """Object Edit > Offset on curves with corners, tight bends, a cusp, uneven and double knots, against 17 results of
     Alias 2027.1 (alias_check/offset_corners_2027.json); the operator with Curve Break Connection Off and its history."""
@@ -18177,7 +18240,7 @@ def t_transformer_renamed():
 def t_transformer_rig_alias():
     """Transformer Rig against Alias 2027.1 (four rigs of alias_check/transformer_rig3 / 4 / 5 / 6_2027.json, recorded in cm over
     Alias' script interface; Positional constraints, all defaults, geometry in alias_check/TRANSFORMER_RIG_2027.md): Number of Samples
-    63, 46, 40 and 12; every CV of the targets where Alias has it, also where Alias holds a stretch beyond a constraint the curve
+    63, 46, 40 and 11; every CV of the targets where Alias has it, also where Alias holds a stretch beyond a constraint the curve
     only passes at a distance (the region of interest), and the inner CVs of a surface (0.05 mm)."""
     folder = os.environ.get("SC_TREE") or os.path.join(os.path.expanduser("~"), "Documents", "surfcore")
     tr = sys.modules[M + ".transformerrig"]
@@ -18205,23 +18268,27 @@ def t_transformer_rig_alias():
                            + [sheet("tc_S2", lambda u, v: (1 + 8 * u, 81 + 7 * v, 1 + 2 * u * v + u * u), 3)],
                            [sheet("tc_CA", lambda u, v: (-2 + 2 * u, 80 + 9 * v, 0)), sheet("tc_CB", lambda u, v: (12 + u, 80 + 3 * v, .5 * u))],
                            sheet("tc_M", lambda u, v: (4.5 + 3 * u, 84 + 6 * v, 3))), (0, 3, 0), {}),
+        ("3_tangential", 63, None, (0, 3, 0), {}),
         ("4", 46, lambda: ([curve("te_T%d" % i, (-4, 121 + 1.5 * i, .3 * i), (14, 122 + 1.5 * i, .3 * i + 1), d, n) for i, (d, n) in enumerate(line5)],
                            [curve("te_C", (0, 120, 0), (0, 130, 0), 3, 1)], curve("te_M", (8.3, 122.2, 1), (8.3, 128.2, 1), 3, 1)), (3, 2, 10), {}),
         ("5", 40, lambda: ([curve("tf_T%d" % i, (-10, y, z), (50, y, z), 3, 20) for i, (y, z) in enumerate(((170, 0), (185, 3)))],
                            [curve("tf_C", (0, 160, 0), (0, 200, 0), 3, 1)], curve("tf_M", (30, 172, 1), (30, 178, 1), 3, 1)), (0, 0, 20), {}),
-        ("6", 12, lambda: ([curve("tg_T%d" % i, (-5, y, z), (15, y, z), 3, 8) for i, (y, z) in enumerate(((220, 0), (226, 1.5)))],
+        ("6", 11, lambda: ([curve("tg_T%d" % i, (-5, y, z), (15, y, z), 3, 8) for i, (y, z) in enumerate(((220, 0), (226, 1.5)))],
                            [], curve("tg_M", (5, 221, 1), (5, 225, 1), 3, 1)), (2, 0, 10), {})]
     try:
         for tag, count, build, move, part in RIGS:
             with open(os.path.join(folder, "alias_check", f"transformer_rig{tag}_2027.json"), encoding="utf-8") as fh:
                 want = json.load(fh)
-            targets, walls, mod = build()
+            tan = build is None                                    # the rig before again, its first constraint Tangential
+            if tan:
+                _xfr_clean(before)
+            targets, walls, mod = (RIGS[0][2] if tan else build)()
             pick(targets)
             bpy.ops.surfcore.transformer_rig('EXEC_DEFAULT')
             rig = tr.current(ctx)
-            if walls:
-                pick(walls)
-                bpy.ops.surfcore.transformer_rig_constraint('EXEC_DEFAULT', continuity="POSITION")
+            for i_, w_ in enumerate(walls):
+                pick([w_])
+                bpy.ops.surfcore.transformer_rig_constraint('EXEC_DEFAULT', continuity="TANGENT" if tan and i_ == 0 else "POSITION")
             pick([mod])
             bpy.ops.surfcore.transformer_rig_free_modifier('EXEC_DEFAULT')
             rg._write(mod, rg._world_points(mod) + np.array(move, float) * k)
@@ -18231,27 +18298,28 @@ def t_transformer_rig_alias():
             res[tag + " samples"] = (tr._stats[rig.name][0], count, 0)
             for o in targets:
                 nm = o.name.replace("SMOKE_", "")
+                key = nm + (" tangential" if tan else "")
                 if nm not in want:
-                    res[nm] = ("no recorded CVs", 0, 0)
+                    res[key] = ("no recorded CVs", 0, 0)
                     continue
                 A = np.array(want[nm], float) * 10
                 B = np.array(rg._world_points(o)) / k - [0, y0, 0]
                 if A.shape != B.shape:
-                    res[nm] = (B.shape, A.shape, 0)
+                    res[key] = (B.shape, A.shape, 0)
                     continue
                 E = np.abs(A - B).max(axis=1)
                 if nm == "tc_S2":
                     E = E.reshape(4, 4)
-                    res[nm + " inner"] = (float(E[1:3, 1:3].max()), 0, 0.05)
+                    res[key + " inner"] = (float(E[1:3, 1:3].max()), 0, 0.05)
                     E = np.r_[E[[0, -1]].ravel(), E[:, [0, -1]].ravel()]
-                res[nm] = (float(E[part.get(nm, slice(None))].max()), 0, 0.65 if tag == "6" else 0.01 if nm == "te_T2" else 0.003)     # (6: no constraint, Alias' rule only fitted; te_T2: degree 5, 8 samples)
+                res[key] = (float(E[part.get(nm, slice(None))].max()), 0, 0.01 if nm == "te_T2" else 0.003)     # (te_T2: degree 5, 8 samples)
             for o in list(targets) + list(walls) + [mod]:
                 o.select_set(False)
     finally:
         _xfr_clean(before)
     good = lambda v: isinstance(v[0], (int, float)) and abs(v[0] - v[1]) <= v[2]
-    check("Transformer Rig as Alias 2027.1: samples (63, 46, 40, 12), curves within 0.003 mm (one of degree 5: 0.01), a surface's edges within 0.003 and inner CVs within 0.05 mm; without a constraint within 0.65 mm of a 10 mm move",
-          len(res) == 4 + 5 + 7 + 2 + 2 and all(good(v) for v in res.values()), {n: v[:2] if not good(v) else round(float(v[0]), 5) for n, v in res.items()})
+    check("Transformer Rig as Alias 2027.1: samples (63, 46, 40, 11), curves within 0.003 mm (one of degree 5: 0.01), also without a constraint; a surface's edges within 0.003 and inner CVs within 0.05 mm; the first rig with one constraint Tangential the same",
+          len(res) == 5 + 5 + 5 + 7 + 2 + 2 and all(good(v) for v in res.values()), {n: v[:2] if not good(v) else round(float(v[0]), 5) for n, v in res.items()})
 
 
 def t_transformer_rig_alias_rigid():
@@ -18360,6 +18428,138 @@ def t_transformer_rig_alias_rigid():
     check("Transformer Rig: a flexible surface across a constraint as Alias 2027.1 (corners and borders within 0.003 mm)",
           res["10 F corners"] < 0.003 and res["10 F borders"] < 0.003, show)
     check("Transformer Rig labels as Alias: Pos, Rigid(0), Rigid(1)", res["9 labels"] == ["Pos", "Rigid(0)", "Rigid(1)"], res["9 labels"])
+
+
+def t_transformer_rig_reviewed():
+    """Found in a review of v0.465.0 (2026-12-24): a target curve with very short spans kept its shape's CVs (before: some went to the world's
+    origin); a large rigid plate stays within Maximum Number of Samples (a 2 m plate took 49 s); a deleted rigid mesh no longer pulls at the rest from
+    the wrong place; a dense rigid mesh does not turn about its diagonal; objects named C and X renamed; no sampling dots of a rig that is gone."""
+    tr, rn = sys.modules[M + ".transformerrig"], importlib.import_module(M + ".renames")
+    before, res = set(bpy.data.objects.keys()), {}
+    y0 = 15600.0
+
+    def rig_with(flex, rigid, wall=True):
+        pick(flex)
+        bpy.ops.surfcore.transformer_rig('EXEC_DEFAULT')
+        rig = tr.current(ctx)
+        if rigid:
+            pick(rigid)
+            bpy.ops.surfcore.transformer_rig_rigid('EXEC_DEFAULT')
+        c = mk("SMOKE_rvc", [(0, y0 - 50, 0), (0, y0 + 50, 0)], 1)
+        pick([c])
+        bpy.ops.surfcore.transformer_rig_constraint('EXEC_DEFAULT', continuity="POSITION")
+        m = mk("SMOKE_rvm", [(200, y0 - 20, 0), (200, y0 + 20, 0)], 1)
+        pick([m])
+        bpy.ops.surfcore.transformer_rig_free_modifier('EXEC_DEFAULT')
+        return rig, m
+
+    def go(rig, m=None):
+        if m is not None:
+            m.location.z += 10 * k
+            ctx.view_layer.update()
+        pick([rig])
+        return bpy.ops.surfcore.transformer_rig_go('EXEC_DEFAULT')
+
+    def plate(name, n, size, at):
+        me = bpy.data.meshes.new("SMOKE_" + name)
+        g = np.linspace(0, size, n)
+        V = np.stack(np.meshgrid(g, g, [0.0], indexing="ij"), axis=-1).reshape(-1, 3)
+        i = np.arange(n * n).reshape(n, n)
+        F = np.stack([i[:-1, :-1], i[1:, :-1], i[1:, 1:], i[:-1, 1:]], axis=-1).reshape(-1, 4)
+        me.from_pydata((V * k).tolist(), [], F.tolist())
+        o = bpy.data.objects.new("SMOKE_" + name, me)
+        ctx.collection.objects.link(o)
+        o.location = [a * k for a in at]
+        ctx.view_layer.update()
+        return o
+    try:
+        for tag, inner in (("short spans", [.001, .002, .003]), ("in the middle", [.3, .301, .302, .303, .304]), ("triple knot", [.05] * 3)):
+            U = [0.0] * 4 + inner + [1.0] * 4
+            P = [(20 + 200 * sum(U[i + 1:i + 4]) / 3, y0 + 5 * (i % 2), 0) for i in range(len(U) - 4)]
+            o = ce.new_curve(ctx, "SMOKE_rv", (3, U, [tuple(x * k for x in p) for p in P], [1.0] * len(P)))
+            rig, _m = rig_with([o], [])
+            go(rig)
+            res[tag] = float(np.abs(np.array(ce.world(o)[2]) / k - P).max())
+            _xfr_clean(before)
+        flex = mk("SMOKE_rvf", [(0, y0, 0), (100, y0, 0), (200, y0, 0), (300, y0, 0)], 3)
+        big = root.create_cage("SMOKE_rvb", (1, 1, [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 1.0, 1.0], 2, 2,
+                                             [(x * k, (y0 + y) * k, 0) for x in (400, 4400) for y in (0, 4000)], None), [ctx.collection])
+        root.rebuild_display(big)
+        rig, m = rig_with([flex], [big])
+        t0 = time.time()
+        go(rig, m)
+        res["large plate"] = (time.time() - t0, len(tr._sample_view[rig.name]["rigid"]))
+        name = rig.name
+        bpy.ops.surfcore.transformer_rig_revert('EXEC_DEFAULT')
+        res["dots left"] = name in tr._sample_view or name in tr._sample_lines
+        _xfr_clean(before)
+        flex = mk("SMOKE_rvf", [(0, y0, 0), (100, y0, 0), (200, y0, 0), (300, y0, 0)], 3)
+        rig, m = rig_with([flex], [])
+        go(rig, m)
+        alone = np.array(ce.world(flex)[2]) / k
+        _xfr_clean(before)
+        flex, mesh = mk("SMOKE_rvf", [(0, y0, 0), (100, y0, 0), (200, y0, 0), (300, y0, 0)], 3), plate("rvp", 20, 30, (120, y0 + 20, 0))
+        rig, m = rig_with([flex], [mesh])
+        bpy.data.objects.remove(mesh)
+        go(rig, m)
+        res["deleted mesh"] = float(np.abs(np.array(ce.world(flex)[2]) / k - alone).max())
+        _xfr_clean(before)
+        flex, mesh = mk("SMOKE_rvf", [(0, y0, 0), (100, y0, 0), (200, y0, 0), (300, y0, 0)], 3), plate("rvd", 120, 60, (60, y0 + 20, 0))
+        from_ = np.empty(3 * len(mesh.data.vertices), np.float32)
+        mesh.data.vertices.foreach_get("co", from_)
+        rig, m = rig_with([flex], [mesh])
+        go(rig, m)
+        to_ = np.empty_like(from_)
+        mesh.data.vertices.foreach_get("co", to_)
+        res["dense mesh"] = float(np.abs(to_ - from_).max()) / k
+        d = json.dumps({"flexible": {"C": ["C", 1], "S": ["S", 2]}, "rigid": {"X": ["S", 3, "X", 0]}, "free": {}, "constraints": {"Q": ["C", 4, "POSITION"]},
+                        "clampers": {"Clamp 1": [[0, 0, 0]], "Clamp 2": [[1, 0, 0]]}, "predefined": [["a", "b"]], "rule": tr.RULE})
+        n = json.loads(rn.rewrite(d, {"C": "c1", "S": "s1", "X": "x1", "a": "a1", "Clamp 1": "Clamp 2"}, "sc_transformer"))
+        res["renamed"] = (n["flexible"] == {"c1": ["C", 1], "s1": ["S", 2]} and n["rigid"] == {"x1": ["S", 3, "X", 0]} and n["predefined"] == [["a1", "b"]]
+                          and list(n["clampers"]) == ["Clamp 1", "Clamp 2"])
+    finally:
+        _xfr_clean(before)
+    good = {t_: res.get(t_, 9) < 1e-3 for t_ in ("short spans", "in the middle", "triple knot", "deleted mesh")}
+    good.update({"large plate": res.get("large plate", (99, 0))[0] < 8 and 0 < res["large plate"][1] <= 1000, "dots left": res.get("dots left") is False,
+                 "dense mesh": 0 < res.get("dense mesh", 99) < 25, "renamed": res.get("renamed", False)})
+    check("Transformer Rig: curves with very short spans keep their shape, a 4 m rigid plate is sampled within the maximum, deleted and dense rigid meshes, renamed objects",
+          all(good.values()), (res, [t_ for t_, v in good.items() if not v]))
+
+
+def t_transformer_rig_alias_box():
+    """Transformer Rig without a constraint against Alias 2027.1 (alias_check/transformer_rig11 / 12 / 13_2027.json: 370 ends of lines): the warp
+    times a factor field, both 0 at the corners of twice the rig's box; the box: curves by their points at 0 ... 52/53, surfaces whole, the
+    modifiers where they are now."""
+    folder = os.environ.get("SC_TREE") or os.path.join(os.path.expanduser("~"), "Documents", "surfcore")
+    tr = sys.modules[M + ".transformerrig"]
+    one = [0.0] * 4 + [1.0] * 4
+    line = lambda a, b, n=1: ["C", [3, [0.0] * 4 + [float(i) for i in range(1, n)] + [float(n)] * 4,
+                                    [[(a[q] + (b[q] - a[q]) * t) * 10 * k for q in range(3)]
+                                     for t in [sum(([0.0] * 4 + [float(i) for i in range(1, n)] + [float(n)] * 4)[i + 1:i + 4]) / 3 / n for i in range(n + 3)]], [1.0] * (n + 3)]]
+    sheet = lambda f: ["S", [3, 3, one, one, 4, 4, [[10 * k * x for x in f(i / 3, j / 3)] for i in range(4) for j in range(4)], [1.0] * 16]]
+    FREE = {"11": (line((.3, -.5, .2), (.3, .5, .2)), (0, 0, 1)), "12": (line((205, 3, 2), (205, 4, 2)), (0, 0, .5)),
+            "13": (sheet(lambda u, v: (319 + 4 * u, 3 + 2 * v, 10)), (0, 0, -11))}
+    before, res = set(bpy.data.objects.keys()), {}
+    try:
+        for tag, (mod, move) in FREE.items():
+            with open(os.path.join(folder, "alias_check", f"transformer_rig{tag}_2027.json"), encoding="utf-8") as fh:
+                L = np.array(json.load(fh)["lines"], float).reshape(-1, 4, 3)
+            flex = {str(i): line(a[0], a[1], (8, 1, 4)[i] if tag == "12" and i < 3 else 1) for i, a in enumerate(L)}
+            if tag == "13":
+                flex["surface"] = sheet(lambda u, v: (300 + 20 * u, 10 * v, 8 * u * v))
+            now = json.loads(json.dumps(mod))
+            P = now[1][2 if now[0] == "C" else 6]
+            P[:] = [tuple(p[q] + move[q] * 10 * k for q in range(3)) for p in P]
+            T = tuple(now[1])
+            o = ce.new_curve(ctx, "SMOKE_xfb" + tag, T) if now[0] == "C" else root.create_cage("SMOKE_xfb" + tag, T, [ctx.collection])
+            ctx.view_layer.update()
+            d = {"flexible": flex, "rigid": {}, "free": {o.name: mod}, "constraints": {}, "clampers": {}, "predefined": [], "rule": tr.RULE, "density": 0.5,
+                 "max_samples": 1000, "roi": True}
+            f = tr.rig_field(d)[0]
+            res[tag] = max(float(np.abs(f(L[:, e] * 10 * k) / (10 * k) - (L[:, e + 2] - L[:, e])).max()) * 10 for e in (0, 1))
+    finally:
+        _xfr_clean(before)
+    check("Transformer Rig without a constraint as Alias 2027.1: 370 points of three rigs (moves of 10, 5 and 110 mm) within 0.0005 mm", len(res) == 3 and all(v < 5e-4 for v in res.values()), res)
 
 
 def t_transformer_rig_new_defaults():
@@ -32167,7 +32367,7 @@ def t_check_model_pdq():
 
 def t_contact_analysis():
     """Contact Analysis (Alias help, Evaluate > Contact Analysis; prefs mo_contact_*): defaults Sphere radius 100 mm,
-    Radius 1 mm, Triangulation Angle Tolerance 0. A 300 mm floor under a 100 mm wide ceiling 150 mm above: the 100 mm
+    Radius 1 mm, Triangulation Angle Tolerance 0.0035 radians. A 300 mm floor under a 100 mm wide ceiling 150 mm above: the 100 mm
     sphere fits on the floor (green) exactly where its centre is at least 100 mm from the ceiling, x >= 186.60 mm; under
     and beside it blue-gray. A convex quarter cylinder of radius 50 mm: red everywhere with Radius 60 mm, nowhere with
     40 mm. Two plates meeting at a 90 deg edge: red exactly on the edge's boundary points (angle tolerance 0), none with
@@ -32212,7 +32412,7 @@ def t_contact_analysis():
     try:
         props = bpy.ops.surfcore.contact_analysis.get_rna_type().properties
         res["defaults"] = (props["sphere"].default, props["radius"].default, props["angle"].default)
-        if max(abs(a - b) for a, b in zip(res["defaults"], (0.1, 0.001, 0.0))) > 1e-6:
+        if max(abs(a - b) for a, b in zip(res["defaults"], (0.1, 0.001, math.degrees(0.0035)))) > 1e-4:
             bad.append("defaults")
         a = plate("floor", (0, 0, 0), (300, 0, 0), (0, 300, 0))
         b = plate("ceiling", (0, 0, 150), (100, 0, 0), (0, 300, 0))
@@ -32290,6 +32490,82 @@ def t_contact_analysis():
                 bpy.data.objects.remove(o)
     check("Contact Analysis (sphere fit by distance, curvature radius, sharp edges by angle, mesh, one shade at a time)",
           not bad, f"off: {bad} {res}")
+
+
+def t_contact_analysis_alias():
+    """Contact Analysis as recorded in Alias 2027.1 (alias_check/contact_analysis_2027.json): bends between two plates and gaps (red along the
+    edge or not), caps with known radii (red in the middle or not, how wide), obstacles over a mesh floor (their blocked areas)."""
+    data = json.load(open(os.path.join(os.environ.get("SC_TREE") or os.path.expanduser("~/Documents/surfcore"), "alias_check", "contact_analysis_2027.json")))
+    ca = sys.modules[M + ".contact"]
+    scene, obs, bad = ctx.scene, [], []
+    keep = {p: getattr(scene, p) for p in ("surfcore_contact_set", "surfcore_contact_sphere", "surfcore_contact_radius", "surfcore_contact_angle")}
+    kn = lambda n: [0.0] * n + [1.0] * n
+
+    def surf(rows):
+        nu, nv = len(rows), len(rows[0])
+        ob = root.create_cage("SMOKE_caa", (nu - 1, nv - 1, kn(nu), kn(nv), nu, nv, [tuple(c * k for c in p) for q in rows for p in q], None), [ctx.collection])
+        root.rebuild_display(ob)
+        obs.append(ob)
+        return ob
+
+    def mesh(x0, x1, y0, y1, z, nx=1, ny=1):
+        V = [((x0 + (x1 - x0) * i / nx) * k, (y0 + (y1 - y0) * j / ny) * k, z * k) for i in range(nx + 1) for j in range(ny + 1)]
+        me = bpy.data.meshes.new("SMOKE_caa_m")
+        me.from_pydata(V, [], [(i * (ny + 1) + j, (i + 1) * (ny + 1) + j, (i + 1) * (ny + 1) + j + 1, i * (ny + 1) + j + 1) for i in range(nx) for j in range(ny)])
+        ob = bpy.data.objects.new("SMOKE_caa_m", me)
+        ctx.scene.collection.objects.link(ob)
+        obs.append(ob)
+        return ob
+
+    def points(ob):
+        _d, P, _N, _S, _uv, _e = ca.samples(ob)
+        return P / k
+    try:
+        bends = []
+        for i, (a, gap, red) in enumerate(data["bends"]):
+            t, x = math.radians(a), 500.0 * i
+            A = surf([[(x, y, 0) for y in (0, 100)], [(x + 100, y, 0) for y in (0, 100)]])
+            B = surf([[(x + 100 + gap, y, 0) for y in (0, 100)], [(x + 100 + gap + 100 * math.cos(t), y, -100 * math.sin(t)) for y in (0, 100)]])
+            bends.append((a, gap, red, x, A, B))
+        caps = []
+        for i, (ra, rb, h, red) in enumerate(data["caps"]):
+            f = lambda t, r: (1 if t == 1 else -1) * h * h / (2.0 * r)
+            caps.append((ra, rb, red, 500.0 * i, surf([[(500.0 * i + (p - 1) * h, 2000 + (q - 1) * h, f(p, ra) + f(q, rb)) for q in range(3)] for p in range(3)])))
+        floor = mesh(0, 1200, 4000, 4600, 0, 120, 60)
+        plates = [mesh(x0, x1, 4000 + y0, 4000 + y1, z) for x0, x1, y0, y1, z in data["plates"]]
+        ctx.view_layer.update()
+        ang = bpy.ops.surfcore.contact_analysis.get_rna_type().properties["angle"].default
+        mm = 1.0 / k
+        got = ca.analyse([o.name for b in bends for o in b[4:]] + [floor.name] + [o.name for o in plates], 100 * k, 1 * k, ang, mm)
+        for a, gap, red, x, A, B in bends:
+            P, c = points(A), got[A.name][1]
+            on = np.abs(P[:, 0] - x - 100) < 1e-3
+            if not on.any() or np.any((c[on] == 2) != bool(red)) or np.any(c[~on] == 2):
+                bad.append(("bend", a, gap))
+        P, c = points(floor), got[floor.name][1]
+        d = np.full(len(P), 1e9)
+        for x0, x1, y0, y1, z in data["plates"]:
+            dx = np.maximum(0, np.maximum(x0 - P[:, 0], P[:, 0] - x1))
+            dy = np.maximum(0, np.maximum(4000 + y0 - P[:, 1], P[:, 1] - 4000 - y1))
+            d = np.minimum(d, np.sqrt(dx ** 2 + dy ** 2 + (z - 100.0) ** 2))
+        sure = np.abs(d - 100) > 0.02
+        if np.any((c == 0)[sure] != (d < 100)[sure]) or not np.any(c == 0):
+            bad.append("floor")
+        got = ca.analyse([o.name for *_x, o in caps], 100 * k, data["caps radius"] * k, ang, mm)
+        for ra, rb, red, x, o in caps:
+            P, c = points(o), got[o.name][1]
+            r = c == 2
+            wide = float(np.abs(P[r, 0] - x).max()) if r.any() else 0.0
+            if bool(r.any()) != (red > 0) or abs(wide - red) > 3.0:            # (Alias: read from the picture, 1 px = 1.3 mm)
+                bad.append(("cap", ra, rb, wide, red))
+        check("Contact Analysis as Alias 2027.1: bends and gaps of two plates, caps of known radii, plates over a mesh floor", not bad, bad)
+    finally:
+        for p, v in keep.items():
+            setattr(scene, p, v)
+        for o in obs:
+            for ch in list(o.children):
+                bpy.data.objects.remove(ch, do_unlink=True)
+            bpy.data.objects.remove(o, do_unlink=True)
 
 
 def t_clean_up():
@@ -48893,7 +49169,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Transformer rig options", t_transformer_rig_options),
     ("Transformer rig new defaults", t_transformer_rig_new_defaults),
     ("Transformer rig as Alias", t_transformer_rig_alias),
-    ("Transformer rig rigid as Alias", t_transformer_rig_alias_rigid),
+    ("Transformer rig rigid as Alias", t_transformer_rig_alias_rigid), ("Transformer rig box as Alias", t_transformer_rig_alias_box), ("Transformer rig reviewed", t_transformer_rig_reviewed),
     ("Transformer rig parts", t_transformer_rig_parts),
     ("Transformer rig trim shrink", t_transformer_rig_trim_shrink),
     ("Transformer rig region of interest", t_transformer_rig_roi),
@@ -48930,6 +49206,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Curve offset corners", t_curve_offset_corners),
     ("Object offset corners", t_object_offset_corners),
     ("Object offset radius", t_object_offset_radius),
+    ("Offset over a crease", t_offset_crease),
     ("Blend", t_blend),
     ("Extend", t_extend),
     ("Attach", t_attach),
@@ -49558,6 +49835,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Check Model PDQ", t_check_model_pdq),
     ("Deviation Map", t_deviation_map),
     ("Contact Analysis", t_contact_analysis),
+    ("Contact Analysis as Alias", t_contact_analysis_alias),
 ):
     if SMOKE_ONLY and name not in SMOKE_ONLY:      # a runner may pass SMOKE_ONLY = [names] to run some checks
         continue

@@ -38,8 +38,22 @@ _EDGE = re.compile(r"(?:[UV][01]|T-?[\d.]|ISO |[A-Z]$|[A-Z]+_[A-Z]+$)")
 _PARTS = {"FILLETFLANGE", "TFLANGE"}            # their "piece" / "part" is a word: fillet, flange, tube
 
 
+def _rig(d, names):
+    """A Transformer Rig's data: its members are dict keys and the predefined pairs; everything else are words ("C", "X"), and the clamp points of a
+    rig with Alias' rule have names of their own ("Clamp 1")."""
+    own = {"clampers"} if d.get("rule") else set()
+    out = {k: {names.get(n, n): x for n, x in v.items()} if isinstance(v, dict) and k in DICTS and k not in own else v for k, v in d.items()}
+    if "predefined" in d:
+        out["predefined"] = [[names.get(n, n) for n in pair] for pair in d["predefined"]]
+    return out
+
+
 def rewrite(v, names, key="", tool=""):
     """A stored value with the object names in `names` {old: new} replaced. key: where it stands (its dict key)."""
+    if key == "sc_transformer":
+        d = json.loads(v)
+        n = _rig(d, names)
+        return v if n == d else json.dumps(n)
     if isinstance(v, str):
         if key in NEVER:
             return v
@@ -112,7 +126,8 @@ def _in_session(names):
     import sys
     from . import filletcheck, latticerig, surftools, transformerrig
     surftools._pick_order[:] = [names.get(n, n) for n in surftools._pick_order]
-    for d in (surftools._pick_where, surftools._keep_extra, transformerrig._stats, filletcheck._built):
+    for d in (surftools._pick_where, surftools._keep_extra, transformerrig._stats, transformerrig._sample_view,
+              transformerrig._sample_lines, transformerrig._clamp_view, filletcheck._built):
         for a in [a for a in names if a in d]:
             d.setdefault(names[a], d.pop(a))
     for s in (transformerrig._waiting, latticerig._waiting, filletcheck._open):

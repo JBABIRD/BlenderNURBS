@@ -1178,13 +1178,51 @@ def fit_row(P, degree):
     return np.vstack([P[0], inner, P[-1]])
 
 
-def fit_patch(P, degree):
-    """CVs (u the outer loop) of the surface of one span each way nearest to the points: their parameters along the points' two longest
-    principal axes, the range 5 % longer at each end; always fitted with degree 3 and then reduced with the corners kept (all as Alias
-    2027.1's Generate Srf); the cubic by plain least squares (Alias' is within 0.12 mm at the points of a rough 60 mm sheet, it shifts the
-    parameters by a rule not found). Too few points for it: what they leave open stays flat."""
+def _bernstein(t, k=0):
+    """The four cubic Bernstein functions (k: their k-th derivative) at the parameters t, one row each."""
     from math import comb
+    t = np.asarray(t, float)
+    B = lambda n, i: comb(n, i) * t ** i * (1.0 - t) ** (n - i) if 0 <= i <= n else np.zeros_like(t)
+    if k == 0:
+        return np.stack([B(3, i) for i in range(4)], axis=1)
+    if k == 1:
+        return 3.0 * np.stack([B(2, i - 1) - B(2, i) for i in range(4)], axis=1)
+    return 6.0 * np.stack([B(1, i - 2) - 2.0 * B(1, i - 1) + B(1, i) for i in range(4)], axis=1)
+
+
+def _feet(C, P, t, rounds=20):
+    """The parameters of the points' feet on the bicubic patch C (4 x 4 x 3), by Newton steps from t; a point that a step would take farther
+    away keeps what it has, none leaves the patch."""
+    at = lambda q, k, l: np.einsum("ni,nj,ijc->nc", _bernstein(q[:, 0], k), _bernstein(q[:, 1], l), C)
+    far = lambda q: ((at(q, 0, 0) - P) ** 2).sum(axis=1)
+    d = far(t)
+    for _ in range(rounds):
+        r, Su, Sv = at(t, 0, 0) - P, at(t, 1, 0), at(t, 0, 1)
+        dot = lambda x, y: (x * y).sum(axis=1)
+        guu, gvv = dot(Su, Su) + dot(r, at(t, 2, 0)), dot(Sv, Sv) + dot(r, at(t, 0, 2))
+        guv, bu, bv = dot(Su, Sv) + dot(r, at(t, 1, 1)), dot(r, Su), dot(r, Sv)
+        det = guu * gvv - guv ** 2
+        ok = np.abs(det) > 1e-12 * (np.abs(guu * gvv) + guv ** 2 + 1e-300)
+        step = np.where(ok[:, None], np.stack([bu * gvv - bv * guv, bv * guu - bu * guv], axis=1) / np.where(ok, det, 1.0)[:, None], 0.0)
+        new = np.clip(t - step, 0.0, 1.0)
+        dn = far(new)
+        good = dn <= d * (1 + 1e-12)
+        done = float(np.abs(new[good] - t[good]).max(initial=0.0))
+        t, d = np.where(good[:, None], new, t), np.where(good, dn, d)
+        if done < 1e-13:
+            break
+    return t
+
+
+def fit_patch(P, degree, cm=None):
+    """CVs (u the outer loop) of the surface of one span each way nearest to the points as Alias 2027.1's Generate Srf (four recordings within 0.0003 mm,
+    alias_check/SUBDIV_ALIGN_2027.md): parameters along the points' two longest principal axes, the range 5 % longer at each end; a cubic
+    fitted with much smoothing, the points' feet on it as new parameters, the cubic fitted again with very little; degree 2 and 1 reduced from it with
+    the corners kept. cm: centimetres per unit of P (None: the scene's), the smoothing goes by real lengths."""
     P = np.asarray(P, float)
+    if cm is None:
+        from . import mm_per_unit
+        cm = mm_per_unit(bpy.context.scene) / 10.0
     mid = P.mean(axis=0)
     _U, w, E = np.linalg.svd(P - mid, full_matrices=False)
     if len(P) < 3 or w[1] <= 1e-9 * w[0]:
@@ -1193,12 +1231,20 @@ def fit_patch(P, degree):
     q = (P - mid) @ E.T
     lo, size = q.min(axis=0), np.ptp(q, axis=0)
     lo, size = lo - 0.05 * size, 1.1 * size
-    t = (q - lo) / size
-    B = [np.stack([comb(3, i) * x ** i * (1.0 - x) ** (3 - i) for i in range(4)], axis=1) for x in t.T]
-    A = np.einsum("ni,nj->nij", *B).reshape(len(P), -1)
     g = np.arange(4) / 3.0
     flat = np.array([mid + (lo[0] + a * size[0]) * E[0] + (lo[1] + b * size[1]) * E[1] for a in g for b in g])
-    C = (flat + np.linalg.lstsq(A, P - A @ flat, rcond=1e-9)[0]).reshape(4, 4, 3)
+    # the bending energy (Suu^2 + 2 Suv^2 + Svv^2 in real lengths) at 4 x 4 places, their mean
+    F = [_bernstein((np.arange(4) + 0.5) / 4.0, k) for k in range(3)]
+    a, b = size * cm
+    bend = np.vstack([np.kron(F[i], F[j]) * m / 4.0 for i, j, m in ((2, 0, a ** -2), (1, 1, 2 ** 0.5 / (a * b)), (0, 2, b ** -2))])
+
+    def fit(t, weight):
+        A = np.vstack([np.einsum("ni,nj->nij", _bernstein(t[:, 0]), _bernstein(t[:, 1])).reshape(len(P), -1), weight ** 0.5 * bend])
+        R = np.vstack([P, np.zeros((len(bend), 3))]) - A @ flat
+        return (flat + np.linalg.lstsq(A, R, rcond=1e-3)[0]).reshape(4, 4, 3)
+    n = len(P)
+    t = (q - lo) / size
+    C = fit(_feet(fit(t, 0.889 * (n + 1)), P, t), 0.0016 / 9.0 * n ** 0.5)
     R = {3: np.eye(4), 2: np.array([[1, 0, 0, 0], [-0.25, 0.75, 0.75, -0.25], [0, 0, 0, 1.0]]), 1: np.eye(4)[[0, 3]]}[degree]
     return np.einsum("ai,bj,ijk->abk", R, R, C).reshape(-1, 3)
 
@@ -1238,12 +1284,11 @@ class _Fitted(_Align):
             x.select_set(x in keep)
         context.view_layer.objects.active = act
         context.view_layer.update()
-        self._made = o.name
+        self._made, self._mesh = o.name, ob.name
         return o.name, self.sc_edge
 
     def _run(self, context):
-        self._made, ok = "", False
-        ob = context.active_object
+        self._made, self._mesh, ok = "", "", False
         try:
             r = super()._run(context)
             ok = True
@@ -1251,7 +1296,8 @@ class _Fitted(_Align):
             o = bpy.data.objects.get(self._made)
             if o is not None and not (ok and self.generate):
                 if ok:
-                    rec = next((x for x in records(ob) if x["target"] == o.name), None)
+                    ob = bpy.data.objects.get(self._mesh)
+                    rec = next((x for x in records(ob) if x["target"] == o.name), None) if ob is not None else None
                     if rec is not None:
                         drop(ob, rec["id"])
                 for ch in list(o.children):

@@ -7,8 +7,8 @@ import numpy as np
 SHARP = 1.0                     # degrees: a smaller kink is left to the fit (its report says when that leaves the tolerance)
 
 
-def kinks(sc, S):
-    """The parameters inside a surface where it has a sharp ridge: (those in U, those in V)."""
+def kinks(sc, S, limit=SHARP):
+    """The parameters inside a surface where it has a ridge sharper than `limit` degrees: (those in U, those in V)."""
     out = []
     for d in (0, 1):
         p, k = S[d], np.asarray(S[2 + d], dtype=np.float64)
@@ -23,7 +23,7 @@ def kinks(sc, S):
             e = 1e-7 * (hi - lo)
             N = [np.asarray(sc.surface_eval(S, [(x, float(w)) if d == 0 else (float(w), x) for w in across])[1]) for x in (float(t - e), float(t + e))]
             turn = np.degrees(np.arctan2(np.linalg.norm(np.cross(*N), axis=1), np.einsum("ij,ij->i", *N)))
-            if np.isfinite(turn).any() and np.nanmax(turn) > SHARP:
+            if np.isfinite(turn).any() and np.nanmax(turn) > limit:
                 found.append(float(t))
         out.append(found)
     return tuple(out)

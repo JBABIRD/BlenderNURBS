@@ -8,12 +8,14 @@ point without intersecting any other part of the surfaces: green where it fits, 
 fits are the surfaces examined for sharpness: red where the radius of curvature is equal to or smaller than Radius, and
 at boundary vertices of two disjoint surfaces lying close to one another whose normals differ by more than the
 Triangulation Angle Tolerance. The normals must be unified (the sphere lies on their side). Options and defaults from
-Alias' prefs (mo_contact_*, lengths in cm): Sphere Radius 100 mm, Radius 1 mm, Triangulation Angle Tolerance 0.
+Alias' prefs (mo_contact_*, lengths in cm) and its window: Sphere Radius 100 mm, Radius 1 mm, Triangulation Angle Tolerance 0.0035
+(radians: 0.2 degrees; the box here takes degrees).
 
-Built in the plain geometric sense, not compared with Alias: the sphere touches at each display point on the side of the
+Compared with Alias 2027.1 (alias_check/CONTACT_ANALYSIS_2027.md): the same rules, but Alias looks only at the vertices of its display
+triangulation (the four corners of a flat floor, no point inside a cylinder: it finds neither an obstacle over the middle of the one nor
+the radius of the other) and blends the colours between them. Here every display point is measured: the sphere touches at each display point on the side of the
 visual normal; it fits when no surface or mesh comes nearer to its centre than its radius (surfaces: the exact closest
-point on the trimmed face; meshes: the nearest triangle). Alias measures on a triangulation of its own; here the
-surfaces themselves are measured. The radius of curvature is the smaller principal radius (surfaces only; meshes get
+point on the trimmed face; meshes: the nearest triangle); an overlap of up to 0.01 mm still counts as fitting. The radius of curvature is the smaller principal radius (surfaces only; meshes get
 no curvature check). Boundary vertices count as close to another surface within 0.01 mm (Alias' construction position
 tolerance); angles below 0.01 deg are taken as 0 (numerical noise at a tangent seam). The colours' exact shades are
 not recorded (green, a blue-gray, red).
@@ -30,7 +32,9 @@ VIEW_KEY = "sc_contact_view"
 FIT = (0, 255, 0)                 # the sphere fits (green)
 NO_FIT = (112, 128, 160)          # it cannot (blue-gray)
 SHARP = (255, 0, 0)               # sharp where it fits (red)
-CLOSE_MM = 0.01                   # boundary vertices this close to another surface are examined for a sharp edge
+CLOSE_MM = 0.01                   # boundary vertices this close to another surface are examined for a sharp edge (Alias: between 0.008 and 0.012)
+OVERLAP_MM = 0.01                 # the sphere may go this deep into another part (a tangent joint bent inwards by up to 0.8 degrees)
+ANGLE_DEG = 0.2005                # Alias' 0.0035 radians
 NOISE_DEG = 0.01
 STATE = {"timer": False, "names": set(), "stats": None, "views": None, "sig": {}}
 
@@ -172,7 +176,7 @@ def analyse(names, sphere, radius, angle, mm=1.0):
         near = np.full(len(P), np.inf)
         for _m, r in refs:
             near = np.minimum(near, _closest(r, C)[0])
-        fit = near >= sphere * (1.0 - 1e-6) - 1e-12        # (it touches its own point at the sphere's radius)
+        fit = near >= sphere - max(min(OVERLAP_MM / mm, 1e-3 * sphere), 1e-6 * sphere) - 1e-12     # (it touches its own point at its radius)
         sharp = np.zeros(len(P), dtype=bool)
         if S is not None and radius > 0.0:
             k = np.frombuffer(_sc().surface_curvatures([(S, np.ascontiguousarray(uv, dtype=np.float64).tobytes())],
@@ -413,10 +417,10 @@ class SURFCORE_OT_contact_analysis(bpy.types.Operator):
     radius: FloatProperty(name="Radius", default=0.001, min=0.0, unit='LENGTH', precision=4,
                           description="Any part of a surface with radius of curvature equal to or smaller than this is "
                                       "highlighted in red (Alias default 1 mm)")
-    angle: FloatProperty(name="Triangulation Angle Tolerance", default=0.0, min=0.0, max=180.0, precision=2,
+    angle: FloatProperty(name="Triangulation Angle Tolerance", default=ANGLE_DEG, min=0.0, max=180.0, precision=2,
                          description="Boundary vertices of two disjoint surfaces lying close to one another whose "
                                      "normals differ by more than this angle (degrees) are shaded red, a sharp edge "
-                                     "(Alias default 0)")
+                                     "(Alias default 0.0035 radians, 0.2 degrees)")
 
     def draw(self, context):
         L = self.layout
@@ -489,9 +493,9 @@ def register():
         "surfcore_contact_radius_m", 0.001, name="Radius", min=0.0, precision=4, update=on_settings,
         description="Radius of curvature at or below which a surface is red (Alias default 1 mm)")
     S.surfcore_contact_angle = FloatProperty(
-        name="Triangulation Angle Tolerance", default=0.0, min=0.0, max=180.0, precision=2, update=on_settings,
+        name="Triangulation Angle Tolerance", default=ANGLE_DEG, min=0.0, max=180.0, precision=2, update=on_settings,
         description="Boundary vertices of disjoint surfaces close to one another are red where their normals differ by "
-                    "more than this (degrees; Alias default 0)")
+                    "more than this (degrees; Alias default 0.0035 radians, 0.2 degrees)")
     for hl in (bpy.app.handlers.undo_post, bpy.app.handlers.redo_post):
         hl.append(_on_undo)
     bpy.app.handlers.load_post.append(_on_load)

@@ -342,7 +342,7 @@ def t_offset():
             u, v, _d = sc.surface_closest(S0, tuple(map(float, p)))
             dd.append(float(np.linalg.norm(np.array(sc.surface_eval(S0, [(u, v)])[0][0]) - p)) / k)
         err = max(abs(x - D) for x in dd)
-        rel = {"degree 1 folded": 0.3, "degree 7": 0.01}.get(label, 5e-3)    # (the original's knots kept: 0.58 mm at the fold, 0.014 mm on degree 7)
+        rel = {"degree 7": 0.01}.get(label, 5e-3)    # (the original's knots kept: 0.014 mm on degree 7; cut at a fold, as Alias)
         case(f"Object Offset {D:g} mm on {label}: the offset lies {D:g} mm away ({rel * 100:g} %)", r == {'FINISHED'} and err < rel * D, (r, len(nw), err, D))
     clean(seen)
 

@@ -55,18 +55,24 @@ box corners; the a_i from: constraint samples 0, modifier samples their move. En
 within 0.000005 mm on five rigs. A modifier's samples sit where it was when it was added.
 
 **Samples**, evenly by arc length, ends included; L the length, E the longest side of the box around the whole rig, d the density:
-a curve floor((100.1 d + 0.351) L / E) + 1, a surface floor half of that each way (by its longer border), at least 3. The two constants are fitted
-to rigs 3, 4, 5, 7, 8, 9, 10 and densities 0.3 to 1.9; one count is off by one (rig 10 at 0.5: Alias 45, here 46; the same L / E as in rig 4, which
-Alias counts the other way). Samples that coincide count once. On a surface: first along its longest border (of all four), then from
+a curve floor(100 d L / E) + 1, a surface floor(50 d L / E) each way (by its longer border), at least 3 (all rigs, with or without a constraint).
+**The box** (rigs 6, 11, 12, 13; that is where E comes from): the targets and constraints where they were when added, the modifiers where they are now. A curve
+counts by its points at 0, 1/53 ... 52/53 of its parameters, so without its end (lines of 200, 100, 80 mm with 8, 1, 4 spans all end 1/53 short);
+a surface counts whole. Samples that coincide count once. On a surface: first along its longest border (of all four), then from
 each of these points along the isoparametric curve across (rig 9, 10: 0.0005 mm). A modifier with a new shape, or the second shape of a predefined pair, is
-sampled the same way with the same count; point i goes to point i. Without a constraint (rig 6, one recording): 120.4 d L / diagonal.
+sampled the same way with the same count; point i goes to point i.
 
 | rig | samples | |
 | --- | --- | --- |
 | 3 | 63 | strips 3 x 11 and 3 x 3, modifier 3 x 7 |
 | 4 | 46 | curves of 100 mm 29, 60 mm 17 |
 | 5 | 40 | curves of 400 mm 34, 60 mm 6 |
-| 6 | 12 | one modifier of 40 mm, no constraint |
+| 6 | 11 | one modifier of 40 mm, no constraint (11 fits 60 times better than 10 or 12) |
+
+**Tangential constraints, and no constraint at all** (rig 3 tangential: 10 of 10 points; rigs 6, 11, 12, 13: 374 points within 0.000005 mm): the warp above times a factor,
+f(x) = sum of c_i |x - p_i| (no constant part), 0 at the samples of Tangential constraints, 1 at all other samples (modifiers and Positional constraints).
+Warp and factor are both 0 there, so their product has no slope. Without a constraint the eight corners of the box twice the rig's box about its middle take that place: 0 in
+the warp, 0 in the factor. Not known: whether the samples of rigid targets are 1 in the factor (Surfcore: yes); Scale Tangent (Surfcore: factor f + s (1 - f)).
 
 **Curves**: raised to degree 3; end CVs as the warp takes them; the second CVs along J^-T t (t the old end leg, J the derivative of
 the whole map); their distances and the CVs between by least squares through (degree + 2) x (CVs - degree) + 1 points, evenly over the parameter
@@ -97,15 +103,6 @@ Go shows a box "Transformer Rig History has been created ..."; Surfcore has none
 
 Not solved:
 
-- Tangential constraints: rig 3 with strip CA Tangential. Tried on the r^3 warp: slope conditions at all or some of its samples, in all
-  directions or some, other kernels, polynomials, corners. Surfcore uses zero slope at all of its samples: up to 3.7 mm
-  off on a 3 mm move far from the constraint, close to it within 0.05 mm.
-- No constraint at all (rig 6): something holds the outside back. Surfcore puts eight still corners on a cube of 1.332 times the
-  rig's longest side: within 0.62 mm on a 10 mm move.
-
-  Where Alias' points are is known (dots of Draw Modifier Sampling, rig 7 before its constraint): the corners of a box about
-  the middle of the rig's box, twice its size, eight more in Number of Samples. What they do is not: values 0, slopes 0, both, points beside them,
-  kernels r, r^2 log r, r^3, r^5 with and without a polynomial are all more than 5 % of the move off with the corners there.
 - The inner CVs of a surface that is folded or cut by the region (rig 10, F: 48 mm off on a 240 mm move; corners and borders within 0.001). Tried and
   not it: least squares over 4 x 4 to 13 x 13 points with the borders held, all CVs free, row curves first, with and without the region, Coons.
 

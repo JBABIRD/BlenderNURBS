@@ -752,3 +752,15 @@ Defaults, 5 mm, both sides of a polyline (corner) and a cubic (corner3):
   connected curves) joined by triple knots; the blend's knot length is 1.
 Surfcore does this now with its rules for connected curves: CVs within 0.002 mm, smoke test "Curve offset corners". Before, the
 corner was fitted as if it were smooth. Not compared: Blend off, G2, Restore Connection off, Attach, Explicit on such curves.
+
+## Surfaces with a crease (Alias 2027.1, 2026-12-24; degree 1 x 1, 2 x 1 spans, 50 + 50 mm, the crease along V)
+
+- **Surface Offset** (Automatic, CV Offset, Explicit, Original): nothing is built, "Offset failed: kink(s) detected (check your construction tolerances)". Limit 0.1 degrees between the
+  normals: 0.02, 0.05, 0.08, 0.095, 0.099 are offset (one surface), 0.101, 0.105, 0.12 to 71.6 are not. A flat surface picked together with a creased one is offset, the creased one is not.
+- **Variable Surface Offset**: nothing is built on a creased surface (71.6 degrees); a flat one works.
+- **Object Edit > Offset**: the surface is cut at the crease, each side is a surface of its own with its exact offset (degree 1 x 1, 1 span; they do not meet: x 200 and 199.05 at the crease of
+  71.6 degrees, 1 mm). Limit 1 degree: 0.95 stays one surface, 1.0 is cut.
+- Not recorded: a crease of degree 2 and more (the API refused inner knots of full multiplicity), a crease that comes later through history, curves on surface across the crease.
+
+Surfcore (until v0.465.0: a surface with the crease's CVs moved along one side's normal, up to 2 mm off at 5 mm): the same, `surftools.without_creases` with the scene's tangent tolerance
+(`surfcore_tol_angle`), `objoffset.crease_piece`. An offset made before, or whose original gets a crease later, is kept with a note in its report. Smoke test "Offset over a crease".

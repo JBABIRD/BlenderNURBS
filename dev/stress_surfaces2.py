@@ -186,6 +186,9 @@ def offset_family():
             for opts in ({}, {"flip": True}, {"mode": "ORIGINAL"}):
                 r, made = call(ops.surface_offset, [base], distance=5 * k * s, tolerance=0.1 * k * s, **opts)
                 tag = f"Surface Offset {nm} at {100 * s:g} mm {opts}"
+                if nm == "folded":              # (as Alias 2027.1: "Offset failed: kink(s) detected")
+                    case(tag + ": refused", r == {'CANCELLED'} and not made, (r, len(made)))
+                    continue
                 if r != {'FINISHED'} or len(made) != 1:
                     case(tag + ": one surface", False, (r, len(made)))
                     continue

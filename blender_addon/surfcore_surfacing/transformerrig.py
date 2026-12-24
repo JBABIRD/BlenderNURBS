@@ -13,7 +13,8 @@ corners of "a box twice the rig's bounding box size". Clampers are hints for the
 
 Here the rig is an Empty ("Transformer Rig", key sc_transformer) that keeps the targets' shapes before the rig and the modifiers'
 and constraints' shapes when added. New rigs (key rule "ALIAS2027") deform as Alias 2027.1 (alias_check/TRANSFORMER_RIG_2027.md: r^3 kernels
-alone, samples by the rig's size, the curves' fit; tangential constraints only roughly). Rigs made before keep Surfcore's own warp: the displacement of space is the smoothest (triharmonic, r^3 kernel, plus an affine part) field that
+alone, samples by the rig's size, the curves' fit; tangential constraints and rigs
+without a constraint by a factor on the warp, factor_field). Rigs made before keep Surfcore's own warp: the displacement of space is the smoothest (triharmonic, r^3 kernel, plus an affine part) field that
 takes every modifier sample to where it is now, keeps constraint and clamper samples where they were (tangential constraints
 and the box corners also with no change of slope), evaluated at the targets' points. Flexible targets are refitted through
 their moved points (the rigs' refit, Minimum Degree / Spans of Alias' NURBS Control, defaults as Lattice Rig's); rigid targets
@@ -75,10 +76,9 @@ NEW_MAX_SAMPLES = 1000        # new rigs: Alias' default (DefaultPrefs.json Tran
 NEW_DENSITY = 0.5             # new rigs: Alias' default (TransformerRig_Density)
 RULE = "ALIAS2027"            # new rigs: Alias 2027.1's warp, sampling and curve fit (alias_check/TRANSFORMER_RIG_2027.md); rigs without
                               # the key keep the warp they were made with
-ALIAS_RATE = (100.1, 0.351)   # Alias' samples along the rig's longest side: density times the first and the second (ten recorded rigs)
-ALIAS_RATE_FREE = 120.4       # a rig without constraints: density times this along the box's diagonal (one recorded rig)
+ALIAS_RATE = 100.0            # Alias' samples along the longest side of the rig's box (rig_box): this times the density (all recorded rigs)
+BOX_STEPS = 53                # Alias takes a curve into that box by its points at 0, 1/53 ... 52/53 of its parameters, never its end
 RIGID_RATE = 1.0              # samples per cm of a rigid target, times the density (recorded: 0.995 to 1.02)
-ALIAS_CUBE = 1.332            # a rig without constraints: the eight corners' cube against the rig's longest side (fitted: within 6 % of the move)
 NEW_AUTO_UPDATE = False       # new rigs: Alias' default (TransformerRig_AutoRecalc 0)
 
 
@@ -216,21 +216,46 @@ def samples(kind, T, fracs=None, density=1.0):
     return np.array(sc.surface_eval(T, uv)[0], dtype=float), fracs
 
 
-def rig_size(d):
-    """The size of the box around everything in the rig as it was when added (targets, modifiers, constraints): its longest side
-    (Alias 2027.1; without constraints its diagonal)."""
-    P = [_world_of(n, v[0], v[1]) for key in ("flexible", "rigid", "free", "constraints") for n, v in d[key].items()]
-    for pair in d["predefined"]:
-        P += [_world_of(n, *_tuple(bpy.data.objects[n])) for n in pair if n in bpy.data.objects]
+def _box_points(name, kind, T):
+    """The points by which Alias 2027.1 takes a member into the rig's box: a curve's at i / 53 of its parameters without its end, a surface
+    over its whole range (alias_check/transformer_rig6 / 11 / 12 / 13_2027.json)."""
+    if kind == "M":
+        return _world_of(name, kind, T)
+    from .conformrig import basis_matrix
+    T = _as(kind, T)
+    if kind == "C":
+        a, b = T[1][T[0]], T[1][len(T[1]) - T[0] - 1]
+        return _point(basis_matrix(T[1], T[0], a + (b - a) * np.arange(BOX_STEPS) / BOX_STEPS) @ _weighted(T[2], T[3]))
+    H = _weighted(T[6], T[7]).reshape(T[4], T[5], 4)
+    B = [basis_matrix(K, g, np.linspace(K[g], K[len(K) - g - 1], 28)) for K, g in ((T[2], T[0]), (T[3], T[1]))]
+    return _point(np.einsum("ai,bj,ijk->abk", B[0], B[1], H)).reshape(-1, 3)
+
+
+def rig_box(d):
+    """(lowest, highest corner) of the box around the rig as Alias 2027.1 takes it: the targets and constraints as they were when added, the
+    modifiers where they are now."""
+    P = [_box_points(n, v[0], v[1]) for key in ("flexible", "rigid", "constraints") for n, v in d[key].items()
+         if n in bpy.data.objects or not (key == "rigid" or v[0] == "M")]
+    for n in list(d["free"]) + [n for pair in d["predefined"] for n in pair]:
+        ob = bpy.data.objects.get(n)
+        if ob is not None:
+            P.append(_box_points(n, *_tuple(ob)))
+        elif n in d["free"]:
+            P.append(_box_points(n, *d["free"][n][:2]))
     P = np.vstack([p for p in P if len(p)])
-    side = P.max(axis=0) - P.min(axis=0)
-    return float(side.max() if d["constraints"] else np.linalg.norm(side)) or 1.0
+    return P.min(axis=0), P.max(axis=0)
+
+
+def rig_size(d):
+    """The longest side of the rig's box: the measure of Alias' sampling."""
+    lo, hi = rig_box(d)
+    return float((hi - lo).max()) or 1.0
 
 
 # Alias 2027.1's samples lie evenly by arc length: along a curve; on a surface first along its longest border, then along the isoparametric
 # curve across from each of these points (alias_check/transformer_rig9 / 10_2027.json: within 0.0005 mm).
 
-@functools.lru_cache(maxsize=64)
+@functools.lru_cache(maxsize=8)             # (16 MB each with 100 spans)
 def _fine(knots, deg, least=4001):
     """(parameters, basis values there): fine even steps of every span (at least `least` in all)."""
     k = np.asarray(knots, float)
@@ -312,12 +337,12 @@ def spread(kind, T, n, way=None):
     return (X if i == 0 else np.swapaxes(X, 0, 1)).reshape(-1, 3), way
 
 
-def alias_counts(kind, T, size, density, constrained=True):
-    """Alias 2027.1's number of samples of a modifier or constraint, each direction, by its length L against the rig's size D (longest
-    side; without constraints the diagonal): a curve floor(r L / D) + 1, a surface floor(r L / 2 D), at least 3."""
-    r = (ALIAS_RATE[0] * density + ALIAS_RATE[1] if constrained else ALIAS_RATE_FREE * density) / size
+def alias_counts(kind, T, size, density):
+    """Alias 2027.1's number of samples of a modifier or constraint, each direction, by its length L against the rig's size D: with
+    r = 100 x density a curve floor(r L / D) + 1, a surface floor(r L / 2 D), at least 3."""
+    r = ALIAS_RATE * density / size
     if kind == "C":
-        return (max(2, int(r * alias_lengths(kind, T)[0] + 1e-9) + 1),)
+        return (max(3, int(r * alias_lengths(kind, T)[0] + 1e-9) + 1),)
     return tuple(max(3, int(r * L / 2 + 1e-9)) for L in alias_lengths(kind, T))
 
 
@@ -325,12 +350,25 @@ def rigid_samples(kind, T, P, density):
     """The samples of a rigid target as Alias 2027.1: one per 10 mm / density along a curve, half as many each way on a surface, at least
     3 (P: a mesh's vertices, which are taken themselves)."""
     from .units import mm_per_unit
-    if kind == "M":
-        return _thin(P)
+    if kind == "M":                             # (any 400, not every so many: those of a regular grid can lie in one row)
+        return P if len(P) <= MAX_SAMPLES else P[np.sort(np.random.default_rng(3).permutation(len(P))[:MAX_SAMPLES])]
     T = _as(kind, T)
     r = RIGID_RATE * density * mm_per_unit(bpy.context.scene) / 10.0
     L = alias_lengths(kind, T)
     return spread(kind, T, (max(3, int(r * L[0] + 1e-9) + 1),) if kind == "C" else tuple(max(3, int(r * v / 2 + 1e-9)) for v in L))[0]
+
+
+def rigid_sets(d, density, most):
+    """{name: samples} of the rig's rigid targets that still exist. Together no more than `most` (Alias has no such limit: a 4 m plate would
+    take 10000): their density is lowered until they are."""
+    there = {n: (v[0], v[1], _world_of(n, v[0], v[1])) for n, v in d["rigid"].items() if n in bpy.data.objects}
+    for _try in range(12):
+        out = {n: rigid_samples(*v, density) for n, v in there.items()}
+        total = sum(map(len, out.values()))
+        if total <= most:
+            break
+        density *= 0.95 * (most / total) ** 0.5
+    return out
 
 
 def piece_samples(d, kind, T, density, size=None):
@@ -338,7 +376,7 @@ def piece_samples(d, kind, T, density, size=None):
     if not as_alias(d):
         return samples(kind, T, density=density)
     T = _as(kind, T)
-    n = alias_counts(kind, T, rig_size(d) if size is None else size, density, bool(d["constraints"]))
+    n = alias_counts(kind, T, rig_size(d) if size is None else size, density)
     P, way = spread(kind, T, n)
     return P, (n, way)
 
@@ -692,11 +730,12 @@ def box_corners(P):
     return np.array([mid + half * (2 * np.array(s) - 1) for s in np.ndindex(2, 2, 2)])
 
 
-def cube_corners(P, times):
-    """The corners of a cube about the middle of the points' box, `times` its longest side."""
-    lo, hi = P.min(axis=0), P.max(axis=0)
-    mid, half = (lo + hi) / 2, float((hi - lo).max()) / 2 * times
-    return np.array([mid + half * (2 * np.array(s) - 1) for s in np.ndindex(2, 2, 2)])
+def factor_field(Z, one):
+    """Alias 2027.1's factor on the warp where something holds the tangents: |r| kernels, 0 at the points Z (samples of Tangential constraints;
+    without a constraint the corners of the box twice the rig's size), 1 at the points `one` (all other samples)."""
+    X, v = _dedupe(np.vstack([Z, one]), np.r_[np.zeros(len(Z)), np.ones(len(one))][:, None], 1e-7 * (float(np.ptp(np.vstack([Z, one]), axis=0).max()) or 1.0))
+    a = _solve_symmetric(np.linalg.norm(X[:, None] - X[None], axis=2), v)[:, 0]
+    return lambda P: np.linalg.norm(np.asarray(P, float).reshape(-1, 3)[:, None] - X[None], axis=2) @ a
 
 
 def rig_field(d, density=None, most=None, scale=None):
@@ -748,39 +787,56 @@ def rig_field(d, density=None, most=None, scale=None):
         return None, 0
     for n, v in list(d["flexible"].items()) + list(d["rigid"].items()):
         every.append(_world_of(n, v[0], v[1]))
-    alias = as_alias(d)                  # Alias 2027.1 with constraints: neither box corners nor an affine part
-    if not alias:
-        box = box_corners(np.vstack(every))
-    elif d["constraints"]:
-        box = np.zeros((0, 3))
-    else:
-        box = cube_corners(np.vstack(every), ALIAS_CUBE)
-    affine = len(box) > 0
-    C, D = np.vstack(vals_c + [box]), np.vstack(vals_d + [np.zeros((len(box), 3))])
+    if as_alias(d):
+        return _alias_field(d, vals_c, vals_d, slopes, density, most, float(setting("scale_tangent", 0.0)) if scale is None else scale)
+    box = box_corners(np.vstack(every))
+    C, D = np.vstack(vals_c + [box]), np.vstack(vals_d + [np.zeros((8, 3))])
     G = np.vstack(slopes + [box])
-    if alias:
-        size = rig_size(d)
-        C, D = _dedupe(C, D, 1e-7 * size)            # (samples that coincide count once; the corners are not counted)
-    else:
-        size = float(np.linalg.norm(box.max(axis=0) - box.min(axis=0))) or 1.0
+    size = float(np.linalg.norm(box.max(axis=0) - box.min(axis=0))) or 1.0
     scale = float(setting("scale_tangent", 0.0)) if scale is None else scale
     J = None
     if scale and slopes:                 # Scale Tangent: the slopes at tangential constraints, scaled from the positional warp's
         T_ = np.vstack(slopes)
-        free = solve_warp(C, D, box, eps=1e-7 * size, affine=affine)
+        free = solve_warp(C, D, box, eps=1e-7 * size)
         h = 1e-6 * size
         J = np.zeros((len(G), 3, 3))
         for l_ in range(3):
             e = np.eye(3)[l_] * h
             J[:len(T_), l_] = scale * (free(T_ + e) - free(T_ - e)) / (2 * h)
-    field, count = solve_warp(C, D, G, eps=1e-7 * size, J=J, affine=affine), len(C) + (-len(box) if alias else len(G))
-    if alias and d["rigid"]:
-        # Alias 2027.1: the targets of one Add Rigid Targets move as one body, by the best fitting motion of their samples under the warp
+    return solve_warp(C, D, G, eps=1e-7 * size, J=J), len(C) + len(G)
+
+
+def _alias_field(d, vals_c, vals_d, slopes, density, most, scale):
+    """rig_field by Alias 2027.1's rule (alias_check/TRANSFORMER_RIG_2027.md): r^3 kernels alone through all samples; with a Tangential
+    constraint, or none at all (then the corners of the box twice the rig's size hold still), times factor_field: two fields that are both 0 there
+    leave no slope. scale: Scale Tangent, 1 the slopes without the factor (Surfcore's reading, not compared)."""
+    size = rig_size(d)
+    box = np.zeros((0, 3))
+    if not d["constraints"]:
+        lo, hi = rig_box(d)
+        box = box_corners(np.array([lo, hi]))
+    C, D = _dedupe(np.vstack(vals_c), np.vstack(vals_d), 1e-7 * size)      # (samples that coincide count once; the corners are not counted)
+    Z = np.vstack(slopes + [box])
+    scale = scale if slopes else 0.0
+
+    def warp(C_, D_):
+        go = solve_warp(np.vstack([C_, box]), np.vstack([D_, np.zeros((len(box), 3))]), np.zeros((0, 3)), eps=1e-7 * size, affine=False)
+        if not len(Z):
+            return go
+        held = (np.linalg.norm(C_[:, None] - Z[None], axis=2).min(axis=1) <= 1e-7 * size)
+        times = factor_field(Z, C_[~held])
+        return lambda X: go(X) * (scale + (1.0 - scale) * times(X))[:, None]
+    field, count = warp(C, D), len(C)
+    if d["rigid"]:
+        # The targets of one Add Rigid Targets move as one body, by the best fitting motion of their samples under the warp
         # (samples outside the region of interest stay); the flexible targets follow a second warp through these samples too.
         still = still_field(d, density, most)
-        motions, Q, W = {}, [], []
+        motions, Q, W, sets = {}, [], [], rigid_sets(d, density, most)
         for _g, (mode, names) in rigid_groups(d).items():
-            P = np.vstack([rigid_samples(*d["rigid"][n][:2], _world_of(n, *d["rigid"][n][:2]), density) for n in names])
+            names = [n for n in names if n in sets]
+            if not names:                                   # (deleted since)
+                continue
+            P = np.vstack([sets[n] for n in names])
             to = P + field(P)
             if still is not None:
                 keep = still(P)
@@ -789,9 +845,9 @@ def rig_field(d, density=None, most=None, scale=None):
             motions.update({n: go for n in names})
             Q.append(P)
             W.append(go(P) - P)
-        C2, D2 = _dedupe(np.vstack([C] + Q), np.vstack([D] + W), 1e-7 * size)
-        field = solve_warp(C2, D2, G, eps=1e-7 * size, J=J, affine=affine)
-        field.motions, field.rigid = motions, (np.vstack(Q), np.vstack(W))
+        if Q:
+            field = warp(*_dedupe(np.vstack([C] + Q), np.vstack([D] + W), 1e-7 * size))
+            field.motions, field.rigid = motions, (np.vstack(Q), np.vstack(W))
     return field, count
 
 
@@ -823,7 +879,7 @@ def sampling_points(d, density=None, most=None):
     most = rig_max_samples(d) if most is None else most
     out = {"modifier": [], "constraint": [], "clamper": [], "box": [], "rigid": []}
     if as_alias(d):
-        out["rigid"] = [rigid_samples(v[0], v[1], _world_of(n, v[0], v[1]), density) for n, v in d["rigid"].items()]
+        out["rigid"] = list(rigid_sets(d, density, most).values())
     for kind, T, _cont in d["constraints"].values():
         out["constraint"].append(_thin(piece_samples(d, kind, T, density)[0], most))
     for P in d["clampers"].values():
@@ -844,7 +900,9 @@ def sampling_points(d, density=None, most=None):
         idx = np.linspace(0, len(P0) - 1, min(len(P0), most)).round().astype(int)
         out["modifier"].append((P0 if as_alias(d) else P1)[idx])
         every.append(P0)
-    if every and not as_alias(d):
+    if every and as_alias(d) and not d["constraints"]:
+        out["box"].append(box_corners(np.array(rig_box(d))))
+    elif every and not as_alias(d):
         for n, v in list(d["flexible"].items()) + list(d["rigid"].items()):
             every.append(_world_of(n, v[0], v[1]))
         for P in out["constraint"] + out["clamper"]:
@@ -1002,6 +1060,19 @@ def adaptive_fit(sc, kind, T, fn, tol, keep=None, rounds=12):
     return T, C, err
 
 
+def _all_met(U, deg, u, n):
+    """Do the ascending parameters u fix all n CVs (each has one of its own under its basis function)?"""
+    j = 0
+    for i in range(n):
+        lo, hi = U[i], U[i + deg + 1]
+        while j < len(u) and not (lo < u[j] < hi or (i == 0 and u[j] == U[deg]) or (i == n - 1 and u[j] == U[n])):
+            j += 1
+        if j == len(u):
+            return False
+        j += 1
+    return True
+
+
 def alias_curve(sc, T, fn, stay=None):
     """New CVs of curve T after the point map fn as Alias 2027.1's Hull Shape: the ends where the map takes them, the second CVs
     along the mapped end tangents' normal planes (J^-T t), their distances and the CVs between by least squares through
@@ -1013,6 +1084,9 @@ def alias_curve(sc, T, fn, stay=None):
         C = mapped_curve(sc, T, fn)
         return np.where(stay(_graph("C", T)[0])[:, None], P, C) if stay is not None else C
     u = np.linspace(U[deg], U[n], (deg + 2) * (n - deg) + 1)
+    if not _all_met(U, deg, u, n):         # spans shorter than the step: their CVs would be left open
+        br = np.unique(U[deg:n + 1])
+        u = np.unique(np.r_[u, np.interp(np.linspace(0, len(br) - 1, (deg + 2) * (len(br) - 1) + 1), np.arange(len(br)), br)])
     B = basis_matrix(U, deg, u)
     X = B @ P
     F = fn(X)
@@ -1058,7 +1132,7 @@ def alias_surface(sc, T, fn, stay=None):
 
     def params(knots, deg, least):
         br = np.unique(np.asarray(knots, float)[deg:len(knots) - deg])
-        m = max(least, 4 * (len(br) - 1) + 1)
+        m = max(least, 4 * (len(br) - 1) + 1, len(knots) - deg + least - 7)      # (at least as many points as CVs: degree 6 and 7)
         return np.interp(np.linspace(0, len(br) - 1, m), np.arange(len(br)), br)
 
     def held(B, F, E0, E1):              # rows of F fitted, the first and last CVs given
@@ -1512,7 +1586,8 @@ def clamp_at(context, region, rv3d, mouse):
 
 class SURFCORE_OT_transformer_rig_clamper(_Tool, bpy.types.Operator):
     """Add Clampers (Alias): click on geometry to place clamp points outside the region that should change: what lies nearer to
-    them than to the modifiers stays where it is. Shift+click takes a clamp point away; Enter, Esc or a right click: done"""
+    them than to the modifiers stays where it is. Shift+click takes a clamp point away, Ctrl+Z the last click back; Enter, Esc or a right
+    click: done"""
     bl_idname = "surfcore.transformer_rig_clamper"
     bl_label = "Add Clampers"
 
@@ -1525,7 +1600,7 @@ class SURFCORE_OT_transformer_rig_clamper(_Tool, bpy.types.Operator):
 
     def _status(self, context):
         context.workspace.status_text_set("Add Clampers: click on any geometry to place a clamp point (Shift+click: take one away; "
-                                          "Enter / Esc / right click: done)")
+                                          "Ctrl+Z: last click back; Enter / Esc / right click: done)")
 
     def _end(self, context):
         context.workspace.status_text_set(None)
@@ -1541,9 +1616,9 @@ class SURFCORE_OT_transformer_rig_clamper(_Tool, bpy.types.Operator):
             return {'CANCELLED'}
         if not as_alias(data(rig)):                            # a rig saved before: the picked objects hold their place
             return self.execute(context)
-        self.rig, self.placed = rig.name, 0
+        self.rig, self.before = rig.name, []                   # the clamp points before each click
         self._status(context)
-        running(self, self._end)
+        running(self, self._stop)
         context.window_manager.modal_handler_add(self)
         return {'RUNNING_MODAL'}
 
@@ -1551,14 +1626,31 @@ class SURFCORE_OT_transformer_rig_clamper(_Tool, bpy.types.Operator):
         if clear:
             self._end(context)
         rig = bpy.data.objects.get(self.rig)
-        if not self.placed or not is_rig(rig):
+        if not self.before or not is_rig(rig):
             return {'CANCELLED'}
+        self.before = []
         return self._done(context, rig, data(rig), f"{len(data(rig)['clampers'])} clamp point(s)")
+
+    def _stop(self, context):
+        """Another tool was chosen: the clamp points stay, as a step to undo of their own, before that tool's."""
+        if self._finish(context) == {'FINISHED'}:
+            try:
+                bpy.ops.ed.undo_push(message=self.bl_label)
+            except RuntimeError:
+                pass
 
     def modal(self, context, event):
         from .prompts import stopped, view_under_mouse
-        if stopped(self):                                      # another tool was chosen
-            return self._finish(context, clear=False)
+        if stopped(self):                                      # (_stop has finished it)
+            return {'CANCELLED'}
+        if event.type == 'Z' and event.value == 'PRESS' and (event.ctrl or event.oskey) and not event.shift and self.before:
+            rig = bpy.data.objects.get(self.rig)
+            if is_rig(rig):
+                d = data(rig)
+                d["clampers"] = self.before.pop()
+                _save(rig, d)
+                _redraw(context)
+            return {'RUNNING_MODAL'}
         if event.type in {'ESC', 'RET', 'NUMPAD_ENTER', 'RIGHTMOUSE'} and event.value == 'PRESS':
             return self._finish(context)
         if event.type == 'LEFTMOUSE' and event.value == 'PRESS' and not (event.ctrl or event.alt):
@@ -1568,6 +1660,7 @@ class SURFCORE_OT_transformer_rig_clamper(_Tool, bpy.types.Operator):
                 return {'PASS_THROUGH'}
             (region, rv3d), mouse = at
             d = data(rig)
+            before = dict(d["clampers"])
             if event.shift:
                 n = clamper_under(d, region, rv3d, mouse)
                 if n is None:
@@ -1579,7 +1672,7 @@ class SURFCORE_OT_transformer_rig_clamper(_Tool, bpy.types.Operator):
                     return {'RUNNING_MODAL'}
                 add_clamps(d, [p])
             _save(rig, d)
-            self.placed += 1
+            self.before.append(before)
             _redraw(context)
             return {'RUNNING_MODAL'}
         return {'PASS_THROUGH'}
@@ -1685,6 +1778,8 @@ def _end(context, rig):
     _waiting.discard(rig.name)
     _stats.pop(rig.name, None)
     _lines.pop(rig.name, None)
+    for kept in (_sample_view, _sample_lines):
+        kept.pop(rig.name, None)
     _show_again(context, targets(data(rig)))
     bpy.data.objects.remove(rig)
     _index["key"] = _index["mkey"] = None
@@ -1970,6 +2065,14 @@ def constraint_labels(rig):
     return out
 
 
+def _rough(ob):
+    """World points that tell where a target is, quickly (for every redraw): a mesh's box, else the CVs."""
+    if is_mesh_target(ob):
+        M = np.array(ob.matrix_world, dtype=float)
+        return np.array(ob.bound_box, dtype=float) @ M[:3, :3].T + M[:3, 3]
+    return _world_of(ob.name, *_target_tuple(ob))
+
+
 def rig_labels(rig):
     """Every label of a rig as Alias draws them: [(text, point, colour)]: constraints Pos / Tan, rigid groups Rigid(n), clamp points."""
     d = data(rig)
@@ -1977,8 +2080,7 @@ def rig_labels(rig):
     if not as_alias(d):
         return out
     for g, (_mode, names) in rigid_groups(d).items():
-        P = [_world_of(n, *_target_tuple(bpy.data.objects[n])) for n in names
-             if n in bpy.data.objects and bpy.data.objects[n].visible_get()]
+        P = [_rough(bpy.data.objects[n]) for n in names if n in bpy.data.objects and bpy.data.objects[n].visible_get()]
         if P and isinstance(g, int):
             out.append((f"Rigid({g})", np.vstack(P).mean(axis=0), RIGID_RGBA))
     return out + [("+ Clamp", P[0], CLAMPER_RGBA) for P in d["clampers"].values()]

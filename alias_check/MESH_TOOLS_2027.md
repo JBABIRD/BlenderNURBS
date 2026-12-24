@@ -400,3 +400,16 @@ Closed until somebody has a real Cyberware scan: results with the defaults and a
 Surfcore (meshpatch.py): this motion, with the mesh's slope at the profiles' ends; rows at every bend of either section (matched by their share of the length), the rest halved; columns halved until no diagonal is over Max edge length.
 Against the recording: flat 81 vertices, 128 triangles, the same; A within 0.31 mm (mean 0.05), C within 0.24 at the profiles and 0.16 between them (mean 0.09). Number of rows not matched: A has 99 vertices (Alias 291), C 171 (281), because Alias adds
 rows round the bends of its fitted curve. Stitch: one part, 96 border sides, no overlap, as Alias; its vertex and triangle counts were not compared (another plate mesh).
+
+## Searched again without a rule (2026-12-24, from the recordings above, no new ones)
+
+**Mesh Patch.** Alias' profile is not the mesh's section but one cubic B-spline (C2) fitted to it with its ends held: 26 rows of case A's second profile lie on one within
+0.0008 mm; its knots are halvings (14, 15, 16, 17, 18, 20, 24, 28, 30 of 32), and it misses the section's own points by up to 0.017 mm. The rows are halvings of its
+parameter, crowded at bends, some over a part of the columns only. How Alias chooses the knots: not found (about 1400 settings of tolerance, corrections and splitting;
+the best is better on one profile and worse on the other than the section Surfcore uses). The slope at a profile in case C is matched within 0.03 mm by the mesh's
+height difference over +-0.6 mm, a number without a known origin, so not built. What would tell: case C with another cell size and with Max edge length 5.
+
+**Mesh Positioning.** No outlier rule matches both scans: limits from mean, rms, median, deviation; weights; trimmed and fractional ICP; samples (every n-th, voxels,
+random with 318 seeds); point to plane shares. "Do not change" at 100 %: five steps with the pairs within mean + 2 x deviation, computed twice, 0.029 mm, but the same rule is
+0.7 to 2.3 mm off elsewhere. On scan 2 Alias seems to leave out the rim next to the lifted part; pairs whose normals differ by more than 30 degrees left out: 0.134,
+0.057, 0.056 mm (now 0.146, 0.079, 0.077), not built (a box's edges have such normals). What would tell: By percentage 100, "Do not change", one Go on the clean scan.

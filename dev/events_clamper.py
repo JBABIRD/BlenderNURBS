@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Transformer Rig > Add Clampers with the mouse: a click on a curve and one on the plate place clamp points there, a click on nothing
-does not, Shift+click takes one away, Enter ends and the rig is evaluated, one Ctrl+Z takes the clamp points back:
+does not, Shift+click takes one away, Ctrl+Z takes the last click back, Enter ends and the rig is evaluated; when another tool is chosen the clamp
+points are a step to undo of their own:
 python dev/run_checks.py --events dev/events_clamper.py (SHOT=file.png keeps a picture)"""
 import importlib
 import os
@@ -72,6 +73,15 @@ def steps():
     say(len(points()) == 2, "a click on nothing: none")
     yield from click(P[1], shift=True)
     say(len(points()) == 1, "Shift+click on a clamp point: taken away", points())
+
+    def undo_key():
+        win.event_simulate('Z', 'PRESS', ctrl=True)
+        win.event_simulate('Z', 'RELEASE')
+        yield 0.3
+    yield from undo_key()
+    say(len(points()) == 2 and rig_name in bpy.data.objects, "Ctrl+Z in the tool: the last click only", points())
+    yield from click(P[1], shift=True)
+    say(len(points()) == 1, "taken away again", points())
     area.tag_redraw()
     yield 0.3
     if os.environ.get("SHOT"):
@@ -88,3 +98,22 @@ def steps():
     labels = sorted(t for t, _p, _c in tr.rig_labels(bpy.data.objects[rig_name]))
     say(labels == ["+ Clamp", "Pos", "Rigid(0)"], "labels", labels)
     yield 0.2
+    # another tool chosen while clamp points are being placed
+    pr = importlib.import_module(M + ".prompts")
+    with bpy.context.temp_override(window=win, area=area, region=region):
+        bpy.ops.ed.undo_push(message="before the second run")
+    run(bpy.ops.surfcore.transformer_rig_clamper, bpy.data.objects[rig_name], mode='INVOKE_DEFAULT')
+    yield 0.2
+    yield from click((0.09, 0.07, 0))
+    say(len(points()) == 2, "a second run: one more clamp point", points())
+    with bpy.context.temp_override(window=win, area=area, region=region):
+        pr.new_tool(bpy.context)
+        bpy.data.objects.new("other tool", None)
+        bpy.ops.ed.undo_push(message="other tool")
+    yield 0.3
+    say(len(points()) == 2, "another tool chosen: the clamp points stay", points())
+    for want, what in ((2, "undo takes the other tool back, not the clamp points"), (1, "the next undo takes the clamp point back")):
+        with bpy.context.temp_override(window=win, area=area, region=region):
+            bpy.ops.ed.undo()
+        yield 0.3
+        say(len(points()) == want and "other tool" not in bpy.data.objects, what, points())

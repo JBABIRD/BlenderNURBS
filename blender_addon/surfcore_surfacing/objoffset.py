@@ -168,6 +168,33 @@ def _normals(S, us, vs):
     return out
 
 
+CREASE = 1.0 - 1e-6              # degrees: Alias 2027.1 cuts a surface at a crease of 1.0, not at 0.95
+
+
+def crease_places(S):
+    """[parameters in U, in V] where Alias cuts a surface before it offsets it."""
+    from .filletkink import kinks
+    return [list(t) for t in kinks(_sc(), S, CREASE)]
+
+
+def crease_piece(S, places, piece, loops=None):
+    """(the piece (i, j) of a surface cut at its creases, its trim loops); ValueError when the surface has no such cut any more or
+    nothing of the piece is left inside the trim."""
+    from .filletkink import _clip, _cut
+    for d in (0, 1):
+        ts = [float(t) for t in places[d]]
+        k = [float(x) for x in S[2 + d]]
+        if any(k.count(t) < S[d] for t in ts):
+            raise ValueError("the surface has other knots now: run Offset again")
+        if ts:
+            S = _cut((*S[:2], *([k, S[3]] if d == 0 else [S[2], k]), *S[4:]), d, ts)[piece[d]]
+            if loops:
+                loops = [q for q in (_clip(lp, d, S[2 + d][0], S[2 + d][-1]) for lp in loops) if q]
+                if not loops:
+                    raise ValueError("this side of the crease is trimmed away")
+    return S, loops
+
+
 def offset_surface(S, dist):
     """(offset surface, deviation): the original's degrees, knots and weights."""
     du, dv, ku, kv, nu, nv, pts, w = S
@@ -707,8 +734,9 @@ class SURFCORE_OT_object_offset(bpy.types.Operator):
 
     def execute(self, context):
         from .curveedit import _cos_surface, new_curve, picked_curves, view_axis, world
-        from .surfedit import _select, copy_cos_to, picked_surfaces, surface_cos
-        from .surftools import BUILD_KEY, make_or_update
+        from .surfedit import COS_KEY, _select, copy_cos_to, domain, picked_surfaces, surface_cos
+        from .importing import TRIM_KEY
+        from .surftools import BUILD_KEY, make_or_update, surface_world
         from .units import mm_per_unit
         cs = picked_curves(context)
         ss = picked_surfaces(context)
@@ -746,18 +774,36 @@ class SURFCORE_OT_object_offset(bpy.types.Operator):
             spec = {"tool": "OBJOFFSET", "curves": [], "surfaces": [o.name], "distance": self.distance}
             if self.normal_mode != "OFF":
                 spec["normal_mode"] = self.normal_mode
-            try:
-                ob = make_or_update(None, spec, "offset", o.users_collection)
-            except (ValueError, np.linalg.LinAlgError) as e:
-                self.report({'WARNING'}, f"{o.name}: {e}")
-                continue
-            if not self.history:
-                del ob[BUILD_KEY]
-            set_opposite(ob, opposite(o))           # Alias: along the geometric normal, shown from the original's side
-            made.append(ob)
-            if self.copy_cos:
-                for c in surface_cos(o):
-                    copy_cos_to(context, c, ob)
+            S = surface_world(o.name)
+            creases = crease_places(S)              # Alias: a surface for each side of a crease, each its exact offset
+            pieces = [(i, j) for i in range(len(creases[0]) + 1) for j in range(len(creases[1]) + 1)]
+            loops = json.loads(o[TRIM_KEY])["loops"] if TRIM_KEY in o else None
+            left = list(surface_cos(o)) if self.copy_cos else []
+            for p in pieces:
+                if len(pieces) > 1:
+                    spec = dict(spec, creases=creases, piece=list(p))
+                    if loops:
+                        try:
+                            crease_piece(S, creases, p, loops)
+                        except ValueError:          # trimmed away
+                            continue
+                try:
+                    ob = make_or_update(None, spec, "offset", o.users_collection)
+                except (ValueError, np.linalg.LinAlgError) as e:
+                    self.report({'WARNING'}, f"{o.name}: {e}")
+                    continue
+                if not self.history:
+                    del ob[BUILD_KEY]
+                set_opposite(ob, opposite(o))       # Alias: along the geometric normal, shown from the original's side
+                made.append(ob)
+                (u0, u1), (v0, v1) = domain(surface_world(ob.name))
+                for c in list(left):
+                    uv = np.asarray(json.loads(c[COS_KEY])["uv"], dtype=np.float64)
+                    if len(pieces) == 1 or (uv.min(axis=0) >= (u0 - 1e-9, v0 - 1e-9)).all() and (uv.max(axis=0) <= (u1 + 1e-9, v1 + 1e-9)).all():
+                        copy_cos_to(context, c, ob)
+                        left.remove(c)
+            if left:
+                notes.append(f"{o.name}: {len(left)} curve(s) on surface across a crease not copied")
         if made:
             _select(context, made)
         self.report({'INFO'}, f"Offset: {len(made)} object(s)" + ("; " + "; ".join(notes) if notes else ""))

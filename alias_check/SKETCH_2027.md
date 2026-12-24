@@ -73,3 +73,20 @@ Over the 21 fits: spans as Alias 14 before, 21 now; largest distance from Alias'
   on 40 mm steps is not the whole rule.
 - Ruled out on the S: seven ways to thin the stroke (strip, step, cone, next point, chord, distance, Douglas-Peucker) at 3, 1.5 and 0.3 mm with chord-length parameters, ends kept or free: all 23 to 26 mm off. Closest-point passes from the chord start
   (1 to 400) move away from Alias' curve. Against the arc length its parameters run ahead by up to 0.035 in the first half, so they were changed by something else. Open.
+
+## The knots of 2 and more spans, found (2026-12-24, offline from the recordings above)
+
+Alias does not fit by least squares there. It picks spans + degree points X of the stroke (ends included) as control polygon, and:
+
+- **Knots, exact** (1e-8, no constants): w_0 = 0, w_i = w_(i-1) + sqrt|X_i - X_(i-1)|, scaled to 0..1; each inner knot is the mean of `degree` consecutive inner w. Picks
+  (by trying every subset): D 0 2 3 4 5; A 0 2 3 5 6; B with tolerance 3 and 5 0 2 4 6 8, with 0.5, 1 and 10 0 2 5 6 8; C 0 10 18 25 30, 3 spans also 5, 4 spans also 5 and 14; A with degree 1
+  0 3 6; the dense stroke s2 0 34 60 128 156 (6e-8, one hit in 600,000). Not so in h1, h5, B with tolerance 30, A with degree 5: the knot is 0.5 there;
+  B with 3, 4, 8 spans: the knot of 2 spans and halves after it. Probably too few points were left and spans were halved.
+- **CVs, close, not exact:** the CVs start at X; again and again each inner CV moves by a share of (nearest place on the stroke - point of the curve nearest to the CV). Every move
+  recorded on the zigzags is square to one leg of the stroke (4e-6). Share 0.5, ten times: within 0.7 to 8 mm of Alias' CVs on 600 mm strokes (before: 65 to 325 mm), but 42 mm on C and
+  nothing for degree 1.
+- **Which points it picks: not found.** Leaving out points near the chord of their neighbours, with a limit that grows from pass to pass, gives 7 of 8 sets with tuned numbers and the wrong
+  ones on dense strokes.
+
+Not built: with the points picked wrongly the curve gets worse on dense strokes, the usual case by hand (h1 0.26 -> 10 mm, h5 0.21 -> 8, s2 2 -> 6).
+What would tell: 5 points at degree 2 with 2 spans (two inner CVs only); one 9-point zigzag at tolerances 0.5 to 30 in mixed order.

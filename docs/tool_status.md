@@ -1,13 +1,13 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 310 in all, as of **v0.465.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 310 in all, as of **v0.466.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
-| 🟢 | Built and checked | 298 |
-| 🟩 | Prototype, smoke-tested | 12 |
+| 🟢 | Built and checked | 299 |
+| 🟩 | Prototype, smoke-tested | 11 |
 | 🟨 | Built, not in the catalogue | 0 |
 | 🟧 | Partly built | 0 |
 | 🟥 | Not built | 0 |
@@ -468,7 +468,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Mass Properties | 0.450.0 | [MINMAX_CURVATURE_2027.md](../alias_check/MINMAX_CURVATURE_2027.md) | Min/Max Curvature and Mass Properties (v0.36.0; v0.304.0 as Alias 2027.1, alias_check/MINMAX_CURVATURE_2027.md, MASS_PROPERTIES_2027.md; test surfaces a Bezier dome, a base plane closing it and a saddle). Mass Properties: Area (trimmed), Volume and Centroid as Alias' Mass ... |
 | 🟢 | Check Model | 0.316.0 |  | Check Model: v0.314.0 (2026-12-13, checkmodel.py; rebuilt from Alias 2027's help page and its saved defaults, prefs ModelCheckCmd, lengths there in cm); v0.316.0 compared in Alias 2027.1's UI (2026-12-13, the smoke test's surfaces built in Alias over its API, Check Model run ... |
 | 🟢 | Deviation Map | 0.431.0 |  | Deviation Map: v0.315.0 (2026-12-13, devmap.py; rebuilt from Alias 2027's help page and saved defaults, prefs DeviationMap, lengths there in cm); v0.316.0 compared in Alias 2027.1's UI (2026-12-13: plates built over the API, Deviation Map run with its Accept / Surfaces / Go ... |
-| 🟩 | Contact Analysis | 0.452.0 | [CONTACT_ANALYSIS_2027.md](../alias_check/CONTACT_ANALYSIS_2027.md) | Contact Analysis (v0.444.0, 2026-12-21, contact.py; palette Evaluate after Deviation Map; Alias' help 2010 .. 2015, EvaluateContactanalysis): "examine a collection of surfaces for potential impact points with a head (represented by a sphere)": a diagnostic shade on the picked ... |
+| 🟢 | Contact Analysis | 0.452.0 | [CONTACT_ANALYSIS_2027.md](../alias_check/CONTACT_ANALYSIS_2027.md) | Contact Analysis (v0.444.0, 2026-12-21, contact.py; palette Evaluate after Deviation Map; Alias' help 2010 .. 2015, EvaluateContactanalysis): "examine a collection of surfaces for potential impact points with a head (represented by a sphere)": a diagnostic shade on the picked ... |
 | 🟢 | Dynamic Measurement | 0.395.0 | [DYNAMIC_MEASUREMENT_2027.md](../alias_check/DYNAMIC_MEASUREMENT_2027.md) | Dynamic Measurement (v0.148.0, dynmeasure.py, palette Evaluate; v0.303.0 rebuilt after Alias 2027.1, alias_check/DYNAMIC_MEASUREMENT_2027.md; Alias' tool clip: "Quickly measures distances. It is especially useful on shaded models during design reviews"): as in Alias, a click ... |
 | 🟢 | Visual Clip | 0.317.0 |  | Visual Clip (v0.146.0, visualclip.py, palette Evaluate; Alias' tool clip: "Lets you visually clip the wireframe and shaded model, leaving the sections visible"). v0.317.0 compared in Alias 2027.1 (2026-12-13): Visual Clip is a group of Alias' Dynamic Section Control (Visual ... |
 | 🟢 | Random Color | 0.304.0 | [MULTI_COLOR_2027.md](../alias_check/MULTI_COLOR_2027.md) | Diagnostic Shade > Random Color (v0.128.0, alias_check/MULTI_COLOR_2027.md; palette Evaluate > Random Color): every surface in a colour of its own, Color Saturation 0.8 as Alias. v0.304.0, checked in Alias 2027.1 (2026-12-13, three surfaces): every surface's saturation ... |

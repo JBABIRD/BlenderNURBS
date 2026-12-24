@@ -1781,10 +1781,14 @@ def _compute(spec):
             return r[1], r[2], r[3]
         return r[1], r[2], json.loads(o[TRIM_KEY])["loops"] if o is not None and TRIM_KEY in o else UNTRIM
     if tool == "OBJOFFSET":                               # Object Edit > Offset
-        from .objoffset import offset_surface, offset_surface_nuv
-        s, _dev = (offset_surface_nuv if spec.get("normal_mode") == "NUV" else offset_surface)(surfs[0], spec["distance"])
+        from .objoffset import crease_piece, offset_surface, offset_surface_nuv
         from .importing import TRIM_KEY                   # (trims at the same (u, v), as Alias; Surface Offset: the foot)
         o = bpy.data.objects.get(spec["surfaces"][0])
+        if spec.get("piece") is not None:                 # one side of a crease (Alias cuts there)
+            own, loops = crease_piece(surfs[0], spec["creases"], spec["piece"], json.loads(o[TRIM_KEY])["loops"] if o is not None and TRIM_KEY in o else None)
+            s, _dev = (offset_surface_nuv if spec.get("normal_mode") == "NUV" else offset_surface)(own, spec["distance"])
+            return s, "", loops or UNTRIM
+        s, _dev = (offset_surface_nuv if spec.get("normal_mode") == "NUV" else offset_surface)(surfs[0], spec["distance"])
         return s, "", json.loads(o[TRIM_KEY])["loops"] if o is not None and TRIM_KEY in o else UNTRIM
     if tool == "OFFSET":
         if spec.get("tolerance") is None:                 # surfaces made before v0.33: the old fit
@@ -1793,6 +1797,8 @@ def _compute(spec):
                                               edge_accuracy=spec.get("edge_accuracy", False),
                                               mode=spec.get("mode", "AUTOMATIC"), explicit=spec.get("explicit"))
         notes = [f"{su} x {sv} spans, deviation {dev:.3g}"] if dev > spec["tolerance"] else []
+        if creased(surfs[0]):                             # (the original got a crease later: what Alias does then is not recorded)
+            notes.append("the original has a crease now, the offset is not exact there")
         for nb, ea, eb, rev in spec.get("keep", []):      # Keep Continuity with the neighbours' offsets
             Nb = surfs[spec["surfaces"].index(nb)]
             o = surface_offset_fit(Nb, spec["distance"], spec["tolerance"],
@@ -3846,6 +3852,21 @@ def _planar(sc, curves):
 
 
 UNTRIM = "UNTRIM"      # a computed result says: no trim (an earlier one is removed)
+
+
+def creased(S):
+    """Has a surface a crease over the scene's tangent tolerance? Alias 2027.1's Surface Offset refuses it (0.099 degrees: offset, 0.101: not)."""
+    from . import sc
+    from .filletkink import kinks
+    return any(kinks(sc, S, max(float(bpy.context.scene.surfcore_tol_angle), 1e-3)))
+
+
+def without_creases(op, ss):
+    """The picked surfaces Alias' Surface Offset and Variable Surface Offset take; the creased ones are named in a warning."""
+    bad = [o for o in ss if creased(surface_world(o.name))]
+    if bad:
+        op.report({'WARNING'}, f"Offset failed: kink(s) detected in {', '.join(o.name for o in bad)} (check your construction tolerances)")
+    return [o for o in ss if o not in bad]
 
 
 def offset_trim(spec, src, off):
@@ -7841,6 +7862,9 @@ class SURFCORE_OT_surface_offset(_CurveTool, bpy.types.Operator):
         if not ss:
             self.report({'INFO'}, "Pick one or more surfaces")
             return {'CANCELLED'}
+        ss = without_creases(self, ss)
+        if not ss:
+            return {'CANCELLED'}
         d = -self.distance if self.flip else self.distance
         signs = (1.0, -1.0) if self.both else (1.0,)
         groups = [[s, sg] for s in ss for sg in signs]
@@ -7901,6 +7925,9 @@ class SURFCORE_OT_variable_offset(_CurveTool, bpy.types.Operator):
         ss = _input_surfaces(context)
         if not ss:
             self.report({'INFO'}, "Pick one or more surfaces")
+            return {'CANCELLED'}
+        ss = without_creases(self, ss)
+        if not ss:
             return {'CANCELLED'}
         corners = [self.d00, self.d10, self.d01, self.d11]
         res = self.run(context, lambda g: {"tool": "VAROFFSET", "curves": [], "surfaces": [g[0].name],
