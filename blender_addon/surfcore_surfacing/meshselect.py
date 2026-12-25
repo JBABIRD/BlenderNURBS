@@ -36,10 +36,10 @@ def project(V, matrix, width, height):
 
 
 def uncovered(V, T, tree, which, eye, parallel=False):
-    """Which of the triangles `which` (numbers) the viewer sees: nothing of the mesh lies before their middle. `tree`: (BVH tree,
+    """Which of the triangles `which` (numbers) the viewer sees: nothing of the mesh lies before their middle. `tree`: (meshcore.Tree,
     the numbers of its triangles), `eye`: the viewer's place, or with `parallel` the direction to it. Surfcore's own test: Alias was
     only seen to leave out fully covered triangles, not how it tells partly covered ones."""
-    bvh, shown = tree
+    rays, shown = tree[0].rays, tree[1]
     which = np.asarray(which, np.int64)
     if not len(which):
         return np.zeros(0, bool)
@@ -49,10 +49,8 @@ def uncovered(V, T, tree, which, eye, parallel=False):
     far = np.maximum(np.linalg.norm(way, axis=1), 1e-300)
     way = way / far[:, None]
     far = np.full(len(M), reach) if parallel else np.minimum(far, reach)
-    hits = [bvh.ray_cast(o, d, f)[2:] for o, d, f in zip((M + far[:, None] * way).tolist(), (-way).tolist(), (far * 1.001).tolist())]
-    first = np.array([-1 if i is None else shown[i] for i, _d in hits])
-    dist = np.array([np.inf if d is None else d for _i, d in hits])
-    return (first == which) | (dist >= far * (1.0 - 1e-5))
+    i, part = rays(M + far[:, None] * way, -far[:, None] * way, 1.001)
+    return (np.where(i < 0, -1, shown[i]) == which) | (part >= 1.0 - 1e-5)
 
 
 def _seen(P2, T, ok, seen):
@@ -169,9 +167,8 @@ class Region:
     def tree(self):
         """The triangles that are not hidden, in world space (for rays): (tree, their numbers)."""
         if self._tree is None:
-            from mathutils.bvhtree import BVHTree
             shown = np.flatnonzero(~self.hidden)
-            self._tree = (BVHTree.FromPolygons(self.V.tolist(), self.T[shown].tolist(), all_triangles=True), shown)
+            self._tree = (mc.Tree(self.V, self.T[shown]), shown)
         return self._tree
 
     def hide(self):
@@ -475,8 +472,8 @@ class _Step:
         r = getattr(self, "r", None)
         if r is not None and not anything and r.hidden.any():
             tree, shown = r.tree()
-            p, _n, i, _d = tree.ray_cast(o, d)
-            return None if i is None else (obs[0], p, int(r.F[shown[i]]))
+            (i,), (t,) = tree.rays([tuple(o)], [tuple(d)])
+            return None if i < 0 else (obs[0], o + float(t) * d, int(r.F[shown[i]]))
         for ob in obs:
             if ob is None or abs(ob.matrix_world.determinant()) < 1e-30:
                 continue

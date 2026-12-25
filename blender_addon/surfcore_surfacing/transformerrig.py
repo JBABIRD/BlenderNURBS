@@ -231,17 +231,35 @@ def _box_points(name, kind, T):
     return _point(np.einsum("ai,bj,ijk->abk", B[0], B[1], H)).reshape(-1, 3)
 
 
+_boxes = {}             # a member's shape -> the corners of its _box_points: asked for many times in one Go, the shapes seldom change
+
+
+def _box_corners(name, kind, T):
+    """The lowest and the highest corner of _box_points, as two rows (none for a mesh without points)."""
+    if kind == "M":
+        P = _box_points(name, kind, T)
+        return np.array([P.min(axis=0), P.max(axis=0)]) if len(P) else P
+    T = _as(kind, T)
+    key = (kind, *(x if x is None or isinstance(x, int) else np.asarray(x, dtype=float).tobytes() for x in T))
+    if key not in _boxes:
+        if len(_boxes) > 2000:
+            _boxes.clear()
+        P = _box_points(name, kind, T)
+        _boxes[key] = np.array([P.min(axis=0), P.max(axis=0)])
+    return _boxes[key]
+
+
 def rig_box(d):
     """(lowest, highest corner) of the box around the rig as Alias 2027.1 takes it: the targets and constraints as they were when added, the
     modifiers where they are now."""
-    P = [_box_points(n, v[0], v[1]) for key in ("flexible", "rigid", "constraints") for n, v in d[key].items()
+    P = [_box_corners(n, v[0], v[1]) for key in ("flexible", "rigid", "constraints") for n, v in d[key].items()
          if n in bpy.data.objects or not (key == "rigid" or v[0] == "M")]
     for n in list(d["free"]) + [n for pair in d["predefined"] for n in pair]:
         ob = bpy.data.objects.get(n)
         if ob is not None:
-            P.append(_box_points(n, *_tuple(ob)))
+            P.append(_box_corners(n, *_tuple(ob)))
         elif n in d["free"]:
-            P.append(_box_points(n, *d["free"][n][:2]))
+            P.append(_box_corners(n, *d["free"][n][:2]))
     P = np.vstack([p for p in P if len(p)])
     return P.min(axis=0), P.max(axis=0)
 

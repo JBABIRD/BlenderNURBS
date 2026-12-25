@@ -177,3 +177,56 @@ fn edge_match_curvature_across_as_alias() {
         assert!((s.d2 - g2).abs() < 2e-5, "{i}: d2 {}", s.d2);
     }
 }
+
+#[test]
+fn many_points_side_by_side_as_one_after_the_other() {
+    // points round a three-quarter cylinder, also near its axis, where the point before decides which place is taken
+    let s = cylinder_piece(20.0, 0.0, 170.0);
+    let l: Loops = vec![vec![(0.1, 0.1), (0.9, 0.1), (0.9, 0.8), (0.1, 0.8)]];
+    for l in [Vec::new(), l] {
+        let f = Face::new(&s, &l);
+        let pts: Vec<Vec3> = (0..500)
+            .map(|i| {
+                let (a, r) = (i as f64 * 0.13, 0.05 * (i % 60) as f64 * (i % 7) as f64);
+                Vec3::new(r * a.cos(), i as f64 * 0.1, r * a.sin())
+            })
+            .collect();
+        let mut prev: Option<(f64, f64)> = None;
+        for (p, got) in pts.iter().zip(face_closest_many(&f, &pts)) {
+            let mut c = f.closest(*p, None);
+            if let Some(g) = prev {
+                let w = f.closest(*p, Some(g));
+                if w.dist < c.dist - 1e-12 {
+                    c = w;
+                }
+            }
+            prev = Some((c.u, c.v));
+            assert_eq!((c.u, c.v, c.dist), (got.u, got.v, got.dist));
+        }
+    }
+}
+
+#[test]
+fn closest_many_is_the_single_search() {
+    // many queries share the search grid: the same answers, bit by bit, as one search each (and the start from the one before)
+    let s = cylinder_piece(20.0, 0.0, 160.0);
+    let l: Loops = vec![vec![(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)], vec![(0.3, 0.3), (0.6, 0.3), (0.6, 0.7), (0.3, 0.7)]];
+    let f = Face::new(&s, &l);
+    let pts: Vec<Vec3> = (0..700).map(|i| {
+        let t = i as f64;
+        Vec3::new(30.0 * (0.7 * t).sin(), 25.0 + 35.0 * (0.31 * t).cos(), 30.0 * (0.13 * t).sin())
+    }).collect();
+    let many = face_closest_many(&f, &pts);
+    let mut prev = None;
+    for (p, m) in pts.iter().zip(&many) {
+        let mut c = f.closest(*p, None);
+        if let Some(g) = prev {
+            let w = f.closest(*p, Some(g));
+            if w.dist < c.dist - 1e-12 {
+                c = w;
+            }
+        }
+        prev = Some((c.u, c.v));
+        assert_eq!((c.u, c.v, c.dist, c.on_trim), (m.u, m.v, m.dist, m.on_trim));
+    }
+}

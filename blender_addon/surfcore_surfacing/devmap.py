@@ -19,6 +19,8 @@ import json
 
 import bpy
 import numpy as np
+
+from . import shadeviews
 from bpy.props import BoolProperty, StringProperty
 
 COLOR_ATTR = "sc_deviation"
@@ -31,6 +33,7 @@ GREEN = (0, 255, 0)
 POS = [(255, 255, 0), (255, 0, 0)]         # the reference's normal side: yellow .. red
 NEG = [(0, 0, 255), (255, 0, 255)]         # the other side: blue .. magenta
 SLOTS_KEY = "sc_devmap_slots"              # a coloured mesh object's own material slots: JSON [[link, material], ...]
+ACTIVE_KEY = "sc_devmap_active"            # and the name of the colour attribute that was its active one
 BEFORE = "_sc_before"                      # mesh datablocks with a mesh as it was before a tool (reference "=name")
 STATE = {"timer": False, "stats": None, "range": None, "sig": {}, "names": set(), "views": None}
 
@@ -88,18 +91,17 @@ def set_sets(scene, colour, reference, region=False):
 
 
 def _reference_data(names):
-    """Per reference: ('S', surface, loops) or ('M', BVH tree)."""
+    """Per reference: ('S', (surface, loops)) or ('M', its triangles in world space: meshcore.Tree), and its box."""
     from . import is_surface
+    from . import meshcore as mc
     from .diagnose import face_of
     out = []
     for n in names:
         if n[0] in "=<":                          # a mesh as it was, in world space
             me = bpy.data.meshes.get(n[1:])
             if me is not None and len(me.polygons):
-                from mathutils.bvhtree import BVHTree
-                verts = [v.co[:] for v in me.vertices]
-                V = np.array(verts)
-                out.append(("M", BVHTree.FromPolygons(verts, [tuple(p.vertices) for p in me.polygons]), V.min(0), V.max(0)))
+                V = mc.positions(me)
+                out.append(("M", mc.Tree(V, *mc.faces(me)), V.min(0), V.max(0)))
             continue
         ob = bpy.data.objects.get(n)
         if ob is None:
@@ -109,20 +111,14 @@ def _reference_data(names):
             P = np.array(S[6], dtype=float)
             out.append(("S", (S, loops), P.min(0), P.max(0)))
         elif ob.type == 'MESH':
-            from mathutils.bvhtree import BVHTree
-            deps = bpy.context.evaluated_depsgraph_get()
-            ev = ob.evaluated_get(deps)
-            me = ev.to_mesh()
-            try:
-                M = ob.matrix_world
-                verts = [M @ v.co for v in me.vertices]
-                polys = [tuple(p.vertices) for p in me.polygons]
-            finally:
-                ev.to_mesh_clear()
-            if not polys:
-                continue
-            V = np.array([tuple(v) for v in verts])
-            out.append(("M", BVHTree.FromPolygons(verts, polys), V.min(0), V.max(0)))
+            with mc.shown(ob) as me:
+                if not len(me.polygons):
+                    continue
+                V = mc.world(ob, mc.positions(me))
+                T, F = mc.faces(me)
+            if mc.mirrored(ob):                   # the side Blender shows outside is the positive one
+                T = T[:, [0, 2, 1]]
+            out.append(("M", mc.Tree(V, T, F), V.min(0), V.max(0)))
     return out
 
 
@@ -147,13 +143,8 @@ def signed_distances(points, refs):
             N = np.array([r[4] for r in rows], dtype=float)
             dist = np.array([r[3] for r in rows], dtype=float)
         else:
-            Q, N, dist = np.empty_like(P), np.empty_like(P), np.empty(len(P))
-            for i, p in enumerate(P):
-                loc, nrm, _idx, dd = data.find_nearest(p)
-                if loc is None:
-                    Q[i], N[i], dist[i] = p, (0, 0, 1), np.inf
-                else:
-                    Q[i], N[i], dist[i] = tuple(loc), tuple(nrm), dd
+            Q, N, _i = data.nearest(P)
+            dist = np.linalg.norm(P - Q, axis=1)
         closer = dist < best
         best = np.where(closer, dist, best)
         s = np.where(np.einsum("ij,ij->i", P - Q, N) < 0, -1.0, 1.0)
@@ -213,9 +204,13 @@ def _range(scene, most):
 
 
 def _own_slots(ob, mat):
-    """Show a mesh with the map's material; its own materials stay in the mesh (the slots are linked to the object)."""
+    """Show a mesh with the map's material; its own materials stay in the mesh (the slots are linked to the object). Before the
+    map's colours become the active ones."""
     if SLOTS_KEY not in ob:
         ob[SLOTS_KEY] = json.dumps([[s.link, s.material.name if s.material else None] for s in ob.material_slots])
+        c = ob.data.color_attributes.active_color
+        if c is not None:
+            ob[ACTIVE_KEY] = c.name
         if not len(ob.material_slots):
             ob.data.materials.append(None)
     for s in ob.material_slots:
@@ -233,11 +228,16 @@ def _give_back(ob):
     if not was and len(ob.data.materials) == 1:
         ob.material_slots[0].material = None
         ob.material_slots[0].link = 'DATA'
-        ob.data.materials.pop()
+        ob.data.materials.clear()                   # (pop() leaves the object an empty slot)
     del ob[SLOTS_KEY]
     c = ob.data.color_attributes.get(COLOR_ATTR)
     if c is not None:
         ob.data.color_attributes.remove(c)
+    if ACTIVE_KEY in ob:
+        c = ob.data.color_attributes.get(ob[ACTIVE_KEY])
+        if c is not None:
+            ob.data.color_attributes.active_color = c
+        del ob[ACTIVE_KEY]
 
 
 def colour_object(ob, scene, refs=None, d=None):
@@ -264,10 +264,11 @@ def colour_object(ob, scene, refs=None, d=None):
     if c is None:
         c = me.color_attributes.new(COLOR_ATTR, 'FLOAT_COLOR', 'POINT')
     c.data.foreach_set("color", rgba.reshape(-1))
-    me.color_attributes.active_color = c
     mat = _material()
     if disp is ob:
         _own_slots(ob, mat)
+    me.color_attributes.active_color = c
+    if disp is ob:
         STATE["sig"][ob.name] = _signature(ob)
     else:
         show_material(disp, mat)
@@ -306,22 +307,16 @@ def distances(ob, scene, refs=None):
 def _from_before(ob, P, me, d):
     """Mesh Reduce: the vertices that stay lie on the mesh before, so the mesh before is measured to the one now: each of its
     vertices gives its deviation to the corners of the triangle nearest to it; the greatest one counts."""
-    from mathutils.bvhtree import BVHTree
     from . import meshcore as mc
     _V, T, _F = mc.arrays(ob)
     if not len(T):
         return d
-    N = mc.normals(P, T)
-    tree = BVHTree.FromPolygons(P.tolist(), T.tolist(), all_triangles=True)
-    Q = np.empty(3 * len(me.vertices))
-    me.vertices.foreach_get("co", Q)
-    Q = Q.reshape(-1, 3)
-    hits = [tree.find_nearest(q)[::2] for q in Q]
-    i = np.array([h[1] for h in hits])
-    off = np.array([tuple(h[0]) for h in hits]) - Q          # from the mesh before to the one now
+    Q = mc.positions(me)
+    at, N, i = mc.Tree(P, T).nearest(Q)
+    off = at - Q                                             # from the mesh before to the one now
     size = np.linalg.norm(off, axis=1)
     order = np.argsort(size, kind="stable")                  # the greatest is written last
-    v = np.where((off * N[i]).sum(1) < 0.0, -size, size)
+    v = np.where((off * N).sum(1) < 0.0, -size, size)
     out = np.where(np.isfinite(d), d, 0.0)
     far = np.zeros(len(P))
     far[T[i[order]].ravel()] = np.repeat(v[order], 3)
@@ -471,7 +466,7 @@ def _set_views(scene, on):
         saved = {}
         for area, sp in _views():
             sh = sp.shading
-            saved[str(area.as_pointer())] = (sh.color_type, sh.light)
+            saved[shadeviews.key(area)] = (sh.color_type, sh.light)
             if sh.type == 'SOLID':
                 sh.color_type = 'VERTEX'
                 sh.light = 'FLAT'
@@ -481,8 +476,7 @@ def _set_views(scene, on):
     else:
         saved = json.loads(scene.get(VIEW_KEY) or STATE["views"] or "{}")
         STATE["views"] = None
-        for area, sp in _views():
-            old = saved.get(str(area.as_pointer()))
+        for sp, old in shadeviews.own(saved, _views(), shadeviews.flat_vertex):
             if old is not None:
                 try:
                     sp.shading.color_type, sp.shading.light = old

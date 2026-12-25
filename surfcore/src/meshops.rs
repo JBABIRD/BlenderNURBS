@@ -476,6 +476,39 @@ impl Bvh {
         }
         false
     }
+    /// Every item whose box is nearer to p than what `look` returned last (a squared distance), the nearer boxes first.
+    fn nearest(&self, p: P, mut look: impl FnMut(u32) -> f64) {
+        if self.nodes.is_empty() {
+            return;
+        }
+        let gap = |i: u32| {
+            let (lo, hi, _, _) = &self.nodes[i as usize];
+            (0..3).map(|k| (lo[k] - p[k]).max(p[k] - hi[k]).max(0.0).powi(2)).sum::<f64>()
+        };
+        let mut best = f64::INFINITY;
+        let mut stack = [(0.0f64, 0u32); 64];
+        stack[0] = (gap(0), 0);
+        let mut n = 1;
+        while n > 0 {
+            n -= 1;
+            let (d, i) = stack[n];
+            if d > best {
+                continue;
+            }
+            let (_, _, a, c) = &self.nodes[i as usize];
+            if c & LEAF != 0 {
+                for &j in &self.order[*a as usize..(*a + (c & !LEAF)) as usize] {
+                    best = look(j);
+                }
+            } else {
+                let (x, y) = ((gap(*a), *a), (gap(*c), *c));
+                let (near, far) = if x.0 <= y.0 { (x, y) } else { (y, x) };
+                stack[n] = far;
+                stack[n + 1] = near;
+                n += 2;
+            }
+        }
+    }
     fn query(&self, b: &(P, P), out: &mut Vec<u32>) {
         if self.nodes.is_empty() {
             return;
@@ -493,6 +526,102 @@ impl Bvh {
                 stack.push(*c);
             }
         }
+    }
+}
+
+/// The point of segment a-b nearest to p.
+fn seg_closest(p: P, a: P, b: P) -> P {
+    let d = sub(b, a);
+    let l = dot(d, d);
+    add(a, mul(d, if l > 0.0 { (dot(sub(p, a), d) / l).clamp(0.0, 1.0) } else { 0.0 }))
+}
+
+/// The point of a triangle nearest to p (one without an area: of its sides).
+fn tri_closest(p: P, a: P, b: P, c: P) -> P {
+    let n = cross(sub(b, a), sub(c, a));
+    let nn = dot(n, n);
+    if nn > 0.0
+        && dot(cross(sub(b, a), sub(p, a)), n) >= 0.0
+        && dot(cross(sub(c, b), sub(p, b)), n) >= 0.0
+        && dot(cross(sub(a, c), sub(p, c)), n) >= 0.0
+    {
+        return sub(p, mul(n, dot(sub(p, a), n) / nn));
+    }
+    let (q, r, s) = (seg_closest(p, a, b), seg_closest(p, b, c), seg_closest(p, c, a));
+    let (x, y, z) = (dist2(p, q), dist2(p, r), dist2(p, s));
+    if x <= y && x <= z { q } else if y <= z { r } else { s }
+}
+
+/// Triangles kept for many questions: the nearest place, the first one a ray meets.
+pub struct MeshTree {
+    points: Vec<P>,
+    tris: Vec<T>,
+    tree: Bvh,
+}
+
+/// No triangle.
+pub const NONE: u32 = u32::MAX;
+
+impl MeshTree {
+    pub fn new(points: Vec<P>, tris: Vec<T>) -> MeshTree {
+        let boxes: Vec<(P, P)> = tris
+            .iter()
+            .map(|t| {
+                let q = t.map(|i| points[i as usize]);
+                let f = |m: fn(f64, f64) -> f64| [0, 1, 2].map(|k| m(m(q[0][k], q[1][k]), q[2][k]));
+                (f(f64::min), f(f64::max))
+            })
+            .collect();
+        let tree = Bvh::new(&boxes);
+        MeshTree { points, tris, tree }
+    }
+    fn corners(&self, i: u32) -> [P; 3] {
+        self.tris[i as usize].map(|k| self.points[k as usize])
+    }
+    /// The nearest place to every point and its triangle (of several exactly as near the first one; NONE: no triangles).
+    pub fn nearest(&self, at: &[P]) -> Vec<(P, u32)> {
+        crate::par::map_if(at.len() > 200, at, 256, |&p| {
+            let mut best = (f64::INFINITY, p, NONE);
+            self.tree.nearest(p, |i| {
+                let [a, b, c] = self.corners(i);
+                let q = tri_closest(p, a, b, c);
+                let d = dist2(p, q);
+                if d < best.0 || d == best.0 && i < best.2 {
+                    best = (d, q, i);
+                }
+                best.0
+            });
+            (best.1, best.2)
+        })
+    }
+    /// The first triangle every ray (from, direction) meets within `far` times its direction's length, from either side, and how far
+    /// along (in lengths of the direction).
+    pub fn rays(&self, rays: &[(P, P)], far: f64) -> Vec<(f64, u32)> {
+        crate::par::map_if(rays.len() > 200, rays, 256, |&(o, d)| {
+            let best = std::cell::Cell::new((far, NONE));
+            self.tree.ray_any(o, d, |i| {
+                let [a, b, c] = self.corners(i);
+                let (e, f) = (sub(b, a), sub(c, a));
+                let h = cross(d, f);
+                let det = dot(e, h);
+                if det != 0.0 {
+                    let s = sub(o, a);
+                    let u = dot(s, h) / det;
+                    let q = cross(s, e);
+                    let v = dot(d, q) / det;
+                    let t = dot(f, q) / det;
+                    // (a hair over the sides: no ray slips through between two triangles)
+                    if u >= -1e-12 && v >= -1e-12 && u + v <= 1.0 + 1e-12 && t >= 0.0 {
+                        let (was, j) = best.get();
+                        if t < was || t == was && i < j {
+                            best.set((t, i));
+                        }
+                    }
+                }
+                false
+            });
+            best.get()
+        })
     }
 }
 
@@ -926,6 +1055,30 @@ mod tests {
         assert!(crossing_triangles(&p, &[[0, 1, 2], [1, 6, 2]]).is_empty());
         let (p, t) = grid(10, 10, |x, y| (x * y * 0.1).sin());
         assert!(crossing_triangles(&p, &t).is_empty());
+    }
+
+    #[test]
+    fn nearest_place_and_first_hit() {
+        let (p, mut t) = grid(30, 30, |x, y| (x * 0.7).sin() + (y * 0.3).cos());
+        t.push([5, 5, 40]); // (without an area)
+        let tree = MeshTree::new(p.clone(), t.clone());
+        let at: Vec<P> = (0..900).map(|i| [(i % 37) as f64 * 0.93 - 2.0, (i % 41) as f64 * 0.87 - 2.0, (i % 11) as f64 - 5.0]).collect();
+        for (&x, (q, i)) in at.iter().zip(tree.nearest(&at)) {
+            let all = t.iter().map(|t| tri_dist2(x, p[t[0] as usize], p[t[1] as usize], p[t[2] as usize])).fold(f64::INFINITY, f64::min);
+            assert!((dist2(x, q) - all).abs() < 1e-12 * (1.0 + all), "{x:?}");
+            let c = t[i as usize].map(|k| p[k as usize]);
+            assert!(tri_dist2(q, c[0], c[1], c[2]) < 1e-20);
+        }
+        let rays: Vec<(P, P)> = at.iter().map(|a| ([a[0], a[1], 10.0], [0.0, 0.0, -2.0])).collect();
+        for ((o, _), (s, i)) in rays.iter().zip(tree.rays(&rays, f64::INFINITY)) {
+            let on = (0.0..=30.0).contains(&o[0]) && (0.0..=30.0).contains(&o[1]);
+            assert_eq!(i != NONE, on, "{o:?}");
+            if on {
+                assert!(dist2([o[0], o[1], 10.0 - 2.0 * s], tree.nearest(&[[o[0], o[1], 10.0 - 2.0 * s]])[0].0) < 1e-20);
+            }
+        }
+        assert_eq!(tree.rays(&rays[100..101], 1.0)[0].1, NONE); // (ends before it)
+        assert_eq!(MeshTree::new(Vec::new(), Vec::new()).nearest(&at[..1])[0].1, NONE);
     }
 
     #[test]

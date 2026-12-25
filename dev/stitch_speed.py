@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Stitch And Seam timings and results (python dev/run_checks.py --script dev/stitch_speed.py; --mm for a millimetre scene).
 Environment: SC_CASES (comma list of the case names below, default all), SC_PROFILE=1 (cProfile of each case, top functions),
-SC_REF_OUT (folder: each case's compute() result written there as JSON), SC_REF_IN (folder: compared with those, largest difference in mm)."""
+SC_REF_OUT (folder: each case's compute() result and the objects in the scene written there as JSON), SC_REF_IN (folder: compared with those, largest difference in mm),
+SC_MOVE=1 (then the curve moved, the rebuild from history timed)."""
 import cProfile
 import io
 import os
@@ -12,6 +13,7 @@ import time
 
 import bpy
 import numpy as np
+from mathutils import Matrix
 
 ss = sys.modules[M + ".stitchseam"]
 se = sys.modules[M + ".surfedit"]
@@ -26,6 +28,10 @@ CASES = {
     "baseball200": (200, False, {"seam_type": "BASEBALL"}),
     "baseball200_notrim": (200, False, {"seam_type": "BASEBALL", "trim_stitch": False}),
     "french2000": (2000, False, {}),
+    "french5000": (5000, False, {}),
+    "french20000": (20000, False, {}),
+    "bent2000": (2000, True, {}),
+    "bent5000": (5000, True, {}),
     "bent200": (200, True, {}),
     "bent200_baseball": (200, True, {"seam_type": "BASEBALL", "trim_seam": True}),
 }
@@ -88,9 +94,38 @@ _compute = ss.compute
 
 
 def compute(*a, **kw):
+    t = time.perf_counter()
     r = _compute(*a, **kw)
     got["r"] = r
+    got["s"] = got.get("s", []) + [time.perf_counter() - t]
     return r
+
+
+def tell(prof):
+    s = io.StringIO()
+    pstats.Stats(prof, stream=s).sort_stats("cumulative").print_stats(int(os.environ.get("SC_TOP", 28)))
+    pstats.Stats(prof, stream=s).sort_stats("tottime").print_stats(15)
+    print("\n".join(line for line in s.getvalue().splitlines() if line.strip()), flush=True)
+
+
+def built(before):
+    """What stands in the scene after the run: every new object's keys and mesh."""
+    out = {}
+    for o in bpy.data.objects:
+        if o.name in before:
+            continue
+        d = {q: (list(o[q]) if q == "sc_cv" else o[q]) for q in ("sc_surface", "sc_cv", "sc_trim", "sc_piece", "sc_shell") if q in o}
+        d["parent"] = o.parent.name if o.parent else ""
+        d["in"] = sorted(c.name for c in o.users_collection)
+        d["at"] = [x for row in o.matrix_world for x in row]
+        if o.type == 'MESH':
+            for key, src, attr, n, kind in (("co", o.data.vertices, "co", 3, np.float32), ("vi", o.data.loops, "vertex_index", 1, np.int32),
+                                            ("no", o.data.corner_normals, "vector", 3, np.float32)):
+                a = np.zeros(len(src) * n, dtype=kind)
+                src.foreach_get(attr, a)
+                d[key] = a.tolist()
+        out[o.name] = d
+    return out
 
 
 ss.compute = compute
@@ -112,17 +147,30 @@ try:
             if prof:
                 prof.enable()
             r = bpy.ops.surfcore.stitch_seam('EXEC_DEFAULT', **opts)
+            t1 = time.perf_counter()
+            ctx.view_layer.update()
+            t2 = time.perf_counter()
             if prof:
                 prof.disable()
-            dt = time.perf_counter() - t0
-            res = json.loads(json.dumps(plain(got.get("r"))))      # (keys as texts, as read back)
+            dt = t1 - t0
+            res = json.loads(json.dumps(plain(got.get("r")))) if os.environ.get("SC_REF_IN") or os.environ.get("SC_REF_OUT") else None      # (keys as texts, as read back)
             n = {s: len(v) for s, v in (got.get("r") or {}).get("stitches", {}).items()}
-            print(f"CASE {name}: {r} {dt:.2f} s, stitches {n}", flush=True)
+            print(f"CASE {name}: {r} {dt:.2f} s, then the update {t2 - t1:.2f} s; compute() {[round(x, 2) for x in got.pop('s', [])]} s, "
+                  f"stitches {n}", flush=True)
+            if os.environ.get("SC_REF_OUT") or os.environ.get("SC_REF_IN"):          # (a 20 m seam: over a gigabyte)
+                res = {"compute": res, "scene": plain(built(before))}
+            if os.environ.get("SC_MOVE"):                # its history: the curve 5 mm over
+                c.matrix_world = Matrix.Translation((5 * k, 0, 0)) @ c.matrix_world
+                prof = cProfile.Profile() if prof else None
+                t0 = time.perf_counter()
+                if prof:
+                    prof.runcall(ctx.view_layer.update)
+                    tell(prof)
+                else:
+                    ctx.view_layer.update()
+                print(f"MOVED {name}: {time.perf_counter() - t0:.2f} s; compute() {[round(x, 2) for x in got.pop('s', [])]} s", flush=True)
             if prof:
-                s = io.StringIO()
-                pstats.Stats(prof, stream=s).sort_stats("cumulative").print_stats(28)
-                pstats.Stats(prof, stream=s).sort_stats("tottime").print_stats(15)
-                print("\n".join(line for line in s.getvalue().splitlines() if line.strip()), flush=True)
+                tell(prof)
             tag = "m" if abs(k - 0.001) < 1e-9 else "mm"
             if os.environ.get("SC_REF_OUT"):
                 with open(os.path.join(os.environ["SC_REF_OUT"], f"{name}_{tag}.json"), "w", encoding="utf-8") as f:

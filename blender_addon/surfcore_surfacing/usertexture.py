@@ -15,6 +15,8 @@ import json
 
 import bpy
 
+from . import shadeviews
+
 MAT_NAME = "Surfcore User Texture"
 VIEW_KEY = "sc_usertex_view"
 ON_KEY = "sc_usertex_on"                 # scene: the names of the surfaces showing it
@@ -179,7 +181,7 @@ def _set_views(scene, on):
     if on:
         saved = {"views": {}, "transform": scene.view_settings.view_transform, "look": scene.view_settings.look}
         for area, sp in _views():
-            saved["views"][str(area.as_pointer())] = sp.shading.type
+            saved["views"][shadeviews.key(area)] = sp.shading.type
             if sp.shading.type in ('SOLID', 'WIREFRAME'):
                 sp.shading.type = 'MATERIAL'
         if VIEW_KEY not in scene:
@@ -194,8 +196,7 @@ def _set_views(scene, on):
         saved = json.loads(scene.get(VIEW_KEY, "{}"))
     except ValueError:
         saved = {}
-    for area, sp in _views():
-        old = saved.get("views", {}).get(str(area.as_pointer()))
+    for sp, old in shadeviews.own(saved.get("views", {}), _views(), shadeviews.material):
         if old is not None:
             try:
                 sp.shading.type = old

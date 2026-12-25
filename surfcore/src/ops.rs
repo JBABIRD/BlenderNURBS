@@ -7,7 +7,7 @@
 //! shape); fitted otherwise (rebuild, offset), with the deviation measurable by the caller.
 
 use crate::arc::fillet_arc;
-use crate::basis::{basis_derivatives, find_span};
+use crate::basis::{basis_derivatives, find_span, SMALL_DEGREE};
 use crate::curve::NurbsCurve;
 use crate::degree::{curve_with_degree, surface_with_degree};
 use crate::iges_read::project_uv;
@@ -1000,7 +1000,7 @@ pub fn ray_surface_each(s: &NurbsSurface, pts: &[Vec3], dirs: &[Vec3], guesses: 
     })
 }
 
-fn ray_one(s: &NurbsSurface, p: Vec3, d: Vec3, guess: Option<(f64, f64)>, closed: (bool, bool), size: f64) -> Option<(f64, f64, Vec3)> {
+pub(crate) fn ray_one(s: &NurbsSurface, p: Vec3, d: Vec3, guess: Option<(f64, f64)>, closed: (bool, bool), size: f64) -> Option<(f64, f64, Vec3)> {
     match guess {
         Some(g) => ray_from_sized(s, p, d, g, closed, size),
         None => ray_hits_sized(s, p, d, closed, size).into_iter().min_by(|x, y| x.2.distance(p).total_cmp(&y.2.distance(p))),
@@ -1008,7 +1008,7 @@ fn ray_one(s: &NurbsSurface, p: Vec3, d: Vec3, guess: Option<(f64, f64)>, closed
 }
 
 /// The largest distance of a CV from the first one (the scale of [`ray_from`]'s miss test).
-fn cv_size(s: &NurbsSurface) -> f64 {
+pub(crate) fn cv_size(s: &NurbsSurface) -> f64 {
     s.points.iter().fold(0.0f64, |m, x| m.max(x.distance(s.points[0])))
 }
 
@@ -1069,13 +1069,24 @@ fn ray_from_sized(s: &NurbsSurface, p: Vec3, d: Vec3, guess: (f64, f64), closed:
     let keep = |x: f64, lo: f64, hi: f64, round: bool| {
         if round && (x < lo || x > hi) && x.is_finite() { lo + (x - lo).rem_euclid(hi - lo) } else { x.clamp(lo, hi) }
     };
-    for _ in 0..40 {
-        let dd = s.derivatives(u, v, 1);
-        let q = dd[0][0] - p;
+    let small = s.degree_u <= SMALL_DEGREE && s.degree_v <= SMALL_DEGREE;
+    let first = |u: f64, v: f64| {
+        if small {
+            let d = s.derivs2(u, v, 1); // (without allocating)
+            return (d[0][0], d[1][0], d[0][1]);
+        }
+        let d = s.derivatives(u, v, 1);
+        (d[0][0], d[1][0], d[0][1])
+    };
+    const STEPS: usize = 40;
+    let mut been = [(f64::NAN, f64::NAN); 8]; // the places before this one, the latest first
+    for n in 1..=STEPS {
+        let (at, along_u, along_v) = first(u, v);
+        let q = at - p;
         // residual: component of q perpendicular to d
         let r = q - d * q.dot(d);
-        let su = dd[1][0] - d * dd[1][0].dot(d);
-        let sv = dd[0][1] - d * dd[0][1].dot(d);
+        let su = along_u - d * along_u.dot(d);
+        let sv = along_v - d * along_v.dot(d);
         let a = su.dot(su);
         let b = su.dot(sv);
         let c = sv.dot(sv);
@@ -1087,9 +1098,20 @@ fn ray_from_sized(s: &NurbsSurface, p: Vec3, d: Vec3, guess: (f64, f64), closed:
         }
         let du = (c * f - b * g) / det;
         let dv = (a * g - b * f) / det;
+        been.rotate_right(1);
+        been[0] = (u, v);
         u = keep(u - du, u0, u1, closed.0);
         v = keep(v - dv, v0, v1, closed.1);
         if du.abs() + dv.abs() < 1e-14 {
+            break;
+        }
+        // rounding keeps the last steps above that limit on a large surface: once a place comes back the steps go round in
+        // these few until the last one, so where that ends is known
+        if let Some(k) = been.iter().position(|&b| b == (u, v)) {
+            let left = (STEPS - n) % (k + 1);
+            if left > 0 {
+                (u, v) = been[k - left];
+            }
             break;
         }
     }

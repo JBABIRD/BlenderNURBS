@@ -23,6 +23,8 @@ import blf
 import bpy
 import gpu
 import numpy as np
+
+from . import shadeviews
 from gpu_extras.batch import batch_for_shader
 
 BATCH = 512                         # surfaces coloured at once
@@ -431,7 +433,7 @@ def _set_views(scene, on):
         saved = {}
         for area, sp in _views():
             sh = sp.shading
-            saved[str(area.as_pointer())] = (sh.color_type, sh.light)
+            saved[shadeviews.key(area)] = (sh.color_type, sh.light)
             if sh.type == 'SOLID':
                 sh.color_type = 'VERTEX'
                 sh.light = 'FLAT'
@@ -439,8 +441,7 @@ def _set_views(scene, on):
             scene[VIEW_KEY] = json.dumps(saved)
     else:
         saved = json.loads(scene.get(VIEW_KEY, "{}"))
-        for area, sp in _views():
-            old = saved.get(str(area.as_pointer()))
+        for sp, old in shadeviews.own(saved, _views(), shadeviews.flat_vertex):
             if old is not None:
                 try:
                     sp.shading.color_type, sp.shading.light = old

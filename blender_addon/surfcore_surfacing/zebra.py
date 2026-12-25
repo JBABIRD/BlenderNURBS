@@ -22,6 +22,8 @@ import json
 
 import bpy
 
+from . import shadeviews
+
 MAT_NAME = "Surfcore Zebra"
 VIEW_KEY = "sc_zebra_view"
 TYPES = [("BW_HORZ", "BW Horz", "Black and white stripes, horizontal (Alias default)"),
@@ -178,7 +180,7 @@ def set_views(scene, on):
             return
         saved = {"views": {}, "transform": scene.view_settings.view_transform, "look": scene.view_settings.look}
         for area, sp in _views():
-            saved["views"][str(area.as_pointer())] = sp.shading.type
+            saved["views"][shadeviews.key(area)] = sp.shading.type
             if sp.shading.type in ('SOLID', 'WIREFRAME'):
                 sp.shading.type = 'MATERIAL'
         scene[VIEW_KEY] = json.dumps(saved)
@@ -192,8 +194,7 @@ def set_views(scene, on):
         saved = json.loads(scene.get(VIEW_KEY, "{}"))
     except ValueError:
         saved = {}
-    for area, sp in _views():
-        old = saved.get("views", {}).get(str(area.as_pointer()))
+    for sp, old in shadeviews.own(saved.get("views", {}), _views(), shadeviews.material):
         if old is not None:
             try:
                 sp.shading.type = old

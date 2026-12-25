@@ -29,7 +29,7 @@ import zlib
 import bpy
 import numpy as np
 
-from . import occlusion
+from . import occlusion, shadeviews
 
 VIEW_KEY = "sc_clay_view"
 COLOR_ATTR = "Surfcore Clay"        # a point's clay colour with its occlusion, while the shade is on
@@ -205,7 +205,7 @@ def on_toggle(self, context):
             saved = {}
             for area, sp in _views():
                 sh = sp.shading
-                saved[str(area.as_pointer())] = {a: (list(getattr(sh, a)) if a == "single_color" else getattr(sh, a))
+                saved[shadeviews.key(area)] = {a: (list(getattr(sh, a)) if a == "single_color" else getattr(sh, a))
                                                  for a in ATTRS}
             scene[VIEW_KEY] = json.dumps(saved)
         _apply_views(scene)
@@ -215,8 +215,7 @@ def on_toggle(self, context):
         saved = json.loads(scene.get(VIEW_KEY, "{}"))
     except ValueError:
         saved = {}
-    for area, sp in _views():
-        old = saved.get(str(area.as_pointer()))
+    for sp, old in shadeviews.own(saved, _views(), lambda sh: sh.type == 'SOLID' and sh.color_type in ('SINGLE', 'VERTEX')):
         if not old:
             continue
         for a in ATTRS:

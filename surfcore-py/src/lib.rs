@@ -1438,6 +1438,57 @@ fn face_closest_many(surface: SurfT, loops: Loops, points: Vec<P3>) -> PyResult<
         .map(|c| (c.u, c.v, a3(c.point), c.dist, a3(c.normal), c.on_trim))
         .collect())
 }
+/// face_closest_many of an untrimmed surface for many paths at once, on all cores: points as float64 x 3 bytes, `counts` points per
+/// path; float64 bytes of (u, v), the points and the unit normals there (Stitch And Seam: thousands of stitches).
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+fn surface_closest_runs<'py>(
+    py: Python<'py>,
+    surface: SurfT,
+    points: &[u8],
+    counts: Vec<usize>,
+) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyBytes>, Bound<'py, PyBytes>)> {
+    let s = to_surface(surface)?;
+    let pts: Vec<Vec3> =
+        points.chunks_exact(24).map(|c| Vec3::from_array(std::array::from_fn(|k| f64::from_le_bytes(c[8 * k..8 * k + 8].try_into().unwrap())))).collect();
+    let mut runs = Vec::with_capacity(counts.len());
+    let mut rest = &pts[..];
+    for n in counts {
+        if n > rest.len() {
+            return Err(PyValueError::new_err("surface_closest_runs: arrays do not fit together"));
+        }
+        let (run, more) = rest.split_at(n);
+        runs.push(run);
+        rest = more;
+    }
+    let out: Vec<_> = py.detach(|| surfcore::diagnose::surface_closest_runs(&s, &runs)).into_iter().flatten().collect();
+    let uv: Vec<[f64; 2]> = out.iter().map(|c| [c.u, c.v]).collect();
+    let p: Vec<P3> = out.iter().map(|c| a3(c.point)).collect();
+    let n: Vec<P3> = out.iter().map(|c| a3(c.normal)).collect();
+    Ok((raw_bytes(py, &uv), raw_bytes(py, &p), raw_bytes(py, &n)))
+}
+/// Stitch And Seam's Trim Stitches / Trim Seams (surfcore::stitch_caps): per stitch (surface, numbers of the seams under it, up
+/// direction) its boundary in its (u, v) and, per seam under it, in that one's (None where it leaves the seam); None for a stitch
+/// wholly above or below.
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+fn stitch_caps(
+    py: Python<'_>,
+    seams: Vec<SurfT>,
+    stitches: Vec<(SurfT, Vec<usize>, P3)>,
+    rays: Vec<(f64, f64)>,
+    over: bool,
+) -> PyResult<Vec<Option<(Vec<(f64, f64)>, Vec<Option<Vec<(f64, f64)>>>)>>> {
+    let seams = seams.into_iter().map(to_surface).collect::<PyResult<Vec<_>>>()?;
+    let mut jobs = Vec::with_capacity(stitches.len());
+    for (t, under, up) in stitches {
+        if under.iter().any(|&i| i >= seams.len()) {
+            return Err(PyValueError::new_err("stitch_caps: no such seam"));
+        }
+        jobs.push(surfcore::stitch_caps::Stitch { surface: to_surface(t)?, seams: under, up: v3(up) });
+    }
+    Ok(py.detach(|| surfcore::stitch_caps::caps(&seams, &jobs, &rays, over)).into_iter().map(|c| c.map(|c| (c.rim, c.on_seam))).collect())
+}
 /// Closest points on a curve: list of (u, point).
 #[pyfunction]
 fn curve_closest_many(curve: CurveT, points: Vec<P3>) -> PyResult<Vec<(f64, P3)>> {
@@ -1609,5 +1660,7 @@ fn surfcore_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dense_loops, m)?)?;
     m.add_function(wrap_pyfunction!(visible_meshes, m)?)?;
     m.add_function(wrap_pyfunction!(open_share, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_closest_runs, m)?)?;
+    m.add_function(wrap_pyfunction!(stitch_caps, m)?)?;
     Ok(())
 }

@@ -1765,8 +1765,10 @@ def _compute(spec):
         return _tube_flange(sc, curves[0], surfs[0], spec), ""
     if tool == "VAROFFSET":
         s, (su, sv), dev = surface_offset_fit(surfs[0], tuple(spec["corners"]), spec["tolerance"])
-        return (s, (f"{su} x {sv} spans, deviation {dev:.3g}" if dev > spec["tolerance"] else ""),
-                offset_trim(spec, surfs[0], s))
+        notes = [f"{su} x {sv} spans, deviation {dev:.3g}"] if dev > spec["tolerance"] else []
+        if creased(surfs[0]):
+            notes.append(CREASED_LATER)
+        return s, "; ".join(notes), offset_trim(spec, surfs[0], s)
     if tool == "OFFSETWALL":                              # Surface Offset's Create Wall
         s, _sp, _dev = surface_offset_fit(surfs[0], spec["distance"], spec["tolerance"],
                                           edge_accuracy=spec.get("edge_accuracy", False),
@@ -1781,7 +1783,7 @@ def _compute(spec):
             return r[1], r[2], r[3]
         return r[1], r[2], json.loads(o[TRIM_KEY])["loops"] if o is not None and TRIM_KEY in o else UNTRIM
     if tool == "OBJOFFSET":                               # Object Edit > Offset
-        from .objoffset import crease_piece, offset_surface, offset_surface_nuv
+        from .objoffset import crease_piece, crease_places, offset_surface, offset_surface_nuv
         from .importing import TRIM_KEY                   # (trims at the same (u, v), as Alias; Surface Offset: the foot)
         o = bpy.data.objects.get(spec["surfaces"][0])
         if spec.get("piece") is not None:                 # one side of a crease (Alias cuts there)
@@ -1789,7 +1791,7 @@ def _compute(spec):
             s, _dev = (offset_surface_nuv if spec.get("normal_mode") == "NUV" else offset_surface)(own, spec["distance"])
             return s, "", loops or UNTRIM
         s, _dev = (offset_surface_nuv if spec.get("normal_mode") == "NUV" else offset_surface)(surfs[0], spec["distance"])
-        return s, "", json.loads(o[TRIM_KEY])["loops"] if o is not None and TRIM_KEY in o else UNTRIM
+        return s, CREASED_LATER + ": Query Edit cuts it there" if any(crease_places(surfs[0])) else "", json.loads(o[TRIM_KEY])["loops"] if o is not None and TRIM_KEY in o else UNTRIM
     if tool == "OFFSET":
         if spec.get("tolerance") is None:                 # surfaces made before v0.33: the old fit
             return sc.surface_offset(surfs[0], spec["distance"]), ""
@@ -1797,8 +1799,8 @@ def _compute(spec):
                                               edge_accuracy=spec.get("edge_accuracy", False),
                                               mode=spec.get("mode", "AUTOMATIC"), explicit=spec.get("explicit"))
         notes = [f"{su} x {sv} spans, deviation {dev:.3g}"] if dev > spec["tolerance"] else []
-        if creased(surfs[0]):                             # (the original got a crease later: what Alias does then is not recorded)
-            notes.append("the original has a crease now, the offset is not exact there")
+        if creased(surfs[0]):
+            notes.append(CREASED_LATER)
         for nb, ea, eb, rev in spec.get("keep", []):      # Keep Continuity with the neighbours' offsets
             Nb = surfs[spec["surfaces"].index(nb)]
             o = surface_offset_fit(Nb, spec["distance"], spec["tolerance"],
@@ -3854,6 +3856,9 @@ def _planar(sc, curves):
 UNTRIM = "UNTRIM"      # a computed result says: no trim (an earlier one is removed)
 
 
+CREASED_LATER = "the original has a crease now, the offset is not exact there"       # (what Alias does then is not recorded)
+
+
 def creased(S):
     """Has a surface a crease over the scene's tangent tolerance? Alias 2027.1's Surface Offset refuses it (0.099 degrees: offset, 0.101: not)."""
     from . import sc
@@ -4145,7 +4150,16 @@ def _rebuild(o):
             spec = sync(o, spec, _running)
             if spec is None:
                 return
-        make_or_update(o, spec, o.name, o.users_collection)
+        if spec.get("tool") == "OBJOFFSET" and spec.get("piece") is not None:
+            from .objoffset import TrimmedAway, show_side
+            try:
+                make_or_update(o, spec, o.name, o.users_collection)
+            except TrimmedAway:
+                show_side(o, False)
+                raise
+            show_side(o, True)
+        else:
+            make_or_update(o, spec, o.name, o.users_collection)
         if at is not None:
             _running["sides"][at] = _sides(spec)
             never = _never_cut(spec)              # (their trims of now may be a later fillet's)

@@ -90,11 +90,44 @@ pub fn mesh_cloud<'py>(py: Python<'py>, pts: &[u8], max_edge: f64) -> PyResult<B
     Ok(raw_bytes(py, &t))
 }
 
+/// Triangles in space, kept for many questions.
+#[pyclass(frozen)]
+pub struct MeshTree(meshops::MeshTree);
+
+#[pymethods]
+impl MeshTree {
+    #[new]
+    fn new(py: Python<'_>, pts: &[u8], tris: &[u8]) -> PyResult<MeshTree> {
+        let p = points(pts)?;
+        let t = triangles(tris, p.len())?;
+        Ok(MeshTree(py.detach(|| meshops::MeshTree::new(p, t))))
+    }
+    /// The nearest place to every point: (places f64 xyz, their triangles u32; 2^32 - 1: there are none).
+    #[allow(clippy::type_complexity)]
+    fn nearest<'py>(&self, py: Python<'py>, at: &[u8]) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyBytes>)> {
+        let p = points(at)?;
+        let (q, i): (Vec<[f64; 3]>, Vec<u32>) = py.detach(|| self.0.nearest(&p).into_iter().unzip());
+        Ok((raw_bytes(py, &q), raw_bytes(py, &i)))
+    }
+    /// What every ray meets first within `far` lengths of its direction: (how many lengths f64, the triangles u32; 2^32 - 1: nothing).
+    #[allow(clippy::type_complexity)]
+    fn rays<'py>(&self, py: Python<'py>, from: &[u8], along: &[u8], far: f64) -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyBytes>)> {
+        let (o, d) = (points(from)?, points(along)?);
+        if o.len() != d.len() {
+            return Err(PyValueError::new_err("rays: a direction for every point"));
+        }
+        let r: Vec<_> = o.into_iter().zip(d).collect();
+        let (t, i): (Vec<f64>, Vec<u32>) = py.detach(|| self.0.rays(&r, far).into_iter().unzip());
+        Ok((raw_bytes(py, &t), raw_bytes(py, &i)))
+    }
+}
+
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(mesh_smooth, m)?)?;
     m.add_function(wrap_pyfunction!(mesh_reduce, m)?)?;
     m.add_function(wrap_pyfunction!(mesh_crossings, m)?)?;
     m.add_function(wrap_pyfunction!(mesh_border_triangles, m)?)?;
     m.add_function(wrap_pyfunction!(mesh_cloud, m)?)?;
+    m.add_class::<MeshTree>()?;
     Ok(())
 }

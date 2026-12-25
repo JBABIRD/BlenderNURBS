@@ -177,22 +177,62 @@ def crease_places(S):
     return [list(t) for t in kinks(_sc(), S, CREASE)]
 
 
+class TrimmedAway(ValueError):
+    """Nothing of a side of a crease is left inside the trim."""
+
+
+def crease_now(S, places, piece):
+    """(places, piece) on the surface as it is now: its direction can have been reversed or U and V exchanged since they were stored, or
+    its parameters are others. ValueError when it has other creases."""
+    now = crease_places(S)
+    n = [len(t) for t in places]
+    ends = [(float(S[2 + d][0]), float(S[2 + d][-1])) for d in (0, 1)]
+    for swap in (False, True):
+        P, at, m = (places[::-1], piece[::-1], n[::-1]) if swap else (places, piece, n)
+        if m != [len(t) for t in now]:
+            continue
+        for fu in (False, True):
+            for fv in (False, True):
+                was = [sorted(sum(e) - t for t in ts) if f else list(ts) for ts, e, f in zip(P, ends, (fu, fv))]
+                if all(abs(a - b) <= 1e-6 * (e[1] - e[0]) for x, y, e in zip(was, now, ends) for a, b in zip(x, y)):
+                    return now, [m[d] - at[d] if f else at[d] for d, f in enumerate((fu, fv))]
+    if n == [len(t) for t in now]:
+        return now, list(piece)
+    raise ValueError("the surface has other creases now: run Offset again")
+
+
 def crease_piece(S, places, piece, loops=None):
-    """(the piece (i, j) of a surface cut at its creases, its trim loops); ValueError when the surface has no such cut any more or
-    nothing of the piece is left inside the trim."""
+    """(the piece (i, j) of a surface cut at its creases, its trim loops); ValueError when the surface has no such cut any more,
+    TrimmedAway when nothing of the piece is left inside the trim."""
     from .filletkink import _clip, _cut
+    if any([float(x) for x in S[2 + d]].count(float(t)) < S[d] for d in (0, 1) for t in places[d]):
+        places, piece = crease_now(S, places, piece)
     for d in (0, 1):
         ts = [float(t) for t in places[d]]
         k = [float(x) for x in S[2 + d]]
-        if any(k.count(t) < S[d] for t in ts):
-            raise ValueError("the surface has other knots now: run Offset again")
         if ts:
             S = _cut((*S[:2], *([k, S[3]] if d == 0 else [S[2], k]), *S[4:]), d, ts)[piece[d]]
             if loops:
                 loops = [q for q in (_clip(lp, d, S[2 + d][0], S[2 + d][-1]) for lp in loops) if q]
                 if not loops:
-                    raise ValueError("this side of the crease is trimmed away")
+                    raise TrimmedAway("this side of the crease is trimmed away")
     return S, loops
+
+
+HIDDEN = "sc_trimmed_away"       # on a side's offset that is hidden because its side is trimmed away
+
+
+def show_side(ob, there):
+    """History: the offset of a side that is trimmed away is hidden, and shown again when the side is back."""
+    try:
+        if not there and not ob.hide_get():
+            ob.hide_set(True)
+            ob[HIDDEN] = True
+        elif there and HIDDEN in ob:
+            ob.hide_set(False)
+            del ob[HIDDEN]
+    except RuntimeError:                                # not in this view layer
+        pass
 
 
 def offset_surface(S, dist):
@@ -779,13 +819,15 @@ class SURFCORE_OT_object_offset(bpy.types.Operator):
             pieces = [(i, j) for i in range(len(creases[0]) + 1) for j in range(len(creases[1]) + 1)]
             loops = json.loads(o[TRIM_KEY])["loops"] if TRIM_KEY in o else None
             left = list(surface_cos(o)) if self.copy_cos else []
+            away = 0
             for p in pieces:
                 if len(pieces) > 1:
                     spec = dict(spec, creases=creases, piece=list(p))
                     if loops:
                         try:
                             crease_piece(S, creases, p, loops)
-                        except ValueError:          # trimmed away
+                        except TrimmedAway:
+                            away += 1
                             continue
                 try:
                     ob = make_or_update(None, spec, "offset", o.users_collection)
@@ -802,6 +844,8 @@ class SURFCORE_OT_object_offset(bpy.types.Operator):
                     if len(pieces) == 1 or (uv.min(axis=0) >= (u0 - 1e-9, v0 - 1e-9)).all() and (uv.max(axis=0) <= (u1 + 1e-9, v1 + 1e-9)).all():
                         copy_cos_to(context, c, ob)
                         left.remove(c)
+            if away:
+                notes.append(f"{o.name}: {away} side(s) of a crease trimmed away, not offset")
             if left:
                 notes.append(f"{o.name}: {len(left)} curve(s) on surface across a crease not copied")
         if made:

@@ -132,23 +132,68 @@ impl<'a> Face<'a> {
     }
 }
 
+/// The points project_uv looks at for its start (25 x 25 over the domain), kept for many queries of one surface.
+struct SearchGrid {
+    start: (f64, f64),
+    at: Vec<((f64, f64), Vec3)>,
+}
+
+impl SearchGrid {
+    fn new(s: &NurbsSurface) -> Self {
+        let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
+        let mut at = Vec::with_capacity(625);
+        for i in 0..=24 {
+            for j in 0..=24 {
+                let (u, v) = (u0 + (u1 - u0) * i as f64 / 24.0, v0 + (v1 - v0) * j as f64 / 24.0);
+                at.push(((u, v), s.point(u, v)));
+            }
+        }
+        SearchGrid { start: (u0, v0), at }
+    }
+
+    /// The same (u, v) as project_uv's own search.
+    fn nearest(&self, p: Vec3) -> (f64, f64) {
+        let mut best = (self.start, f64::MAX);
+        for &(uv, q) in &self.at {
+            let d = q.distance(p);
+            if d < best.1 {
+                best = (uv, d);
+            }
+        }
+        best.0
+    }
+}
+
 /// Closest points on a face for many points; each query starts from the previous result when
 /// that is closer than a fresh grid search would need (points given in order along a path).
 pub fn face_closest_many(face: &Face, pts: &[Vec3]) -> Vec<Closest> {
+    let many = pts.len() > 64;
+    let grid = SearchGrid::new(face.surface);
+    let fresh = crate::par::map_if(many, pts, 16, |&p| face.closest(p, Some(grid.nearest(p))));
+    // nearly always the point before keeps its fresh result: started from that on all cores, again where it did not
+    let at: Vec<usize> = (1..pts.len()).collect();
+    let next = crate::par::map_if(many, &at, 16, |&i| face.closest(pts[i], Some((fresh[i - 1].u, fresh[i - 1].v))));
     let mut out: Vec<Closest> = Vec::with_capacity(pts.len());
-    let mut prev: Option<(f64, f64)> = None;
-    for &p in pts {
-        let mut c = face.closest(p, None);
-        if let Some(g) = prev {
-            let w = face.closest(p, Some(g));
-            if w.dist < c.dist - 1e-12 {
-                c = w;
-            }
-        }
-        prev = Some((c.u, c.v));
-        out.push(c);
+    let mut other = false; // the point before took another result than its fresh one
+    for (i, &c) in fresh.iter().enumerate() {
+        let w = match i {
+            0 => c,
+            _ if other => face.closest(pts[i], Some((out[i - 1].u, out[i - 1].v))),
+            _ => next[i - 1],
+        };
+        other = w.dist < c.dist - 1e-12;
+        out.push(if other { w } else { c });
     }
     out
+}
+
+/// [`face_closest_many`] of an untrimmed surface for many paths at once, on all cores: the same results path by path.
+pub fn surface_closest_runs(s: &NurbsSurface, runs: &[&[Vec3]]) -> Vec<Vec<Closest>> {
+    let none = Loops::new();
+    let face = Face::new(s, &none);
+    let work = |r: &&[Vec3]| face_closest_many(&face, r);
+    // (starting the threads takes about as long as ten points)
+    crate::par::map_if(runs.len() > 1 && runs.iter().map(|r| r.len()).sum::<usize>() >= 64, runs, 1, work)
 }
 
 /// Closest point on a curve for many points: (u, point).

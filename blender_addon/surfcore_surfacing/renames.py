@@ -30,7 +30,8 @@ SINGLE = {"name", "surface", "a", "b", "source", "obj", "ob", "src", "offset", "
           "surfcore_blend_edit", "surfcore_blend_append"}
 # Values that never are.
 NEVER = {"tool", "op", "kind", "create", "section", "rule", "label", "curve_name", "mode", "level", "la", "lb", "surface_type", "text",
-         "sc_shell", "sc_comment", "sc_report", "sc_iges_file", "sc_iges_level", "sc_folder_name", "summary", "axis", "side", "missing"}
+         "sc_shell", "sc_comment", "sc_report", "sc_iges_file", "sc_iges_level", "sc_folder_name", "summary", "axis", "side", "missing",
+         "sc_devmap_slots", "sc_devmap_active"}
 # Lists whose items are [object, what of it] ("U0", "T0.1,0;...", "A").
 PAIRS = {"edges", "neighbours", "retrim_sides", "edges_json"}
 _WORD = re.compile(r"[A-Z][A-Z0-9_]*$")
@@ -42,7 +43,8 @@ def _rig(d, names):
     """A Transformer Rig's data: its members are dict keys and the predefined pairs; everything else are words ("C", "X"), and the clamp points of a
     rig with Alias' rule have names of their own ("Clamp 1")."""
     own = {"clampers"} if d.get("rule") else set()
-    out = {k: {names.get(n, n): x for n, x in v.items()} if isinstance(v, dict) and k in DICTS and k not in own else v for k, v in d.items()}
+    out = {k: {names.get(n, n): x for n, x in v.items()} if isinstance(v, dict) and (k in DICTS or k == "shrunk") and k not in own else v
+           for k, v in d.items()}
     if "predefined" in d:
         out["predefined"] = [[names.get(n, n) for n in pair] for pair in d["predefined"]]
     return out
@@ -134,7 +136,7 @@ def _in_session(names):
         for a in [a for a in names if a in s]:
             s.discard(a)
             s.add(names[a])
-    transformerrig._index["key"] = None
+    transformerrig._index["key"] = transformerrig._index["mkey"] = None
     for m in [m for n, m in list(sys.modules.items()) if n.startswith(__package__ + ".") and isinstance(getattr(m, "_state", None), dict)]:
         for k, v in list(m._state.items()):             # the manipulators in the view
             if isinstance(v, str) and v in names and k not in ("axis", "kind", "typed"):

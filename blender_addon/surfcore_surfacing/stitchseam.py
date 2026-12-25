@@ -20,8 +20,10 @@ on curved surfaces). Deck's fold stands on the normal at the seam, its outer par
 surface with the surface's curvature (curved_deck).
 """
 
+import hashlib
 import json
 import math
+from contextlib import nullcontext
 from functools import lru_cache
 
 import bpy
@@ -298,6 +300,23 @@ def _domain(S):
     return (ku[du], ku[len(ku) - du - 1]), (kv[dv], kv[len(kv) - dv - 1])
 
 
+def _closest_runs(sc, S, Qs):
+    """The closest points on S for many sets of points, each set in order along a path: [(uv, points, normals)]."""
+    if not Qs:
+        return []
+    counts = [len(Q) for Q in Qs]
+    uv, P, N = (np.frombuffer(b, dtype=np.float64) for b in sc.surface_closest_runs(S, np.concatenate(Qs).tobytes(), counts))
+    cut = np.cumsum(counts)[:-1]
+    return list(zip(np.split(uv.reshape(-1, 2), cut), np.split(P.reshape(-1, 3), cut), np.split(N.reshape(-1, 3), cut)))
+
+
+def _turned(N, N_ref):
+    """The normals N as unit vectors on the side of N_ref."""
+    N = N / np.linalg.norm(N, axis=1)[:, None]
+    N[(N * N_ref).sum(axis=1) < 0.0] *= -1.0
+    return N
+
+
 class Skin:
     """What a strip lies on: [(surface, its trim loops (empty: untrimmed))], the seam's own surface first, then the
     neighbours of Alias' Add Primary. Past the edge of them all the nearest one goes on (extended by amount)."""
@@ -309,36 +328,35 @@ class Skin:
 
     def feet(self, Q, N_ref):
         """The closest points (and normals, on the side of N_ref) for many points."""
-        Q = np.asarray(Q, dtype=np.float64)
-        pts = [tuple(map(float, q)) for q in Q]
+        return self.feet_many([Q], [N_ref])[0]
 
-        def on(S, pts):
-            uv = [r[:2] for r in self.sc.face_closest_many(S, [], pts)]
-            P, N = (np.array(a, dtype=np.float64) for a in self.sc.surface_eval(S, uv))
-            return P, N, np.array(uv)
+    def feet_many(self, Qs, N_refs):
+        """feet for many sets of points at once, on all cores (the points of a set in order along a path): [(points, normals)]."""
+        Qs = [np.asarray(Q, dtype=np.float64).reshape(-1, 3) for Q in Qs]
         if len(self.parts) == 1:
-            P, N, _uv = on(self.ext[0], pts)
+            out = [(P, N) for _uv, P, N in _closest_runs(self.sc, self.ext[0], Qs)]
         else:
-            near = []
-            for S, _loops in self.parts:
-                P, N, uv = on(S, pts)
-                near.append((np.linalg.norm(Q - P, axis=1), P, N, uv))
-            D = np.array([x[0] for x in near])
-            pick = np.argmin(D - 1e-9 * (1.0 + D.max()) * (np.arange(len(D)) == 0)[:, None], axis=0)
-            P = np.array([near[i][1][j] for j, i in enumerate(pick)])
-            N = np.array([near[i][2][j] for j, i in enumerate(pick)])
-            for i, (S, _loops) in enumerate(self.parts):       # past the edge of them all: the nearest one extended
-                (u0, u1), (v0, v1) = _domain(S)
-                e = 1e-9
-                uv = near[i][3]
-                out = [j for j in np.nonzero(pick == i)[0]
-                       if not (u0 + e * (u1 - u0) < uv[j][0] < u1 - e * (u1 - u0)
-                               and v0 + e * (v1 - v0) < uv[j][1] < v1 - e * (v1 - v0))]
-                if out:
-                    P[out], N[out] = on(self.ext[i], [pts[j] for j in out])[:2]
-        N /= np.linalg.norm(N, axis=1)[:, None]
-        N[(N * N_ref).sum(axis=1) < 0.0] *= -1.0
-        return P, N
+            near = [_closest_runs(self.sc, S, Qs) for S, _loops in self.parts]
+            out, past = [], [[] for _ in self.parts]
+            for r, Q in enumerate(Qs):
+                D = np.array([np.linalg.norm(Q - x[r][1], axis=1) for x in near])
+                pick = np.argmin(D - 1e-9 * (1.0 + D.max()) * (np.arange(len(D)) == 0)[:, None], axis=0)
+                P = np.array([near[i][r][1][j] for j, i in enumerate(pick)])
+                N = np.array([near[i][r][2][j] for j, i in enumerate(pick)])
+                out.append((P, N))
+                for i, (S, _loops) in enumerate(self.parts):       # past the edge of them all: the nearest one extended
+                    (u0, u1), (v0, v1) = _domain(S)
+                    e = 1e-9
+                    uv = near[i][r][0]
+                    beyond = [j for j in np.nonzero(pick == i)[0]
+                              if not (u0 + e * (u1 - u0) < uv[j][0] < u1 - e * (u1 - u0)
+                                      and v0 + e * (v1 - v0) < uv[j][1] < v1 - e * (v1 - v0))]
+                    if beyond:
+                        past[i].append((r, beyond))
+            for i, rows in enumerate(past):
+                for (r, beyond), (_uv, P, N) in zip(rows, _closest_runs(self.sc, self.ext[i], [Qs[r][j] for r, j in rows])):
+                    out[r][0][beyond], out[r][1][beyond] = P, N
+        return [(P, _turned(N, N_ref)) for (P, N), N_ref in zip(out, N_refs)]
 
     def holds(self, p, e=1e-7):
         """Does p's closest point lie inside one of the surfaces (its trimmed part), not on the edge?"""
@@ -575,21 +593,21 @@ def strip_line(sc, S, pts, loops=()):
     return uv, [tuple(p) for p in sc.surface_eval(S, uv)[0]]
 
 
-def _frame_at(fr, s):
+def _frames_at(fr, s):
+    """The frames at many arc lengths s: (centres, tangents, sides, normals)."""
     ss = fr[0]
-    out = [np.array([np.interp(s, ss, A[:, k]) for k in range(3)]) for A in fr[1:]]
-    c, t, _sd, nn = out
-    nn /= np.linalg.norm(nn)
-    t = t - nn * float(t @ nn)
-    t /= np.linalg.norm(t)
+    c, t, _sd, nn = (np.stack([np.interp(s, ss, A[:, k]) for k in range(3)], axis=1) for A in fr[1:])
+    nn /= np.linalg.norm(nn, axis=1)[:, None]
+    t = t - nn * (t * nn).sum(axis=1)[:, None]
+    t /= np.linalg.norm(t, axis=1)[:, None]
     return c, t, np.cross(nn, t), nn
 
 
 def _past(fr, s):
-    """_frame_at, going on straight past the seam's ends."""
-    on = min(max(s, fr[0][0]), fr[0][-1])
-    c, t, sd, nn = _frame_at(fr, on)
-    return c + (s - on) * np.asarray(t), t, sd, nn
+    """_frames_at, going on straight past the seam's ends."""
+    on = np.minimum(np.maximum(s, fr[0][0]), fr[0][-1])
+    c, t, sd, nn = _frames_at(fr, on)
+    return c + (s - on)[:, None] * t, t, sd, nn
 
 
 def _foot(sc, SX, q, n_ref):
@@ -607,13 +625,35 @@ def _foot(sc, SX, q, n_ref):
 
 def _feet(sc, SX, Q, N_ref):
     """_foot for many points: (points, normals)."""
+    return _feet_many(sc, SX, [Q], [N_ref])[0]
+
+
+def _feet_many(sc, SX, Qs, N_refs):
+    """_feet for many sets of points at once: [(points, normals)]."""
     if isinstance(SX, Skin):
-        return SX.feet(Q, N_ref)
-    uv = [r[:2] for r in sc.face_closest_many(SX, [], [tuple(map(float, q)) for q in Q])]
-    P, N = (np.array(a) for a in sc.surface_eval(SX, uv))
-    N /= np.linalg.norm(N, axis=1)[:, None]
-    N[(N * N_ref).sum(axis=1) < 0.0] *= -1.0
-    return P, N
+        return SX.feet_many(Qs, N_refs)
+    return [(P, _turned(N, N_ref)) for (_uv, P, N), N_ref in zip(_closest_runs(sc, SX, [np.asarray(Q, dtype=np.float64) for Q in Qs]), N_refs)]
+
+
+def _together(sc, SX, steps, tick, batch=256):
+    """What many generators return, each of which yields (points, normals) and is sent _feet's answer: `batch` of them taken side
+    by side, their points measured in one call. tick(n): n more are done."""
+    out = []
+    for at in range(0, len(steps), batch):
+        part = steps[at:at + batch]
+        res, want = [None] * len(part), {}
+        got = dict.fromkeys(range(len(part)))
+        while got:
+            for i, r in got.items():
+                try:
+                    want[i] = part[i].send(r)
+                except StopIteration as e:
+                    res[i] = e.value
+            got = dict(zip(want, _feet_many(sc, SX, *zip(*want.values())))) if want else {}
+            want = {}
+        out += res
+        tick(len(part))
+    return out
 
 
 def _unit(A):
@@ -742,17 +782,19 @@ def _thread(pieces, breaks):
         ku += [a + (b - a) * x for x in inner] + [b] * (5 if b != breaks[-1] else 6)
         rows += list(X[1:])
     Q = np.array(rows)
-    return (5, 5, ku, list(THREAD_KV), Q.shape[0], Q.shape[1], [tuple(map(float, q)) for q in Q.reshape(-1, 3)], None)
+    return (5, 5, ku, list(THREAD_KV), Q.shape[0], Q.shape[1], [tuple(q) for q in Q.reshape(-1, 3).tolist()], None)
 
 
-def _ring(centre, side, normal, width, height):
-    return np.array([centre + width * a * side + height * (h - 0.5) * normal for a, h in THREAD])
+def _rings(centres, sides, normals, width, height):
+    """The thread's section at every centre: stations x CVs x 3."""
+    a, h = np.array(THREAD).T[:, None, :, None]
+    return centres[:, None] + width * a * sides[:, None] + height * (h - 0.5) * normals[:, None]
 
 
-def stitch_surface(sc, SX, frame, ref, spec, angle, K=15):
+def stitch_steps(frame, ref, spec, angle, K=15):
     """One stitch as Alias: frame = (seam point, tangent, side away from the seam, surface normal, offset of the
     seam's half gap), ref = the stitch line on the side's section (d, h, normal). It runs along the tangent turned
-    by angle (radians) in the seam's plane there, its ends turn down on a parabola. Degree 5 x 5."""
+    by angle (radians) in the seam's plane there, its ends turn down on a parabola. Degree 5 x 5. (A generator for _together.)"""
     c, t, sd, nn, g2 = frame
     up, Dm, tau = spec["up"], spec["stitch_diameter"], spec["tautness"]
     d0, h0, n2 = ref
@@ -767,7 +809,7 @@ def stitch_surface(sc, SX, frame, ref, spec, angle, K=15):
     n = 1 if spec["quick_stitch"] else 3
     bend = X * (1.0 - (1.0 - g) * us * us)               # from the buried end (u 0) to where it runs straight (1)
     xs = np.concatenate([-bend, np.linspace(-g * X, g * X, K), bend[::-1]])
-    P, Nq = _feet(sc, SX, c + (g2 + d0) * sd + xs[:, None] * tr, nn)
+    P, Nq = yield c + (g2 + d0) * sd + xs[:, None] * tr, nn
     out = _unit(sd - Nq * (Nq @ sd)[:, None])
     N = n2[0] * out + n2[1] * up * Nq
     T = _unit(tr - N * (N @ tr)[:, None])
@@ -782,7 +824,7 @@ def stitch_surface(sc, SX, frame, ref, spec, angle, K=15):
     z = np.concatenate([z, flat, z[::-1]])[:, None]
     ct = np.concatenate([-b, 0 * us, b[::-1]])[:, None]
     cn = np.concatenate([a, 0 * us + 1.0, a[::-1]])[:, None]
-    rings = np.array([_ring(o, sv, nv, Dm, H) for o, sv, nv in zip(O + z * N, S, ct * T + cn * N)])
+    rings = _rings(O + z * N, S, ct * T + cn * N, Dm, H)
     left, mid, right = rings[:K], rings[K:2 * K], rings[2 * K:]
     left[-1], right[0] = mid[0], mid[-1]
     Ta, Tb = T[K], T[2 * K - 1]
@@ -790,9 +832,9 @@ def stitch_surface(sc, SX, frame, ref, spec, angle, K=15):
                    [0.0, 0.46, 1.46, 1.92])
 
 
-def baseball_surface(sc, SX, fr, s0, sigma, side, spec, theta, flip, K=31):
+def baseball_steps(fr, s0, sigma, side, spec, theta, flip, K=31):
     """One of Baseball's stitches: from inside the seam up over the side's bulge, at the angle theta to the seam,
-    Stitch Length long, its outer end turned down into the seam surface. Two pieces (as Alias). (surface, normal)"""
+    Stitch Length long, its outer end turned down into the seam surface. Two pieces (as Alias). (A generator for _together.)"""
     up, Dm, tau, g2 = spec["up"], spec["stitch_diameter"], spec["tautness"], 0.5 * spec["seam_gap"]
     H, L = Dm * (1.0 - 0.5 * tau), spec["stitch_length"]
     run = -1.0 if flip else 1.0
@@ -807,11 +849,11 @@ def baseball_surface(sc, SX, fr, s0, sigma, side, spec, theta, flip, K=31):
     nm /= np.linalg.norm(nm, axis=1)[:, None]            # up and towards the seam
     # Alias: straight at the angle to the seam's tangent where it starts, also beside a curved seam. The line's points as
     # (how far along the seam, distance from it): a table over the length
-    c0, t0, sd0, _n0 = _frame_at(fr, fr[0][0] + s0)
+    c0, t0, sd0 = (x[0] for x in _frames_at(fr, np.array([fr[0][0] + s0]))[:3])
     xs = np.linspace(0.0, 1.5 * L, 61)
     line = c0 + xs[:, None] * (run * math.cos(theta) * t0 + sigma * math.sin(theta) * sd0)
     near = np.linspace(-2.0 * L, 2.0 * L, 161)
-    cc, tt, dd = (np.array(a) for a in list(zip(*[_past(fr, fr[0][0] + s0 + x) for x in near]))[:3])
+    cc, tt, dd = _past(fr, fr[0][0] + s0 + near)[:3]
     ahead = np.einsum("xnk,nk->xn", line[:, None] - cc[None], tt)         # > 0: the line's point is still ahead of the station
     along, gone = np.zeros(len(xs)), np.zeros(len(xs))
     j = 80
@@ -833,246 +875,50 @@ def baseball_surface(sc, SX, fr, s0, sigma, side, spec, theta, flip, K=31):
     drop = 0.3 * (1.0 - _flat_part(tau)) * end           # Alias: 0.14 x the length at Tautness 0.5
     i0 = max(int(np.argmax(C2[:, 0] >= end - drop)), 2)
 
-    def space(dh, nd):
-        """Points and normals of the section's plane, carried along the seam with d."""
-        at = fr[0][0] + s0 + np.interp(dh[:, 0], gone, along)
-        cc, _t, sd, nn = (np.array(x) for x in zip(*[_past(fr, x) for x in at]))
-        p, nq = _feet(sc, SX, cc + (sigma * (g2 + dh[:, 0]))[:, None] * sd, nn)
-        away = _unit(sigma * (sd - nq * (sd * nq).sum(axis=1)[:, None]))
-        return p + (up * dh[:, 1])[:, None] * nq, nd[:, :1] * away + (up * nd[:, 1:]) * nq
-
     sl = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(C2[:i0 + 1], axis=0), axis=1))])
     body = [int(round(x)) for x in np.interp(np.linspace(0, sl[-1], K), sl, np.arange(i0 + 1))]
     us = np.linspace(0.0, 1.0, K)
     d = C2[i0, 0] + (end - C2[i0, 0]) * (1.0 - us[::-1] ** 2)         # the parabola down into the surface
     it = np.minimum(np.searchsorted(C2[i0:i1 + 1, 0], d) + i0, len(C2) - 1)
     z = H * (END_DEPTH + 0.5 - SINK_BASEBALL) * us ** 2
-    P, N = space(np.concatenate([C2[body], np.stack([d, C2[it, 1] - z], axis=1)]), np.concatenate([nm[body], nm[it]]))
+    # points and normals of the section's plane, carried along the seam with d
+    dh, nd = np.concatenate([C2[body], np.stack([d, C2[it, 1] - z], axis=1)]), np.concatenate([nm[body], nm[it]])
+    cc, _t, sd, nn = _past(fr, fr[0][0] + s0 + np.interp(dh[:, 0], gone, along))
+    p, nq = yield cc + (sigma * (g2 + dh[:, 0]))[:, None] * sd, nn
+    away = _unit(sigma * (sd - nq * (sd * nq).sum(axis=1)[:, None]))
+    P, N = p + (up * dh[:, 1])[:, None] * nq, nd[:, :1] * away + (up * nd[:, 1:]) * nq
 
     def rings(P, N):
         T = _unit(np.gradient(P, axis=0, edge_order=2))
         N = _unit(N - T * (N * T).sum(axis=1)[:, None])
-        return np.array([_ring(p, s, n, Dm, H) for p, s, n in zip(P, np.cross(N, T), N)]), T
+        return _rings(P, np.cross(N, T), N, Dm, H), T
     A, TA = rings(P[:K], N[:K])
     B, _TB = rings(P[K:], N[K:])
     B[0] = A[-1]
     n = 1 if spec["quick_stitch"] else 3
-    return (_thread([_piece(A, us, n, t1=TA[-1]), _piece(B, us, n, t0=TA[-1])], [0.0, 0.93, 1.07]),
-            N[K // 2])
+    return _thread([_piece(A, us, n, t1=TA[-1]), _piece(B, us, n, t0=TA[-1])], [0.0, 0.93, 1.07])
 
 
-def _bilinear(H, a, b):
-    """H sampled on the unit square's grid, interpolated at (a, b) (arrays)."""
-    nu, nv = H.shape
-    x = np.clip(a, 0.0, 1.0) * (nu - 1)
-    y = np.clip(b, 0.0, 1.0) * (nv - 1)
-    i = np.minimum(x.astype(int), nu - 2)
-    j = np.minimum(y.astype(int), nv - 2)
-    fx, fy = x - i, y - j
-    return (H[i, j] * (1 - fx) * (1 - fy) + H[i + 1, j] * fx * (1 - fy) + H[i, j + 1] * (1 - fx) * fy
-            + H[i + 1, j + 1] * fx * fy)
-
-
-def visible_cap(sc, T, seams, n_up, nu=41, nv=29, rays=96, closed=False, over=False):
-    """Alias' Trim Stitches / Trim Seams: the part of the stitch T above its seam surface(s), seen along n_up (the
-    seam side's normal). Returns (loop in T's uv, {seam index: loop in that seam's uv, or None where the boundary
-    leaves it}) or None when T lies wholly above or wholly below. The region is found from its middle along rays
-    in T's (normalised) uv: the seam surfaces meet T where the height above them changes sign. closed: T closes in
-    v (the stitches are open below, as Alias'). over: only the part over the seam surfaces counts (a point whose
-    ray misses them is outside; the boundary then also runs where T passes over a seam's edge)."""
-    return visible_caps(sc, [(T, seams, n_up)], nu, nv, rays, closed, over)[0]
-
-
-def visible_caps(sc, jobs, nu=41, nv=29, rays=96, closed=False, over=False, batch=64):
-    """visible_cap of many stitches, jobs [(T, seams, n_up)]: the same results, their steps taken side by side, so the
-    surfaces are measured for up to `batch` stitches in one call (the rays of all of them at once, on all cores)."""
+def visible_caps(sc, jobs, over=False, rays=96, tick=lambda n: None, batch=256):
+    """Alias' Trim Stitches / Trim Seams, for many stitches [(T, seams, n_up)]: the part of the stitch T above its seam
+    surface(s), seen along n_up (the seam side's normal). For each (loops in T's uv, {seam index: loop in that seam's uv, or
+    None where the boundary leaves it}) or None when T lies wholly above or wholly below. The region is found from its middle
+    along rays in T's (normalised) uv: the seam surfaces meet T where the height above them changes sign (T is open in v: the
+    stitches are open below, as Alias'). over: only the part over the seam surfaces counts (a point whose ray misses them is
+    outside; the boundary then also runs where T passes over a seam's edge). In the core, on all cores (stitch_caps.rs).
+    tick(n): n more are done."""
+    th = np.linspace(0.0, 2 * np.pi, rays, endpoint=False)
+    D = list(zip(np.cos(th).tolist(), np.sin(th).tolist()))
     out = []
     for at in range(0, len(jobs), batch):
-        steps = [_cap_steps(sc, T, seams, n_up, nu, nv, rays, closed, over) for T, seams, n_up in jobs[at:at + batch]]
-        res, want = [None] * len(steps), {}
-        for i, g in enumerate(steps):
-            try:
-                want[i] = next(g)
-            except StopIteration as e:
-                res[i] = e.value
-        while want:
-            got, want = _heights(sc, want), {}
-            for i, r in got.items():
-                try:
-                    want[i] = steps[i].send(r)
-                except StopIteration as e:
-                    res[i] = e.value
-        out += res
+        surfs, rows = {}, []                             # (each seam surface handed over once)
+        for T, seams, n_up in jobs[at:at + batch]:
+            n_up = np.asarray(n_up, dtype=float)
+            rows.append((T, [surfs.setdefault(id(Sm), (len(surfs), Sm))[0] for Sm in seams], (n_up / np.linalg.norm(n_up)).tolist()))
+        for cap in sc.stitch_caps([Sm for _i, Sm in surfs.values()], rows, D, over):
+            out.append(None if cap is None else ([cap[0]], dict(enumerate(cap[1]))))
+        tick(len(rows))
     return out
-
-
-def _heights(sc, want):
-    """The heights asked for by visible_caps' steps {i: (T, uv, seams, n_up, n_dir, seeds, over)}: {i: (h, hit)}, each
-    point measured on its own as before (the same numbers), the rays to one seam surface in one call."""
-    pts = {i: sc.surface_eval(w[0], w[1])[0] for i, w in want.items()}
-    per = {}                                     # seam surface (by identity): [(i, k)]
-    for i, w in want.items():
-        for k, Sm in enumerate(w[2]):
-            per.setdefault(id(Sm), (Sm, []))[1].append((i, k))
-    found = {}
-    for Sm, users in per.values():
-        allp, dirs, gs = [], [], []
-        for i, k in users:
-            allp += pts[i]
-            dirs += [want[i][4]] * len(pts[i])
-            gs += [want[i][5][k]] * len(pts[i])
-        r_all = sc.surface_ray_each(Sm, allp, dirs, gs)
-        Q_all = sc.surface_eval(Sm, [x[:2] for x in r_all if x is not None])[0]
-        at = q = 0
-        for i, k in users:
-            r = r_all[at:at + len(pts[i])]
-            ok = [j for j, x in enumerate(r) if x is not None]
-            found[i, k] = (r, ok, Q_all[q:q + len(ok)])
-            at, q = at + len(pts[i]), q + len(ok)
-    out = {}
-    for i, (_T, _uv, seams, n_up, _d, _s, over) in want.items():
-        P = np.array(pts[i])
-        h = np.full(len(P), np.inf)
-        hit = [None] * len(P)
-        for k in range(len(seams)):
-            r, ok, Q = found[i, k]
-            if not ok:
-                continue
-            hh = (P[ok] - np.array(Q)) @ n_up
-            for j, idx in enumerate(ok):
-                if hh[j] < h[idx]:
-                    h[idx], hit[idx] = hh[j], (k, (float(r[idx][0]), float(r[idx][1])))
-        if over:
-            h[~np.isfinite(h)] = -np.inf
-        out[i] = (h, hit)
-    return out
-
-
-def _cap_steps(sc, T, seams, n_up, nu, nv, rays, closed, over):
-    """visible_cap's work for one stitch, a generator: it yields what it wants measured (_heights) and is sent the
-    heights; its return value is visible_cap's."""
-    n_up = np.asarray(n_up, dtype=float)
-    n_up = n_up / np.linalg.norm(n_up)
-    du, dv, ku, kv = T[0], T[1], T[2], T[3]
-    u0, u1, v0, v1 = ku[du], ku[-du - 1], kv[dv], kv[-dv - 1]
-
-    mid = sc.surface_eval(T, [(0.5 * (u0 + u1), 0.5 * (v0 + v1))])[0][0]
-    seeds = []                                   # every ray starts from the seam's point under T's middle
-    for Sm in seams:
-        g = sc.surface_ray_many(Sm, [tuple(map(float, mid))], tuple(map(float, n_up)))[0]
-        seeds.append((g[0], g[1]) if g is not None else tuple(sc.surface_closest(Sm, tuple(map(float, mid)))[:2]))
-
-    shift = [0.0]                                # closed in v: b counted from T's most hidden row
-    n_dir = tuple(map(float, n_up))
-
-    def height(ab):                              # what is asked: T's points at ab (normalised uv), measured by _heights
-        ab = np.asarray(ab, dtype=float)          # (the same numbers as point by point, as whole arrays)
-        b = (ab[:, 1] + shift[0]) % 1.0 if closed else np.clip(ab[:, 1], 0.0, 1.0)
-        uv = list(zip((u0 + (u1 - u0) * ab[:, 0]).tolist(), (v0 + (v1 - v0) * b).tolist()))
-        return T, uv, seams, n_up, n_dir, seeds, over
-
-    A, B = np.meshgrid(np.linspace(0, 1, nu), np.linspace(0, 1, nv), indexing="ij")
-    H, _ = yield height(np.stack([A.ravel(), B.ravel()], axis=1))
-    H = H.reshape(nu, nv)
-    if not np.isfinite(H).any() or (H > 0).all() or (H <= 0).all():
-        return None
-    big = 10.0 * float(np.abs(H[np.isfinite(H)]).max())
-    H = np.where(np.isfinite(H), H, -big if over else big)
-    if closed:
-        js = int(np.argmin(H[:, :-1].max(axis=0)))
-        shift[0] = js / (nv - 1)
-        Hc = np.roll(H[:, :-1], -js, axis=1)
-        H = np.concatenate([Hc, Hc[:, :1]], axis=1)
-    pos = H > 0
-    c = np.array([A[pos].mean(), B[pos].mean()])
-    if _bilinear(H, np.array([c[0]]), np.array([c[1]]))[0] <= 0:
-        i, j = np.unravel_index(int(np.argmax(H)), H.shape)
-        c = np.array([A[i, j], B[i, j]])
-    th = np.linspace(0.0, 2 * np.pi, rays, endpoint=False)
-    D = np.stack([np.cos(th), np.sin(th)], axis=1)
-    with np.errstate(divide="ignore"):
-        lim = np.min(np.where(D > 0, (1.0 - c) / np.where(D > 0, D, 1), np.where(D < 0, -c / np.where(D < 0, D, 1),
-                                                                                    np.inf)), axis=1)
-    ts = np.linspace(0.0, 1.0, 201)
-    t = ts[None, :] * lim[:, None]               # every ray's 201 steps at once
-    hv = _bilinear(H, c[0] + t * D[:, :1], c[1] + t * D[:, 1:])
-    neg = hv <= 0
-    edge = ~neg.any(axis=1)
-    k = np.argmax(neg, axis=1)
-    ii = np.arange(rays)
-    lo = np.where(edge, 0.0, t[ii, np.maximum(k - 1, 0)])
-    hi = np.where(edge, lim, t[ii, k])
-    act = ~edge
-    if act.any():                                # the crossing refined on the surfaces themselves
-        if over:                                 # a seam's edge lies anywhere within a grid cell (no height to interpolate):
-            ia = np.nonzero(act)[0]              # from the last point inside (checked) on, a cell at a time
-            step = 1.5 / (min(nu, nv) - 1)
-            h, _ = yield height(c + lo[ia, None] * D[ia])
-            lo2 = np.where(h > 0, lo[ia], 0.0)
-            hi2 = np.minimum(np.maximum(hi[ia], lo2) + step, lim[ia])
-            todo = np.ones(len(ia), bool)
-            for _round in range(int(np.ceil(2.0 / step)) + 1):
-                w = np.nonzero(todo)[0]              # (the rays done keep their bracket: only the others are measured)
-                for _ in range(30):
-                    m = 0.5 * (lo2 + hi2)
-                    up = np.zeros(len(ia), bool)
-                    up[w] = (yield height(c + m[w, None] * D[ia[w]]))[0] > 0
-                    lo2, hi2 = np.where(up, m, lo2), np.where(up | ~todo, hi2, m)
-                h[w] = (yield height(c + hi2[w, None] * D[ia[w]]))[0]
-                todo = (h > 0) & (hi2 < lim[ia]) & todo          # still inside at the bracket's end: on to the next cell
-                if not todo.any():
-                    break
-                lo2 = np.where(todo, hi2, lo2)
-                hi2 = np.where(todo, np.minimum(hi2 + step, lim[ia]), hi2)
-            tt = lim.copy()
-            tt[ia] = np.where((h > 0) & (hi2 >= lim[ia]), lim[ia], lo2)   # over: the last point inside, still over the seam
-        else:
-            lo2, hi2 = np.maximum(lo[act] - 0.02 * lim[act], 0.0), np.minimum(hi[act] + 0.02 * lim[act], lim[act])
-            for _ in range(16):
-                m = 0.5 * (lo2 + hi2)
-                h, _ = yield height(c + m[:, None] * D[act])
-                up = h > 0
-                lo2, hi2 = np.where(up, m, lo2), np.where(up, hi2, m)
-            tt = lim.copy()
-            tt[act] = 0.5 * (lo2 + hi2)
-    else:
-        tt = lim.copy()
-    ab = c + tt[:, None] * D
-    _h, hits = yield height(ab)
-    cut = 1.0 - shift[0]                         # where b + shift passes T's own seam (v1 -> v0)
-    pieces = [(ab, 0.0)]                         # (polygon, offset): v at b + shift + offset
-    if shift[0] > 0.0 and (ab[:, 1] > cut).any() and (ab[:, 1] < cut).any():
-        pieces = [(_clip_b(ab, cut, below=True), 0.0), (_clip_b(ab, cut, below=False), -1.0)]
-    elif shift[0] > 0.0 and (ab[:, 1] >= cut).all():
-        pieces = [(ab, -1.0)]
-    loops = []
-    for pc, off in pieces:
-        if len(pc) < 3:
-            continue
-        b = np.clip(pc[:, 1] + shift[0] + off, 0.0, 1.0)
-        loops.append([(u0 + (u1 - u0) * a, v0 + (v1 - v0) * bb) for a, bb in zip(pc[:, 0], b)])
-    seam_loops = {}
-    for k in range(len(seams)):
-        if all(x is not None and x[0] == k for x in hits):
-            seam_loops[k] = [x[1] for x in hits]
-        else:
-            seam_loops[k] = None
-    return loops, seam_loops
-
-
-def _clip_b(P, cut, below):
-    """The polygon P (n x 2) clipped to b <= cut (below) or b >= cut (Sutherland-Hodgman, one line)."""
-    out = []
-    n = len(P)
-    keep = (lambda q: q[1] <= cut) if below else (lambda q: q[1] >= cut)
-    for i in range(n):
-        p, q = P[i], P[(i + 1) % n]
-        if keep(p):
-            out.append(p)
-        if keep(p) != keep(q):
-            t = (cut - p[1]) / (q[1] - p[1])
-            out.append(p + t * (q - p))
-    return np.array(out)
 
 
 # --------------------------------------------------------------------------- the whole build
@@ -1107,12 +953,35 @@ def side_specs(spec):
     return out
 
 
-def compute(sc, crv, S, spec, loops=(), others=()):
+class _Progress:
+    """Blender's progress cursor during a long build: the stitches' surfaces, their trims, their objects."""
+    FROM = 500                    # stitches; fewer take a second or two
+
+    def __init__(self):
+        self.wm, self.done = None, 0
+
+    def begin(self, stitches, times):
+        if stitches >= self.FROM:
+            self.wm = bpy.context.window_manager
+            self.wm.progress_begin(0, times * stitches)
+
+    def tick(self, n=1):
+        self.done += n
+        if self.wm is not None:
+            self.wm.progress_update(self.done)
+
+    def end(self):
+        if self.wm is not None:
+            self.wm.progress_end()
+            self.wm = None
+
+
+def compute(sc, crv, S, spec, loops=(), others=(), progress=None):
     """Everything Stitch And Seam builds for one curve on S (trimmed by loops; others: neighbouring surfaces and their
     loops, Alias' Add Primary): {"seams": [(sigma, surface)], "stitches": {sigma: [surfaces]}, "lines": {sigma:
     (uv, points)} (the strip's edges on S), "edges": {sigma: points} (the strip's edges, past the surfaces' ends),
     "notes": [...]}"""
-    st = spec["seam_type"]
+    st, progress = spec["seam_type"], progress or _Progress()
     sides = side_specs(spec)
     W = max([s["width"] for s in sides.values() if s], default=spec["seam_offset"])
     g2 = 0.5 * spec["seam_gap"] if st != "DECK" else 0.0
@@ -1179,9 +1048,8 @@ def compute(sc, crv, S, spec, loops=(), others=()):
             centres = [length - x for x in centres]
     else:
         centres = []
-    ups = {}
+    ups, jobs = {}, {}
     for sig in rows:
-        made, ups[sig] = [], []
         side = sides.get(sig)
         if st != "BASEBALL":                             # Alias: spaced along each side's own stitch line
             if side:
@@ -1198,27 +1066,32 @@ def compute(sc, crv, S, spec, loops=(), others=()):
             jit[1:-1] = np.random.default_rng(1 if sig > 0 else 2).uniform(-JITTER, JITTER, max(len(centres) - 2, 0))   # are its own
         elif spec["add_jitter"]:                         # (histories before 0.431 hold degrees)
             jit = np.random.default_rng(1).uniform(-1.0, 1.0, len(centres))
-        for i, s0 in enumerate(centres):
-            turn = math.radians(spec["stitch_jitter"] * jit[i])
-            if st == "BASEBALL":
-                T, n_up = baseball_surface(sc, SX, fr, s0, sig, side, sspec, min(theta + turn, 0.5 * math.pi), flip)
-                made.append(T)
-                ups[sig].append(up * fr[4][len(fr[4]) // 2])
-                continue
-            x, t = (np.array([np.interp(ss[0] + s0, sl, A[:, k]) for k in range(3)]) for A in (Xl, Tl))
-            c, nn = _foot(sc, SX, x, _frame_at(fr, ss[0] + s0)[3])
+        turns = [math.radians(spec["stitch_jitter"] * j) for j in jit]
+        if st == "BASEBALL":
+            if side is None:
+                raise ValueError("no seam side")
+            jobs[sig] = [baseball_steps(fr, s0, sig, side, sspec, min(theta + turn, 0.5 * math.pi), flip) for s0, turn in zip(centres, turns)]
+            ups[sig] = [up * fr[4][len(fr[4]) // 2]] * len(centres)
+            continue
+        jobs[sig], ups[sig] = [], []
+        at = ss[0] + np.array(centres)
+        X, t, m = (np.stack([np.interp(at, sl, A[:, k]) for k in range(3)], axis=1) for A in (Xl, Tl, side["line"][2] if side else Tl))
+        feet = _feet_many(sc, SX, list(X[:, None]), list(_frames_at(fr, at)[3][:, None])) if centres else []
+        for x, t, m, (c, nn), turn in zip(X, t, m, feet, turns):
+            c, nn = c[0], nn[0]
             t = _unit(t - nn * float(t @ nn))
             sd, ref = np.cross(nn, t), (0.0, 0.0, np.array([0.0, 1.0]))
             if side:                                     # the stitch line on the built sections: height and normal
-                m = np.array([np.interp(ss[0] + s0, sl, side["line"][2][:, k]) for k in range(3)])
                 n2 = np.array([float(m @ sd) * sig, float(m @ nn) * up])
                 ref = (0.0, float((x - c) @ nn) * up, n2 / np.linalg.norm(n2))
             angle = math.radians(spec["stitch_angle"]) + turn
-            made.append(stitch_surface(sc, SX, (c, t, sig * sd, nn, 0.0), ref, sspec,
-                                       -angle if st == "DECK" else angle))      # Alias: Deck's lean the other way
+            jobs[sig].append(stitch_steps((c, t, sig * sd, nn, 0.0), ref, sspec,
+                                          -angle if st == "DECK" else angle))      # Alias: Deck's lean the other way
             ups[sig].append(up * np.asarray(nn, dtype=float))
-        out["stitches"][sig] = made
     trim_st, trim_se = spec.get("trim_stitch", True), spec.get("trim_seam", False)
+    progress.begin(sum(map(len, jobs.values())), 3 if trim_st or trim_se else 2)
+    for sig in rows:
+        out["stitches"][sig] = _together(sc, SX, jobs[sig], progress.tick)
     seam_of = dict(out["seams"])
     if trim_st or (trim_se and seam_of):        # Alias' Trim Stitches / Trim Seams
         out["stitch_trims"], out["seam_holes"] = {}, {g: [] for g in seam_of}
@@ -1227,7 +1100,8 @@ def compute(sc, crv, S, spec, loops=(), others=()):
             under = seam_of.get(sig, S)                  # None: the picked surface itself
             trims = []
             seam_too = trim_se and sig in seam_of and st != "BASEBALL"
-            caps = visible_caps(sc, [(T, [under], n_up) for T, n_up in zip(lst, ups[sig])]) if trim_st or seam_too else [None] * len(lst)
+            caps = (visible_caps(sc, [(T, [under], n_up) for T, n_up in zip(lst, ups[sig])], tick=progress.tick) if trim_st or seam_too
+                    else [None] * len(lst))
             for cap in caps:
                 trims.append(cap[0] if cap and trim_st else None)   # loops
                 if cap and trim_se and sig in seam_of and st != "BASEBALL":
@@ -1362,7 +1236,7 @@ def _outputs(group):
 
 
 def _refill(ob, surf, colls, group):
-    """A surface made by an earlier build with the surface `surf` (world space) instead."""
+    """A surface made by an earlier build with the surface `surf` (world space) instead (colls: to link it to)."""
     from . import controls_on, create_cage, emptied_mesh, set_controls, _no_display_ptr, _no_display_yet
     from .importing import TRIM_KEY
     from mathutils import Matrix
@@ -1370,7 +1244,7 @@ def _refill(ob, surf, colls, group):
     if TRIM_KEY in ob:
         del ob[TRIM_KEY]
     emptied_mesh(ob, ob.name)
-    create_cage(ob.name, surf, [c for c in colls if not ob.users_collection], ob)
+    create_cage(ob.name, surf, colls, ob)
     _no_display_yet.pop((ob.name, ob.as_pointer()), None)          # (it has its display already)
     _no_display_ptr.pop(ob.as_pointer(), None)
     ob.matrix_parent_inverse = group.matrix_world.inverted()
@@ -1535,12 +1409,22 @@ def restore_trims(spec):
 
 
 def realize(context, spec, crvs, so, group=None, others=(), reuse=None):
+    """_realize with Blender's progress cursor while it takes long (thousands of stitches)."""
+    progress = _Progress()
+    try:
+        return _realize(context, spec, crvs, so, group, others, reuse, progress)
+    finally:
+        progress.end()
+
+
+def _realize(context, spec, crvs, so, group, others, reuse, progress):
     """Build the seam for one curve, or curves running on into each other, on surface so (others: neighbouring surfaces the strip may reach, Alias' Add
     Primary): the group with the seam surfaces and the stitch shells, the strip trimmed out of the surfaces (Automatic)
     or curves on surface at its edges. reuse: the pieces of the build before (_outputs), filled again as far as they
     go. (group, made objects, notes)"""
     from . import create_cage, fresh_displays, rebuild_display, sc
     from .importing import GROUP_KEY, TRIM_KEY, _parent
+    from .nametable import objects_by_name
     from .surftools import curve_world
     from .tuboffset import make_offset_cos, on_surface
     parts = _parts(so, others)
@@ -1552,7 +1436,7 @@ def realize(context, spec, crvs, so, group=None, others=(), reuse=None):
     if len(parts) < 2 or (np.abs(Skin(sc, parts, spec["seam_offset"]).feet(P, np.zeros_like(P))[0] - P).max()
                           > 10.0 * spec["tol"]):
         cw = on_surface(sc, cw, S, spec["tol"])
-    res = compute(sc, cw, S, spec, parts[0][1], parts[1:])
+    res = compute(sc, cw, S, spec, parts[0][1], parts[1:], progress)
     colls = list(so.users_collection) or [context.scene.collection]
     if group is None:
         group = bpy.data.objects.new("autostitch", None)
@@ -1562,12 +1446,15 @@ def realize(context, spec, crvs, so, group=None, others=(), reuse=None):
     made, notes = [], list(res["notes"])
 
     old, old_colls = reuse or ({}, {})
+    # (asked once: an object's users_collection looks through every collection's objects)
+    linked = {o.as_pointer() for c in [*bpy.data.collections, *(x.collection for x in bpy.data.scenes)] for o in c.objects} if old else ()
 
     count = {}
 
     def cage(name, surf, to):
         if old.get(name):
-            ob = _refill(old[name].pop(0), surf, to, group)
+            ob = old[name].pop(0)
+            _refill(ob, surf, [] if ob.as_pointer() in linked else to, group)
         else:
             _recount[0] = _recount[0] or reuse is not None
             ob = create_cage(name, surf, to)
@@ -1575,8 +1462,8 @@ def realize(context, spec, crvs, so, group=None, others=(), reuse=None):
         count[name] += 1
         return ob
 
-    def add(ob):
-        rebuild_display(ob)
+    def add(ob, loops=None, shown=None):
+        rebuild_display(ob, loops, made=shown)
         fresh_displays.add(ob.name)
         if ob.parent != group:
             _parent(ob, group)
@@ -1608,12 +1495,14 @@ def realize(context, spec, crvs, so, group=None, others=(), reuse=None):
         coll[PIECE_KEY] = names[sig][1]
         shells.append(coll.name)
         trims = res.get("stitch_trims", {}).get(sig) or [None] * len(surfs)
-        for surf, cap in zip(surfs, trims):
-            ob = cage(names[sig][1], surf, [coll])
-            if cap:                              # Trim Stitches: only the part above the seam surface
-                ob[TRIM_KEY] = json.dumps({"loops": [[list(map(float, p)) for p in lp] for lp in cap]})
-            ob = add(ob)
-            ob["sc_shell"] = coll.name
+        # (every piece is there already: their displays from one table of names, not a search through all objects each)
+        with objects_by_name() if len(old.get(names[sig][1], ())) >= len(surfs) else nullcontext():
+            for surf, cap, shown in zip(surfs, trims, _displays(surfs, trims)):
+                ob = cage(names[sig][1], surf, [coll])
+                if cap:                          # Trim Stitches: only the part above the seam surface
+                    ob[TRIM_KEY] = json.dumps({"loops": [[list(map(float, p)) for p in lp] for lp in cap]})
+                add(ob, cap, shown)["sc_shell"] = coll.name
+                progress.tick()
     kept = _remove_rest(reuse) if reuse is not None else []
     # the surfaces under the strip
     if spec["seam_type"] != "NONE" and 1.0 in res["edges"] and -1.0 in res["edges"]:
@@ -1636,6 +1525,16 @@ def realize(context, spec, crvs, so, group=None, others=(), reuse=None):
     return group, made, notes
 
 
+def _displays(surfs, trims):
+    """The trimmed stitches' displays made ahead on all cores, a batch at a time (None: rebuild_display makes it)."""
+    from .trimshow import BATCH, trimmed_mesh_many
+    for at in range(0, len(surfs), BATCH):
+        part = [(S, lps, 32) for S, lps in zip(surfs[at:at + BATCH], trims[at:at + BATCH])]
+        made = iter(trimmed_mesh_many([f for f in part if f[1]]))
+        for _S, lps, _n in part:
+            yield next(made) if lps else None
+
+
 def _recut_later(group, names):
     """The seams built after this one in the same surfaces: their cuts again, on the surfaces' new trims (the history
     of an earlier seam starts from the trims before it)."""
@@ -1654,6 +1553,52 @@ def _recut_later(group, names):
             spec["befores"][name] = json.loads(o[TRIM_KEY])["loops"] if TRIM_KEY in o else None
             cut_band(o, *spec["cuts"][name])
         g[STITCH_KEY] = json.dumps(spec)
+
+
+MADE_KEY = "sc_stitch_made"      # on the group: what the seam was last built from (_made_from)
+
+
+def _hash(x):
+    return hashlib.blake2b(repr(x).encode(), digest_size=12).hexdigest()
+
+
+def _made_from(spec):
+    """What a seam is built from, as hashes: [the curves, the surfaces and the options, each surface's trims]; None when an input
+    is missing."""
+    from .importing import TRIM_KEY
+    from .surfedit import sworld
+    from .surftools import curve_world
+    crvs, surfs = ([bpy.data.objects.get(n) for n in spec[k]] for k in ("curves", "surfaces"))
+    if None in crvs or None in surfs:
+        return None
+    options = sorted((k, v) for k, v in spec.items() if k not in (*_OF_A_BUILD, "curves", "surfaces"))
+    try:
+        shapes = [curve_world(o) for o in crvs] + [sworld(o) for o in surfs]
+    except (ValueError, KeyError):                       # (no longer a curve or a surface: the build says so)
+        return None
+    return [_hash([shapes, options, spec.get("tol")]), [_hash(o.get(TRIM_KEY)) for o in surfs]]
+
+
+def _note_made(group, was):
+    """After a build of the group: what it was made from, so that a touch without a change (an undo; a curve and its surface
+    moved together report one after the other) does not build it again. `was`: the surfaces' trims before {name: text}; other
+    seams that knew a surface with those know it with the new ones."""
+    from .importing import TRIM_KEY
+    made = _made_from(json.loads(group[STITCH_KEY]))
+    if made is None:
+        group.pop(MADE_KEY, None)
+        return
+    group[MADE_KEY] = json.dumps(made)
+    for g in [o for o in bpy.data.objects if MADE_KEY in o and STITCH_KEY in o and o != group]:
+        now, names = json.loads(g[MADE_KEY]), json.loads(g[STITCH_KEY])["surfaces"]
+        for i, n in enumerate(names):
+            if n in was and i < len(now[1]) and now[1][i] == _hash(was[n]):
+                now[1][i] = _hash(bpy.data.objects[n].get(TRIM_KEY))
+        g[MADE_KEY] = json.dumps(now)
+
+
+def _unchanged(g, spec):
+    return MADE_KEY in g and json.loads(g[MADE_KEY]) == _made_from(spec)
 
 
 _updating = set()
@@ -1693,6 +1638,7 @@ def rebuild(g, spec):
                     touched.append(o.name)
         realize(bpy.context, spec, crvs, so, g, others, _outputs(g))
         _recut_later(g, touched)
+        _note_made(g, was)
         for n in touched:
             if n not in spec["surfaces"] or spec.get("trim_type") != "AUTOMATIC":
                 rebuild_display(bpy.data.objects[n])
@@ -1727,6 +1673,8 @@ def update_history(name):
         if name not in spec["curves"] and name not in spec["surfaces"]:
             continue
         if held(g):                                     # (Suspend Selected)
+            continue
+        if _unchanged(g, spec):                         # (touched only)
             continue
         if any(bpy.data.objects.get(n) is None for n in [*spec["curves"], spec["surfaces"][0]]):
             continue
@@ -2010,6 +1958,7 @@ class SURFCORE_OT_stitch_seam(bpy.types.Operator):
     def _execute(self, context):
         from . import is_surface, remember_selection
         from .curves import is_sc_curve
+        from .importing import TRIM_KEY
         from .surfedit import COS_KEY
         sel = [o for o in context.selected_objects if not o.get("sc_display")]
         crvs = [o for o in sel if is_sc_curve(o)]
@@ -2041,8 +1990,10 @@ class SURFCORE_OT_stitch_seam(bpy.types.Operator):
             if reopened is not None:
                 plan.append(spec)
                 continue
+            was = {o.name: o.get(TRIM_KEY) for o in [so, *others]}
             try:
                 g, obs, nt = realize(context, spec, chain, so, others=others)
+                _note_made(g, was)
             except (ValueError, ZeroDivisionError, FloatingPointError, np.linalg.LinAlgError) as e:
                 self.report({'WARNING'}, f"Stitch And Seam: {names}: {e}")
                 continue

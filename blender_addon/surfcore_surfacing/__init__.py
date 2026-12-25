@@ -48,6 +48,7 @@ from . import devtable, xsections
 from . import checkmodel
 from . import devmap
 from . import contact
+from . import shadeviews
 from . import borders
 from . import isoparms
 from . import groups
@@ -1836,9 +1837,12 @@ def on_depsgraph_update(scene, depsgraph):
             print(f"surfcore: locator update failed: {e!r}")
         try:
             devmap.changed([o.name for o in changed] + others)       # the deviation map follows its sets
-            contact.changed([o.name for o in changed] + others)      # so does Contact Analysis
         except Exception as e:
             print(f"surfcore: deviation map update failed: {e!r}")
+    try:                                      # so does Contact Analysis (a deleted object changes the picture too)
+        contact.changed([o.name for o in changed] + others)
+    except Exception as e:
+        print(f"surfcore: contact analysis update failed: {e!r}")
     try:                                      # the Deviation Table shows the picked locator, measured again just now
         devtable.follow(bpy.context)
     except Exception as e:
@@ -2900,6 +2904,7 @@ def register():
     devtable.register()
     checkmodel.register()
     devmap.register()
+    shadeviews.register()
     contact.register()
     borders.register()
     isoparms.register()
@@ -2988,6 +2993,7 @@ def unregister():
     borders.unregister()
     visualclip.unregister()
     contact.unregister()
+    shadeviews.unregister()
     devmap.unregister()
     checkmodel.unregister()
     devtable.unregister()

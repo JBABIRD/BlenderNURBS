@@ -790,7 +790,9 @@ def _run_on(op, context, orig, idname, data):
         error = f"differs in {error}" if error else ""
     gone = list(data.get("gone", []))
     if data["first"] and not error:                     # pieces the user has deleted since: they stay deleted
-        gone = [_piece(link_of(o)[1]) for o in left]
+        # (an Offset from before its original was cut at creases is one object: the other sides are new, not deleted)
+        whole = not any("creases" in link_of(o)[1] for o in olds)
+        gone = [_piece(link_of(o)[1]) for o in left if not (whole and "creases" in link_of(o)[1])]
     if error or data["first"]:
         _remove(news)
         _restore_all(context, keep, data["first"])

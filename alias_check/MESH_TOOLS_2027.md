@@ -413,3 +413,20 @@ height difference over +-0.6 mm, a number without a known origin, so not built. 
 random with 318 seeds); point to plane shares. "Do not change" at 100 %: five steps with the pairs within mean + 2 x deviation, computed twice, 0.029 mm, but the same rule is
 0.7 to 2.3 mm off elsewhere. On scan 2 Alias seems to leave out the rim next to the lifted part; pairs whose normals differ by more than 30 degrees left out: 0.134,
 0.057, 0.056 mm (now 0.146, 0.079, 0.077), not built (a box's edges have such normals). What would tell: By percentage 100, "Do not change", one Go on the clean scan.
+
+## Mesh Positioning, solved (2026-12-25; `mesh_positioning_plate_2027.json`, smoke checks "Mesh Positioning plate" and "Mesh Positioning Alias")
+
+20 scans recorded in Alias 2027.1: small level triangles, each at its own height, over a flat plate; Match Region, Translate Only along Z, defaults, one Go. The shift is the mean height of the points that count, so it tells
+which ones do: always exactly the k lowest of 200.
+
+- **Sample Density Automatic takes 200 vertices**, numbers ceil(i N / 200), i = 0 .. 199 (scans of 600 to 3000 vertices).
+- **One Go is up to 5 steps** (Iterations). Each step: pair every sample with the closest place from where the scan is now; leave out pairs whose normals differ too much; of the rest keep those with a **distance up to 2.5 x the
+  mean distance** (of all of the rest, also those left out one step before); make the best rigid move of the kept pairs, all counting alike; stop when no kept pair is farther apart than Acceptable Distance (1 mm).
+- All 20 plate scans within 0.0002 mm in Surfcore (the rule alone: 4e-15). Only 2.500 to 2.501 gives all 20; 4 steps give 14, 6 steps 14. Doubled heights give the doubled shift, the order of the points does not matter.
+- **The real scan with 24 % lifted points: all three Go's exact** (every vertex within 0.001 mm; before 0.15, 0.08, 0.08 mm). There the normals matter: the lifted part's steep rim is left out first, which lowers the mean.
+  The normals are the vertices' own, the triangles weighing by their area. Any limit from 40.5 to 49.5 degrees gives Alias' result; 45 is taken.
+- By percentage 100 with "Do not change": exact with any limit from 24 to 38.5 degrees instead (one limit for both was not found).
+
+Open: the first scan (1271 vertices) is 0.012, 0.029, 0.038 mm off, 0.09 with Acceptable Distance 0.1, although all of its pairs count at the first Go: probably another sample there. Increase Overlap by Sliding "Low" by percentage (0.03 mm).
+How it stops is inferred: "when the kept pairs no longer change" fits all recordings too. Scans that lie on the destination in more than half of their points but for a slide: Surfcore's own exception (all pairs count).
+How it was recorded: `alias_api.execute("MeshAlignment")`, the scan and the plate picked by boxes in the view (picks over the API are ignored while it waits), Go, Match Region, Translate only, Go; `alias_api.execute("Object")` ends the tool.

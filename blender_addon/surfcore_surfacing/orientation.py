@@ -20,6 +20,8 @@ import json
 
 import bpy
 
+from . import shadeviews
+
 MAT_NAME = "Surfcore Orientation"
 VIEW_KEY = "sc_orient_view"
 BACK = {"GEOMETRIC": (0.523, 0.06, 0.06),      # Alias: x (0.75, 0.27, 0.27) in display values, here in linear light
@@ -177,7 +179,7 @@ def _set_views(scene, on):
             return
         saved = {}
         for area, sp in _views():
-            saved[str(area.as_pointer())] = sp.shading.type
+            saved[shadeviews.key(area)] = sp.shading.type
             if sp.shading.type in ('SOLID', 'WIREFRAME'):
                 sp.shading.type = 'MATERIAL'
         scene[VIEW_KEY] = json.dumps(saved)
@@ -186,8 +188,7 @@ def _set_views(scene, on):
         saved = json.loads(scene.get(VIEW_KEY, "{}"))
     except ValueError:
         saved = {}
-    for area, sp in _views():
-        old = saved.get(str(area.as_pointer()))
+    for sp, old in shadeviews.own(saved, _views(), shadeviews.material):
         if old is not None:
             try:
                 sp.shading.type = old

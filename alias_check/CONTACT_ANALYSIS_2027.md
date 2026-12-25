@@ -16,7 +16,22 @@
 - Inward bends of 0.5 to 0.9 degrees: red (the sphere fits, overlap up to 0.012 mm); 1.5 to 10 degrees: patches of red, green and blue-gray without a rule; 60: blue-gray.
 
 Surfcore since then: angle default 0.2 degrees (was 0), an overlap up to 0.01 mm fits; every display point is measured, not only Alias' few.
-Not recorded: Radius on meshes, Alias' colours of trimmed surfaces.
+Not recorded: Alias' colours of trimmed surfaces.
+
+## Radius on meshes (2026-12-25; `contact_mesh_radius_2027.json`, smoke check "Contact Analysis mesh radius"): solved
+
+Four runs on two bumpy meshes seen from above (441 points in a regular net with Radius 45, 60, 85; 289 points, irregular triangles, Radius 60), every point red or not:
+
+- **An inner point** is red where its larger principal curvature k reaches 1 / Radius: k = H + sqrt(max(H^2 - K, 0)), H = |sum of cot weights x sides| / (4 A), K = (2 pi - angles) / A,
+  A the **mixed Voronoi area** (Meyer, Desbrun, Schroeder, Barr 2002). Not signed: hills and hollows alike.
+- **A border point** takes the mean k of its inner neighbours; a corner without one is never red.
+- 1589 of 1589 readable points, the constant exactly 1. Tried and wrong: a third of the triangles as the area (35 of 1308 inner points wrong), the area by Voronoi alone (12), bends over the sides, normals' change, border points
+  by the largest, nearest or median neighbour.
+- So a mesh of a cylinder is red (r 40 with Radius 60), and a sharp bend is red along it: 5 and 30 degrees over triangles of 2.5 mm; how sharp counts by the triangles' size.
+- **All red is no result**: a mesh that has not been analysed yet is shown red while the tool is open.
+- The first Go on objects that already carry colours asks "Existing contact analysis results on the selected nodes will be deleted. Proceed?".
+
+Surfcore measures the same (meshcore.curvature; 980 000 triangles in 0.8 s), on the mesh as shown with its modifiers.
 
 ## First recordings (2026-12-22), explained by the above
 
@@ -42,3 +57,5 @@ So far as if the ceiling blocked a point when it lies inside the cylinder of rad
 So small or thin parts do not block at all; neither a solid cylinder nor rays along the normal from a ring of radius R explain
 both. Alias' rule is open (perhaps the obstacle's size against the sphere, or its own triangulation's vertices / triangles in some
 test). Not recorded: Radius (red), the angle tolerance, meshes, other normals.
+
+Next to record: a trimmed floor and a trimmed ceiling (does the part cut away still block, are the trim's border points looked at).

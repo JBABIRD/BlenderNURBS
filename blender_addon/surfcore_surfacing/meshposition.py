@@ -2,6 +2,7 @@
 """Mesh Positioning: a scanned mesh moved onto destination meshes or surfaces (Alias 2027's help page: Transform Mode,
 Translate Direction, Rotational Axis, pivot constraints, Feature Points, deviation statistics). `position_mesh` and
 `fit_points` need no window; the points are clicked in the view in the step `SURFCORE_OT_mesh_position_points`."""
+import contextlib
 import json
 import math
 
@@ -9,21 +10,18 @@ import bpy
 import numpy as np
 from bpy.props import BoolProperty, BoolVectorProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 
+from . import meshcore as mc
 from .meshselect import _RegionStep, _Step, start_in_view, store
 
 
 def region_verts(me):
     """Vertex indices of the faces selected in the mesh (Edit Mode, or Mesh Subset's Keep Region), or all of them."""
-    n = len(me.polygons)
-    sel = np.zeros(n, bool)
-    if n:
-        me.polygons.foreach_get("select", sel)
-    if not sel.any() or sel.all():
+    sel = mc.picked_faces(me)
+    if sel is None:
         return np.arange(len(me.vertices))
-    start, total = np.zeros(n, np.int64), np.zeros(n, np.int64)
-    me.polygons.foreach_get("loop_start", start)
+    total = np.zeros(len(sel), np.int32)
     me.polygons.foreach_get("loop_total", total)
-    vi = np.zeros(len(me.loops), np.int64)
+    vi = np.zeros(len(me.loops), np.int32)
     me.loops.foreach_get("vertex_index", vi)
     used = np.zeros(len(me.vertices), bool)
     used[vi[np.repeat(sel, total)]] = True            # (polygons lie one after the other in the loops)
@@ -31,73 +29,83 @@ def region_verts(me):
 
 
 def target_tree(obs):
-    """BVH tree (world space) of the destinations: each mesh's selected faces (all when none), a surface's display."""
-    from mathutils.bvhtree import BVHTree
+    """The triangles (meshcore.Tree, world space) of the destinations: each mesh's selected faces (all when none), a surface's display."""
     from . import display_child, is_surface
-    V, F = [], []
+    V, T, F, n, m = [], [], [], 0, 0
     for ob in obs:
         src = display_child(ob) if is_surface(ob) else ob
         if src is None or src.type != 'MESH':
             raise ValueError(f"{ob.name} is not a mesh or a surface")
-        me = src.data
-        if not len(me.polygons):
-            raise ValueError(f"{ob.name} has no faces")
-        sel = [p for p in me.polygons if p.select]
-        polys = sel if sel and len(sel) < len(me.polygons) and src is ob else me.polygons
-        n, M = len(V), src.matrix_world
-        V += [M @ v.co for v in me.vertices]
-        F += [tuple(n + i for i in p.vertices) for p in polys]
-    return BVHTree.FromPolygons(V, F)
+        with mc.shown(src) if src is ob else contextlib.nullcontext(src.data) as me:      # (a display's modifier draws its border only)
+            if not len(me.polygons):
+                raise ValueError(f"{ob.name} has no faces")
+            V.append(mc.world(src, mc.positions(me)))
+            t, f = mc.faces(me, mc.picked_faces(me) if src is ob else None)
+            T.append(t + n)
+            F.append(f + m)
+            n, m = n + len(me.vertices), m + len(me.polygons)
+    return mc.Tree(*(np.concatenate(x) for x in (V, T, F)))
 
 
 def _axes(free):
     return np.eye(3)[:, [i for i, f in enumerate(free) if f]]
 
 
-def _deviations(P, tree):
-    """Closest point, normal there and distance for every point; found mask."""
-    from mathutils import Vector
-    Q, N, ok = np.zeros_like(P), np.zeros_like(P), np.ones(len(P), bool)
-    for i, p in enumerate(P):
-        loc, nrm, _f, _d = tree.find_nearest(Vector(p))
-        if loc is None:
-            ok[i] = False
-        else:
-            Q[i], N[i] = loc, nrm
-    return Q, N, np.linalg.norm(P - Q, axis=1), ok
+def _on_line(P):
+    """Points that lie on a line or on one spot but for the vertices' rounding, exactly on it; others as they are."""
+    c = P.mean(axis=0)
+    w, v = np.linalg.eigh((P - c).T @ (P - c) / len(P))
+    noise = (1e-6 * float(np.abs(P).max())) ** 2
+    if w[1] > noise:
+        return P
+    return c + np.outer((P - c) @ v[:, 2], v[:, 2]) if w[2] > noise else np.tile(c, (len(P), 1))
 
 
-FAR = 3.0               # Closest points: pairs farther apart than this many median distances do not count. Fitted to Alias 2027.1's second and
-#                         third Go on one scan; a second scan with 24 % of its points lifted ruled out 2.4 x the mean (0.15 mm off at the
-#                         first Go, so not Alias' exact rule), alias_check/MESH_TOOLS_2027.md
+# Closest points as Alias 2027.1 (alias_check/MESH_TOOLS_2027.md: 20 scans over a plate and three Go's on a real scan exact)
+AUTO = 200              # Sample Density Automatic: so many points of the scan, evenly over their numbers
+FAR = 2.5               # pairs farther apart than this many mean distances (of all pairs, at every step) do not count
+SLANT = 45.0            # nor pairs whose normals differ by more (recorded: any limit from 40.5 to 49.5 degrees gives Alias' result)
+
+
+def _area_normals(me, co):
+    """Unit normals of a mesh's vertices, its triangles weighing by their area (Blender's weigh by the angle); 0 at a loose vertex."""
+    T = mc.triangles(me)[0]
+    n = np.cross(co[T[:, 1]] - co[T[:, 0]], co[T[:, 2]] - co[T[:, 0]])
+    N = np.stack([np.bincount(T.ravel(), np.repeat(n[:, a], 3), len(co)) for a in range(3)], axis=1)
+    return N / np.maximum(np.linalg.norm(N, axis=1), 1e-300)[:, None]
 
 
 def position_mesh(src, tree, iterations=5, cull_dist=2.0, cull_angle=30.0, translate=(True, True, True),
-                  rotate=(True, True, True), pivot=None, samples_pct=None, acceptable=0.0, closest=False):
+                  rotate=(True, True, True), pivot=None, samples_pct=None, acceptable=0.0, closest=False, start=None):
     """The rigid move (a world matrix) that brings mesh object `src` (its selected faces' vertices, or all) onto the tree,
     point-to-plane ICP: each iteration pairs the samples with their closest destination points, drops pairs further than
     cull_dist x the mean distance and pairs whose normals differ by more than cull_angle (0 turns a cull off), and solves the
     small move; locked axes stay. `pivot`: None, one world point (the rotation's centre) or two (its axis), then nothing is
     translated. `samples_pct`: percent of the vertices (None: up to 3000 of them). It ends early when the mean distance is
-    below `acceptable` (with `closest` the mean of the pairs that count). `closest`: Alias 2027.1's way
+    below `acceptable` (with `closest`: when no pair that counted is farther apart after a step). `closest`: Alias 2027.1's way
     (alias_check/MESH_TOOLS_2027.md): the move that brings the points nearest to their closest points, at least one step, without the
-    pairs farther apart than FAR x the median distance. Returns (matrix, (mean distance before, mean, standard deviation, maximum
-    after), pairs used)."""
+    pairs beyond FAR and SLANT; None samples: AUTO points. `start`: the scan's world matrix to start from (its own). Returns (matrix,
+    (mean distance before, mean, standard deviation, maximum after), pairs used)."""
     from mathutils import Matrix, Vector
-    me = src.data
-    idx = region_verts(me)
-    if not len(me.polygons):
-        raise ValueError(f"{src.name} has no faces")
-    n = min(len(idx), 3000 if samples_pct is None else max(12, int(math.ceil(samples_pct / 100.0 * len(idx)))))
-    if n < len(idx):
+    with mc.shown(src) as me:
+        if not len(me.polygons):
+            raise ValueError(f"{src.name} has no faces")
+        idx = region_verts(me)
+        co, no = mc.positions(me), np.empty(3 * len(me.vertices), np.float32)
+        if closest:
+            no = _area_normals(me, co)
+        else:
+            me.vertices.foreach_get("normal", no)
+    if not np.isfinite(co[idx]).all():
+        raise ValueError(f"{src.name} has a vertex that is not a number")
+    n = min(len(idx), (AUTO if closest else 3000) if samples_pct is None else max(12, int(math.ceil(samples_pct / 100.0 * len(idx)))))
+    if n < len(idx) and closest:
+        idx = idx[-(-np.arange(n, dtype=np.int64) * len(idx) // n)]
+    elif n < len(idx):
         idx = np.random.default_rng(1).choice(idx, n, replace=False)
-    co = np.zeros(3 * len(me.vertices))
-    me.vertices.foreach_get("co", co)
-    M = np.array(src.matrix_world)
-    P0 = co.reshape(-1, 3)[idx] @ M[:3, :3].T + M[:3, 3]
-    if len(me.polygons):
-        me.vertices.foreach_get("normal", co)
-    N0 = co.reshape(-1, 3)[idx] @ np.linalg.pinv(M[:3, :3])
+    M = np.array(src.matrix_world if start is None else start)
+    P0 = co[idx] @ M[:3, :3].T + M[:3, 3]
+    N0 = no.reshape(-1, 3)[idx].astype(float) @ np.linalg.pinv(M[:3, :3])
     N0 /= np.maximum(np.linalg.norm(N0, axis=1), 1e-300)[:, None]
     turn, move = _axes(rotate), _axes(translate)
     c = P0.mean(axis=0)
@@ -110,21 +118,24 @@ def position_mesh(src, tree, iterations=5, cull_dist=2.0, cull_angle=30.0, trans
     total = np.eye(4)
     cos_cut = math.cos(math.radians(cull_angle)) if cull_angle > 0 else -2.0
     k = turn.shape[1]
-    before, used = None, 0
+    before, used, enough = None, 0, False
     for it in range(max(1, iterations) + 1):
         P, N = P0 @ total[:3, :3].T + total[:3, 3], N0 @ total[:3, :3].T
-        Q, NQ, d, ok = _deviations(P, tree)
-        if not ok.any():
-            raise ValueError("the destination has no faces")
-        mean = float(d[ok].mean())
+        Q, NQ, _i = tree.nearest(P)
+        d = np.linalg.norm(P - Q, axis=1)
+        mean = float(d.mean())
         before = mean if before is None else before
-        keep = ok.copy()
-        if closest:                 # (unless nearly all that is left lies on it already: a box slid along its faces)
-            near = ok & (d <= FAR * float(np.median(d[ok])))
-            if d[near].mean() > 0.01 * mean:
-                keep = near
-        # Alias goes one step also where the pairs left out keep the mean of all above the Acceptable Distance
-        enough = float(d[keep].mean()) <= acceptable and it > 0 if closest else mean <= acceptable
+        keep = np.ones(len(d), bool)
+        if closest:
+            cos = np.abs((N * NQ).sum(axis=1))
+            same = (cos >= math.cos(math.radians(SLANT)) - 1e-6) | ~N.any(axis=1)
+            if same.sum() < 3:                              # (no pair has the same direction: the distance alone)
+                same[:] = True
+            near = same & (d <= FAR * float(d[same].mean()) + 1e-300)
+            # (unless nearly all that is left lies on it already: a box slid along its faces)
+            keep = near if near.sum() >= 3 and d[near].mean() > 0.01 * mean else keep
+        else:
+            enough = mean <= acceptable
         if it == max(1, iterations) or enough or k + move.shape[1] == 0:
             break                                       # the last pass only measures
         if cull_dist > 0 and mean > 0:
@@ -132,30 +143,35 @@ def position_mesh(src, tree, iterations=5, cull_dist=2.0, cull_angle=30.0, trans
         if cull_angle > 0:
             keep &= np.abs((N * NQ).sum(axis=1)) >= cos_cut
         used = int(keep.sum())
-        if used < 6:
+        if used < (3 if closest else 6):                    # (a point onto a point holds three directions, onto a plane one)
+            if it == 0:
+                raise ValueError(f"only {used} of the scan's points have a counterpart on the destination")
             break
         at = c if pivot is not None and len(pivot) else total[:3, :3] @ c + total[:3, 3]
         p, q, nq = P[keep], Q[keep], NQ[keep]
-        if closest and k == move.shape[1] == 3:              # (free: the exact turn)
-            a, b = p.mean(axis=0), q.mean(axis=0)
-            U, _s, Vt = np.linalg.svd((p - a).T @ (q - b))
-            step = np.eye(4)
-            step[:3, :3] = Vt.T @ np.diag([1.0, 1.0, np.sign(np.linalg.det(Vt.T @ U.T)) or 1.0]) @ U.T
-            step[:3, 3] = b - step[:3, :3] @ a
+        if closest and k == move.shape[1] == 3:              # (free: the exact turn; all places on one straight border: the smallest)
+            step = fit_points(_on_line(p), _on_line(q))
             total = step @ total
+            enough = np.linalg.norm(p @ step[:3, :3].T + step[:3, 3] - q, axis=1).max() <= acceptable
             continue
         if closest:
+            p0, q0 = p, q
             nq = np.repeat(np.eye(3), len(p), axis=0)
             p, q = np.tile(p, (3, 1)), np.tile(q, (3, 1))
-        A = np.hstack([np.cross(p - at, nq) @ turn, nq @ move])
-        x = np.linalg.lstsq(A, ((q - p) * nq).sum(axis=1), rcond=None)[0]
-        w, t = turn @ x[:k], move @ x[k:]
+        # turns as lengths at the points' mean distance. Along a flat destination nothing holds the scan but the rounding of its
+        # normals: what is under a 10 000th of the strongest hold does not move it
+        size = max(float(np.sqrt(((p - at) ** 2).sum(axis=1).mean())), 1e-300)
+        A = np.hstack([np.cross(p - at, nq) @ turn / size, nq @ move])
+        x = np.linalg.lstsq(A, ((q - p) * nq).sum(axis=1), rcond=None if closest else 1e-4)[0]
+        w, t = turn @ x[:k] / size, move @ x[k:]
         ang = float(np.linalg.norm(w))
         R = np.array(Matrix.Rotation(ang, 3, Vector(w / ang))) if ang > 1e-15 else np.eye(3)
         step = np.eye(4)
         step[:3, :3], step[:3, 3] = R, at + t - R @ at
         total = step @ total
-    return Matrix(total.tolist()), (before, mean, float(d[ok].std()), float(d[ok].max())), used
+        if closest:
+            enough = np.linalg.norm(p0 @ step[:3, :3].T + step[:3, 3] - q0, axis=1).max() <= acceptable
+    return Matrix(total.tolist()), (before, mean, float(d.std()), float(d.max())), used
 
 
 def fit_points(A, B):
@@ -184,6 +200,33 @@ def fit_points(A, B):
     M = np.eye(4)
     M[:3, :3], M[:3, 3] = R, b - R @ a
     return M
+
+
+def put(context, ob, W):
+    """Give an object the world matrix W, a rigid move away from the one it has. Under a parent that is scaled unevenly and turned its
+    own place, turn and scale cannot hold every such move: then the move goes into its parent inverse. False: something holds it (a
+    constraint, a driver, an animation)."""
+    from mathutils import Matrix
+    context.view_layer.update()
+    was, inverse, basis = (m.copy() for m in (ob.matrix_world, ob.matrix_parent_inverse, ob.matrix_basis))
+    far = max(abs(x) for m in (W, was, ob.parent.matrix_world if ob.parent else W) for x in m.translation)
+
+    def there(tol):
+        context.view_layer.update()
+        E = np.abs(np.array(ob.matrix_world) - np.array(W))
+        return E[:3, :3].max() <= tol * np.abs(np.array(W)[:3, :3]).max() and E[:3, 3].max() <= tol * far
+    ob.matrix_world = W
+    if there(1e-5):
+        return True
+    if ob.parent is not None and abs(basis.determinant()) > 0.0 and abs(was.determinant()) > 0.0:
+        ob.matrix_basis = basis
+        I, B, A, Z = (np.array(m, float) for m in (inverse, basis, was, W))       # A = parent I B, wanted: Z = parent I' B
+        ob.matrix_parent_inverse = Matrix((I @ B @ np.linalg.solve(A, Z) @ np.linalg.inv(B)).tolist())
+        if there(1e-4):
+            return True
+    ob.matrix_parent_inverse, ob.matrix_basis = inverse, basis
+    context.view_layer.update()
+    return False
 
 
 def picked_scan(context):
@@ -215,16 +258,16 @@ class SURFCORE_OT_mesh_positioning(bpy.types.Operator):
     rotation_axis: EnumProperty(name="Rotational Axis", default="FREE", items=[
         ("X", "X", ""), ("Y", "Y", ""), ("Z", "Z", ""), ("FREE", "Free", "Round all three axes")])
     fit: EnumProperty(name="Fit", default="CLOSEST", items=[
-        ("CLOSEST", "Closest points", "Alias: steps onto the closest places until the average deviation is below the Acceptable Distance; "
+        ("CLOSEST", "Closest points", "Alias: steps onto the closest places until no pair that counts is farther apart than the Acceptable Distance; "
                                       "run it again to go on"),
         ("PLANE", "Tangent planes", "Goes all the way in a few iterations, also along the surface, and can leave places that do not "
                                     "match out (Cull)")])
     iterations: IntProperty(name="Iterations", default=5, min=1, max=200, description="Alias: 5")
     acceptable: FloatProperty(name="Acceptable Distance", default=0.001, min=0.0, unit='LENGTH', precision=4,
-                              description="Closest points: ends after the first step that brings the average deviation below it "
+                              description="Closest points: ends after the first step that brings every pair that counts below it "
                                           "(Alias: 1 mm); smaller goes on")
     sampling: EnumProperty(name="Sample density", default="AUTO", items=[
-        ("AUTO", "Automatic", "Up to 3000 vertices"), ("PERCENT", "By percentage", "")])
+        ("AUTO", "Automatic", "200 vertices as Alias (Tangent planes: up to 3000)"), ("PERCENT", "By percentage", "")])
     sampling_percent: FloatProperty(name="Percentage of vertices", default=1.0, min=0.01, max=100.0, subtype='PERCENTAGE',
                                     description="Share of the region's vertices used (Alias: 1)")
     cull_by_distance: BoolProperty(name="Cull by Mean Distance", default=True)
@@ -279,11 +322,11 @@ class SURFCORE_OT_mesh_positioning(bpy.types.Operator):
             self.report({'INFO'}, "Mesh Positioning: pick the scanned mesh, then the destination meshes or surfaces")
             return {'CANCELLED'}
         pts = json.loads(self.points) if self.points else {}
-        if self.method == "POINTS" and not pts and start_in_view(
-                bpy.ops.surfcore.mesh_position_points, scan=src.name, dests=json.dumps([o.name for o in dests])):
+        step = {"scan": src.name, "dests": json.dumps([o.name for o in dests]), "options": json.dumps(
+            {p: list(getattr(self, p)) if p == "translate" else getattr(self, p) for p in OPTIONS})}
+        if self.method == "POINTS" and not pts and start_in_view(bpy.ops.surfcore.mesh_position_points, **step):
             return {'FINISHED'}
-        if self.method == "REGION" and not pts and not self.region_done and start_in_view(
-                bpy.ops.surfcore.mesh_position_region, scan=src.name, dests=json.dumps([o.name for o in dests])):
+        if self.method == "REGION" and not pts and not self.region_done and start_in_view(bpy.ops.surfcore.mesh_position_region, **step):
             return {'FINISHED'}
         pivot = pts.get("pivot") or None
         mode = "ROTATE" if pivot else self.transform_mode             # Alias sets Rotate Only with a pivot
@@ -296,20 +339,18 @@ class SURFCORE_OT_mesh_positioning(bpy.types.Operator):
             move = Matrix.Identity(4)
             if pts.get("mesh") or pts.get("dest"):
                 move = Matrix(fit_points(pts.get("mesh", []), pts.get("dest", [])).tolist())
-            src.matrix_world = move @ old
             M, (a, mean, dev, top), used = position_mesh(
                 src, tree, 1 if pts.get("mesh") else self.iterations,
                 self.cull_distance_factor if self.cull_by_distance and not near else 0.0,
                 self.cull_angle if self.cull_by_angle and not near else 0.0,
                 tuple(self.translate) if mode != "ROTATE" and not pts.get("mesh") else (False,) * 3,
                 tuple(self.rotation_axis in {"FREE", x} and turn and not pts.get("mesh") for x in "XYZ"), pivot,
-                self.sampling_percent if self.sampling == "PERCENT" else None, self.acceptable if near else 0.0, near)
+                self.sampling_percent if self.sampling == "PERCENT" else None, self.acceptable if near else 0.0, near, move @ old)
+            if not put(context, src, M @ move @ old):
+                raise ValueError(f"{src.name} is held by a constraint, a driver or an animation")
         except ValueError as e:
-            src.matrix_world = old                        # (the points had moved it already)
             self.report({'WARNING'}, f"Mesh Positioning: {e}")
             return {'CANCELLED'}
-        src.matrix_world = M @ src.matrix_world
-        context.view_layer.update()
         if self.show_map:
             from . import devmap
             devmap.show(context.scene, [src.name], [o.name for o in dests], self.map_region)
@@ -322,6 +363,10 @@ class SURFCORE_OT_mesh_positioning(bpy.types.Operator):
         return {'FINISHED'}
 
 
+OPTIONS = ("method", "transform_mode", "translate", "rotation_axis", "fit", "iterations", "acceptable", "sampling", "sampling_percent",
+           "cull_by_distance", "cull_distance_factor", "cull_by_angle", "cull_angle", "show_map", "map_region")      # a step's Go runs with them
+
+
 class SURFCORE_OT_mesh_position_points(_Step, bpy.types.Operator):
     """Mesh Positioning, the points: click matching points on the scan and on the destination, or a pivot, then Go"""
     bl_idname = "surfcore.mesh_position_points"
@@ -329,8 +374,10 @@ class SURFCORE_OT_mesh_position_points(_Step, bpy.types.Operator):
     bl_options = {'INTERNAL'}
     scan: StringProperty()
     dests: StringProperty()
+    options: StringProperty(default="{}")
 
     def invoke(self, context, event):
+        self.tree = None
         self.stage, self.pts = "mesh", {"mesh": [], "dest": [], "pivot": []}
         return self.begin(context)
 
@@ -376,7 +423,9 @@ class SURFCORE_OT_mesh_position_points(_Step, bpy.types.Operator):
         from .prompts import _repick
         _repick(context, [src] + obs)
         before = src.matrix_world.copy()
-        bpy.ops.surfcore.mesh_positioning('EXEC_DEFAULT', points=json.dumps({k: v for k, v in self.pts.items() if v}))
+        options = {**json.loads(self.options), "points": json.dumps({k: v for k, v in self.pts.items() if v})}
+        if bpy.ops.surfcore.mesh_positioning('EXEC_DEFAULT', **options) != {'FINISHED'}:
+            return
         bpy.ops.ed.undo_push(message="Mesh Positioning")
         move = src.matrix_world @ before.inverted()             # the points on the scan go along
         from mathutils import Vector
@@ -405,10 +454,13 @@ class SURFCORE_OT_mesh_position_points(_Step, bpy.types.Operator):
             return None if h is None else list(h[1])
         from . import viewmath as view3d_utils
         rv = self.area.spaces.active.region_3d
-        tree = target_tree([o for o in (bpy.data.objects.get(n) for n in json.loads(self.dests)) if o is not None])
-        loc = tree.ray_cast(view3d_utils.region_2d_to_origin_3d(self.region, rv, mouse),
-                            view3d_utils.region_2d_to_vector_3d(self.region, rv, mouse))[0]
-        return None if loc is None else list(loc)
+        obs = [o for o in (bpy.data.objects.get(n) for n in json.loads(self.dests)) if o is not None]
+        now = [(o.name, len(o.data.vertices), [list(r) for r in o.matrix_world]) for o in obs]
+        if self.tree is None or self.tree[0] != now:                # (kept from click to click: seconds on a large scan)
+            self.tree = now, target_tree(obs)
+        o, d = (np.array(f(self.region, rv, mouse)) for f in (view3d_utils.region_2d_to_origin_3d, view3d_utils.region_2d_to_vector_3d))
+        i, t = self.tree[1].rays([o], [d])
+        return None if i[0] < 0 else (o + t[0] * d).tolist()
 
     def draw_2d(self, sh):
         import blf
@@ -441,6 +493,7 @@ class SURFCORE_OT_mesh_position_region(_RegionStep, bpy.types.Operator):
     TITLE, GO, MODES = "Mesh Positioning", ("Go",), ("LASSO", "BRUSH", "ANGLE")
     scan: StringProperty()
     dests: StringProperty()
+    options: StringProperty(default="{}")
 
     def invoke(self, context, event):
         return self.begin(context)
@@ -456,7 +509,7 @@ class SURFCORE_OT_mesh_position_region(_RegionStep, bpy.types.Operator):
         store(src, faces if faces.any() else np.ones(len(faces), bool))        # nothing picked: the whole mesh, as Alias
         from .prompts import _repick
         _repick(context, [src] + obs)
-        bpy.ops.surfcore.mesh_positioning('EXEC_DEFAULT', method='REGION', region_done=True)
+        bpy.ops.surfcore.mesh_positioning('EXEC_DEFAULT', **{**json.loads(self.options), "method": 'REGION'}, region_done=True)
         bpy.ops.ed.undo_push(message="Mesh Positioning")
         return {'FINISHED'}
 

@@ -1,18 +1,18 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 310 in all, as of **v0.466.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 310 in all, as of **v0.467.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
-| 🟢 | Built and checked | 299 |
-| 🟩 | Prototype, smoke-tested | 11 |
+| 🟢 | Built and checked | 300 |
+| 🟩 | Prototype, smoke-tested | 10 |
 | 🟨 | Built, not in the catalogue | 0 |
 | 🟧 | Partly built | 0 |
 | 🟥 | Not built | 0 |
 
-236 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
+237 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
 Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Subdivision](#subdivision) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate) · [Menus](#menus)
 
@@ -309,7 +309,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Combine Surfaces | 0.423.0 | [COMBINE_SURFACES_2027.md](../alias_check/COMBINE_SURFACES_2027.md) | Combine Surfaces (v0.43.0): surfaces meeting edge to edge in a grid (any orientations) become one surface: each piece's own parameters are mapped into its cell (chord-length cell sizes) and fitted, as few spans as the tolerance (0.1 mm) allows (since v0.184.0 only with Spans: ... |
 | 🟢 | Ball Corner | 0.450.0 | [BALL_CORNER_2027.md](../alias_check/BALL_CORNER_2027.md) | Ball Corner (v0.212.0 as Alias 2027.1, alias_check/BALL_CORNER_2027.md): three fillets meeting in a corner and the primary surface: one degree 5 x 5 surface (V 1 span), tangent to all four, the two fillets along the primary and the primary trimmed, Lock / Start / End Edge ... |
 | 🟢 | Corner Blend | 0.443.0 | [CORNER_BLEND_2027.md](../alias_check/CORNER_BLEND_2027.md) | Corner Blend (v0.416.0, cornerblend.py, as Alias 2027.1, 2026-12-16, alias_check/CORNER_BLEND_2027.md; it ran the three-patch Corner Fill before, which stays as the operator surfcore.corner_fill): pick three blend surfaces that run into each other in a corner (trimmed or ... |
-| 🟢 | Stitch And Seam | 0.452.0 | [STITCH_SEAM_2027.md](../alias_check/STITCH_SEAM_2027.md) | Stitch And Seam (v0.137.0, stitchseam.py; Alias' option defaults: French seam, Seam Offset 10 mm, Seam Depth 1 mm, Seam Shape 1, Gap 0, Flow Extend at both ends, Bulge A/B 1 mm, Groove A/B 2 mm, Stitches A/B diameter 1, length 10, spacing 1 mm, Tautness 0.5, Quick Stitch, ... |
+| 🟢 | Stitch And Seam | 0.467.0 | [STITCH_SEAM_2027.md](../alias_check/STITCH_SEAM_2027.md) | Stitch And Seam (v0.137.0, stitchseam.py; Alias' option defaults: French seam, Seam Offset 10 mm, Seam Depth 1 mm, Seam Shape 1, Gap 0, Flow Extend at both ends, Bulge A/B 1 mm, Groove A/B 2 mm, Stitches A/B diameter 1, length 10, spacing 1 mm, Tautness 0.5, Quick Stitch, ... |
 | 🟢 | Surface From Mesh | 0.431.0 | [SURFACE_FROM_MESH_2027.md](../alias_check/SURFACE_FROM_MESH_2027.md) | Surface From Mesh (v0.417.0 as Alias 2027.1, alias_check/SURFACE_FROM_MESH_2027.md): Alias' creation modes Simple surface, Match mesh boundaries and Theoretical surface: one untrimmed patch, U / V Degree 3 / 3, one span; Smooth with Alias' factor (its rule found, within 0.003 ... |
 | 🟢 | Surface From Subdiv |  | [SURFACE_FROM_SUBDIV_2027.md](../alias_check/SURFACE_FROM_SUBDIV_2027.md) | Surface From Subdiv (Alias SubdivToNurbs; subdsurf.py, subdnurbs.py; user request 2026-12-23, first step of docs/hybrid_subd_nurbs_plan.md). Compared with Alias 2027.1 (2026-12-24, alias_check/SURFACE_FROM_SUBDIV_2027.md): one surface per face as Alias (new option One Surface ... |
 | 🟩 | Settle Area |  |  | Settle Area (Surfcore's own, no Alias tool; subdsettle.py; second step of docs/hybrid_subd_nurbs_plan.md): the faces selected in Edit Mode (Object Mode: the whole mesh) become NURBS surfaces and leave the subdivision display; the cage stays whole, so the rest keeps its shape. ... |
@@ -396,7 +396,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Mesh Offset | 0.417.0 | [MESH_TOOLS_2027.md](../alias_check/MESH_TOOLS_2027.md) | Mesh Offset (v0.417.0 as Alias 2027.1, alias_check/MESH_TOOLS_2027.md): Solid (default) or Offset, 10 mm, to the side the triangles face away from, along Alias' vertex normals (found exactly: every vertex within 0.0001 mm). Smoke test. |
 | 🟢 | Mesh Stitch | 0.452.0 | [MESH_TOOLS_2027.md](../alias_check/MESH_TOOLS_2027.md) | Mesh Stitch (v0.418.0 as Alias 2027.1, alias_check/MESH_TOOLS_2027.md): 0.5 mm, vertices welded onto the earlier border or put into the edge opposite; Alias' counts on both test meshes, one vertex elsewhere on the same straight border. All borders at once. Smoke test. ... |
 | 🟢 | Reverse Mesh Orientation | 0.418.0 | [MESH_TOOLS_2027.md](../alias_check/MESH_TOOLS_2027.md) | Reverse Mesh Orientation (v0.418.0 as Alias 2027.1, alias_check/MESH_TOOLS_2027.md): the mesh, or Reverse Component: the parts with selected faces. Smoke test. |
-| 🟩 | Mesh Positioning | 0.435.0 |  | Mesh Positioning (v0.142.0, meshtools.py; Alias: MeshAlignment; tool clip: "Aligns a scanned source mesh (from some area of an object) to a destination mesh (or surface) by specifying regions where the data matches on both. This is useful for updating a digital model based on ... |
+| 🟢 | Mesh Positioning | 0.467.0 | [MESH_TOOLS_2027.md](../alias_check/MESH_TOOLS_2027.md) | Mesh Positioning (v0.142.0, meshtools.py; Alias: MeshAlignment; tool clip: "Aligns a scanned source mesh (from some area of an object) to a destination mesh (or surface) by specifying regions where the data matches on both. This is useful for updating a digital model based on ... |
 | 🟢 | Mesh Edge Reconstruct | 0.435.0 |  | Mesh Edge Reconstruct (v0.142.0, meshtools.py; Alias: MeshSharpen; tool clip: "Creates clean sharp edges over areas of high curvature in a mesh, or reconstructs the edge where two meshes meet, or the edge where a mesh meet one or more surfaces. The edges on the mesh(es) are ... |
 | 🟩 | Mesh Patch | 0.434.0 |  | Mesh Patch (v0.142.0, meshtools.py; Alias' tool clip: "Fills holes in meshes while recognizing the curvature characteristics of the surrounding area. As with the Mesh Hole Fill tool, the boundary must be a closed region"; options from Alias' prefs: Tessellation Size 1 mm, ... |
 
@@ -468,7 +468,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Mass Properties | 0.450.0 | [MINMAX_CURVATURE_2027.md](../alias_check/MINMAX_CURVATURE_2027.md) | Min/Max Curvature and Mass Properties (v0.36.0; v0.304.0 as Alias 2027.1, alias_check/MINMAX_CURVATURE_2027.md, MASS_PROPERTIES_2027.md; test surfaces a Bezier dome, a base plane closing it and a saddle). Mass Properties: Area (trimmed), Volume and Centroid as Alias' Mass ... |
 | 🟢 | Check Model | 0.316.0 |  | Check Model: v0.314.0 (2026-12-13, checkmodel.py; rebuilt from Alias 2027's help page and its saved defaults, prefs ModelCheckCmd, lengths there in cm); v0.316.0 compared in Alias 2027.1's UI (2026-12-13, the smoke test's surfaces built in Alias over its API, Check Model run ... |
 | 🟢 | Deviation Map | 0.431.0 |  | Deviation Map: v0.315.0 (2026-12-13, devmap.py; rebuilt from Alias 2027's help page and saved defaults, prefs DeviationMap, lengths there in cm); v0.316.0 compared in Alias 2027.1's UI (2026-12-13: plates built over the API, Deviation Map run with its Accept / Surfaces / Go ... |
-| 🟢 | Contact Analysis | 0.452.0 | [CONTACT_ANALYSIS_2027.md](../alias_check/CONTACT_ANALYSIS_2027.md) | Contact Analysis (v0.444.0, 2026-12-21, contact.py; palette Evaluate after Deviation Map; Alias' help 2010 .. 2015, EvaluateContactanalysis): "examine a collection of surfaces for potential impact points with a head (represented by a sphere)": a diagnostic shade on the picked ... |
+| 🟢 | Contact Analysis | 0.467.0 | [CONTACT_ANALYSIS_2027.md](../alias_check/CONTACT_ANALYSIS_2027.md) | Contact Analysis (v0.444.0, 2026-12-21, contact.py; palette Evaluate after Deviation Map; Alias' help 2010 .. 2015, EvaluateContactanalysis): "examine a collection of surfaces for potential impact points with a head (represented by a sphere)": a diagnostic shade on the picked ... |
 | 🟢 | Dynamic Measurement | 0.395.0 | [DYNAMIC_MEASUREMENT_2027.md](../alias_check/DYNAMIC_MEASUREMENT_2027.md) | Dynamic Measurement (v0.148.0, dynmeasure.py, palette Evaluate; v0.303.0 rebuilt after Alias 2027.1, alias_check/DYNAMIC_MEASUREMENT_2027.md; Alias' tool clip: "Quickly measures distances. It is especially useful on shaded models during design reviews"): as in Alias, a click ... |
 | 🟢 | Visual Clip | 0.317.0 |  | Visual Clip (v0.146.0, visualclip.py, palette Evaluate; Alias' tool clip: "Lets you visually clip the wireframe and shaded model, leaving the sections visible"). v0.317.0 compared in Alias 2027.1 (2026-12-13): Visual Clip is a group of Alias' Dynamic Section Control (Visual ... |
 | 🟢 | Random Color | 0.304.0 | [MULTI_COLOR_2027.md](../alias_check/MULTI_COLOR_2027.md) | Diagnostic Shade > Random Color (v0.128.0, alias_check/MULTI_COLOR_2027.md; palette Evaluate > Random Color): every surface in a colour of its own, Color Saturation 0.8 as Alias. v0.304.0, checked in Alias 2027.1 (2026-12-13, three surfaces): every surface's saturation ... |

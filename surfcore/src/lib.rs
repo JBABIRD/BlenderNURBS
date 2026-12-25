@@ -42,6 +42,7 @@ pub mod par;
 pub mod shell_topology;
 pub mod step_read;
 pub mod step_write;
+pub mod stitch_caps;
 pub mod stored;
 pub mod surface;
 pub mod surfaces;
