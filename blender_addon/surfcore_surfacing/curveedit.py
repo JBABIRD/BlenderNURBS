@@ -3032,10 +3032,11 @@ def start_smooth_later(names):
 
 
 class SURFCORE_OT_curve_fit(bpy.types.Operator):
-    """Fit Curve: one smooth curve through picked curves or the vertices of a picked mesh, by Alias' fitter. As Alias'
+    """Fit Curve: a smooth curve along each picked curve, or through the vertices of a picked mesh, by Alias' fitter. As Alias'
     control window: Curve Name, Curvature (a curvature comb locator on the new curve, off), Deviation (a locator at
-    the largest distance from the source, on), Degree 3, Spans 1, Create History (on); Start / End fit a part of a
-    single picked curve (Alias drags arrow manipulators at the fit's ends; run the tool again for the next part)"""
+    the largest distance from the source, on), Degree 3, Spans 1, Create History (on); Start / End fit a part of the
+    picked curves (Alias drags arrow manipulators at the fit's ends; run the tool again for the next part). Surfcore's own,
+    not in Alias: Join Curves, one curve through all picked ones"""
     bl_idname = "surfcore.curve_fit"
     bl_label = "Fit Curve"
     bl_options = {'REGISTER', 'UNDO'}
@@ -3049,10 +3050,13 @@ class SURFCORE_OT_curve_fit(bpy.types.Operator):
     spans: IntProperty(name="Spans", default=1, min=1, max=200)  # Alias: degree 3, 1 span
     history: BoolProperty(name="Create History", default=True,
                           description="The fit follows when the picked curves change (Alias default; not for meshes)")
+    join: BoolProperty(name="Join Curves", default=False,
+                       description="One curve through all picked curves, end to end in the order of the picks (not in Alias, "
+                                   "where every picked curve gets its own fit)")
     start: FloatProperty(name="Start", default=0.0, min=0.0, max=1.0, precision=4, subtype='FACTOR',
-                         description="Fit from here on a single picked curve (fraction of its parameter range)")
+                         description="Fit from here on each picked curve (fraction of its parameter range; not with Join Curves)")
     end: FloatProperty(name="End", default=1.0, min=0.0, max=1.0, precision=4, subtype='FACTOR',
-                       description="Fit up to here on a single picked curve (fraction of its parameter range)")
+                       description="Fit up to here on each picked curve (fraction of its parameter range; not with Join Curves)")
 
     def draw(self, context):
         L = self.layout
@@ -3062,7 +3066,9 @@ class SURFCORE_OT_curve_fit(bpy.types.Operator):
         L.prop(self, "degree")
         L.prop(self, "spans")
         L.prop(self, "history")
+        L.prop(self, "join")
         col = L.column(align=True)
+        col.active = not self.join
         col.prop(self, "start")
         col.prop(self, "end")
 
@@ -3075,22 +3081,35 @@ class SURFCORE_OT_curve_fit(bpy.types.Operator):
         name = self.curve_name.strip() or "fit_curve"
         if cs:
             t0, t1 = sorted((self.start, self.end))
-            if len(cs) == 1 and t1 - t0 < 1e-6:
+            runs = [cs] if self.join else [[o] for o in cs]     # Alias: each picked curve gets its own fit
+            if len(runs[0]) == 1 and t1 - t0 < 1e-6:
                 self.report({'INFO'}, "Fit Curve: Start and End are the same")
                 return {'CANCELLED'}
-            try:
-                c, dev = fit_from_curves(cs, self.degree, self.spans, (t0, t1))
-            except (ValueError, np.linalg.LinAlgError) as e:
-                self.report({'WARNING'}, str(e))
+            fits, bad = [], []
+            for run in runs:
+                try:
+                    fits.append((run, *fit_from_curves(run, self.degree, self.spans, (t0, t1))))
+                except (ValueError, np.linalg.LinAlgError) as e:
+                    bad.append(f"{run[0].name}: {e}" if len(runs) > 1 else str(e))
+            obs = []
+            for run, c, _dev in fits:
+                ob = new_curve(context, name, c)
+                if self.history:
+                    ob[BUILD_KEY] = json.dumps({"tool": "FIT", "curves": [o.name for o in run], "degree": self.degree,
+                                                "spans": self.spans, "range": [t0, t1]})
+                fit_locators(context, ob, run, (t0, t1) if len(run) == 1 else (0.0, 1.0), self.deviation, self.curvature)
+                obs.append(ob)
+            if not obs:
+                self.report({'WARNING'}, "Fit Curve: " + "; ".join(bad[:3]))
                 return {'CANCELLED'}
-            ob = new_curve(context, name, c)
-            if self.history:
-                ob[BUILD_KEY] = json.dumps({"tool": "FIT", "curves": [o.name for o in cs], "degree": self.degree,
-                                            "spans": self.spans, "range": [t0, t1]})
-            fit_locators(context, ob, cs, (t0, t1) if len(cs) == 1 else (0.0, 1.0), self.deviation, self.curvature)
-            _select(context, [ob])
-            self.report({'INFO'}, f"Fit Curve: degree {self.degree}, {self.spans} span(s), "
-                                  f"max={dev * mm_per_unit(context.scene):.4f} mm" + (", history" if self.history else ""))
+            _select(context, obs)
+            dev = max(f[2] for f in fits) * mm_per_unit(context.scene)
+            text = ("Fit Curve: " + (f"{len(obs)} curves, " if len(obs) > 1 else "") + f"degree {self.degree}, {self.spans} span(s), "
+                    f"max={dev:.4f} mm" + (", history" if self.history else ""))
+            if bad:
+                self.report({'WARNING'}, f"{text}; no fit for {'; '.join(bad[:3])}")
+            else:
+                self.report({'INFO'}, text)
             return {'FINISHED'}
         else:
             for o in context.selected_objects:

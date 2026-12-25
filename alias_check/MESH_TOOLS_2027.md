@@ -430,3 +430,15 @@ which ones do: always exactly the k lowest of 200.
 Open: the first scan (1271 vertices) is 0.012, 0.029, 0.038 mm off, 0.09 with Acceptable Distance 0.1, although all of its pairs count at the first Go: probably another sample there. Increase Overlap by Sliding "Low" by percentage (0.03 mm).
 How it stops is inferred: "when the kept pairs no longer change" fits all recordings too. Scans that lie on the destination in more than half of their points but for a slide: Surfcore's own exception (all pairs count).
 How it was recorded: `alias_api.execute("MeshAlignment")`, the scan and the plate picked by boxes in the view (picks over the API are ignored while it waits), Go, Match Region, Translate only, Go; `alias_api.execute("Object")` ends the tool.
+
+## Mesh Patch: the rows' slope, solved (2026-12-25, `mesh_patch_sides_2027.json`)
+
+Two more patches recorded (parts of 250 mm, Max edge length 80). On a plate bent in the flow's direction only, every row of the patch has the same height profile, and that is **the mesh's own section between the
+profiles' end points, beside the hole**, its facets included (cells 40 mm, facets up to 0.6 mm off the smooth shape; Alias' curve swings about them).
+- So there is no flowline through the middle with a slope taken from somewhere: **the patch has two sides, smooth curves along the mesh from one profile's end to the other's**; the sections are carried along them, turned with
+  them and blended evenly. That also gives the 3 to 4 % steeper slope noted above, and the "height difference over +-0.6 mm".
+- Check on the eight rows of case C, from their recorded end points and with nothing fitted: all within 0.040 to 0.064 mm.
+- Built (`_rails`, `_carried` in meshpatch.py): cubic splines, spans halved until within 0.3 % of the side's length. Against Alias' vertices, old rule / new: plate bent one way rms 0.64 / 0.29 mm, largest 1.39 / 0.73; an S along the flow with a ridge
+  0.53 / 0.52, 1.40 / 1.33 (what is left there is mostly Alias' smoothing of the profiles, up to 1 mm off its own mesh); case A as before.
+- Where the mesh has a gap along a side, Surfcore's older flowline is used. What Alias does there was not looked at.
+- Open: Alias' knots for profiles and sides (its sides also wander up to 2 mm within the sheet), the number of rows, dragging the points, other view directions.

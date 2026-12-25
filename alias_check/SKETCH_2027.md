@@ -90,3 +90,15 @@ Alias does not fit by least squares there. It picks spans + degree points X of t
 
 Not built: with the points picked wrongly the curve gets worse on dense strokes, the usual case by hand (h1 0.26 -> 10 mm, h5 0.21 -> 8, s2 2 -> 6).
 What would tell: 5 points at degree 2 with 2 spans (two inner CVs only); one 9-point zigzag at tolerances 0.5 to 30 in mixed order.
+
+## Some 560 more strokes (2026-12-25, `sketch_spans_2027.json`: the last 95)
+
+- **Number of spans, found:** go along the stroke; a point counts when the next one lies more than about 2.5 x Tolerance beside the line of the first step after the last point counted (2.5 to 2.7
+  fit alike). Points counted (ends included) / 3, rounded down, Maximum Spans at most. 116 of 119 recorded fits (the rule of 2026-12-17: 94). **Built in v0.470.0.**
+- **Which points are kept, short strokes (6 to 14 points, 439 cases):** 432 right with passes over the list in which every second inner point is tested and dropped when its height over the
+  chord of its two neighbours is below a limit: first at about 29 x Tolerance (1.05^69) until nothing changes, used if degree + 1 points stay, else all points again from Tolerance; then the limit grows
+  by 5 % per pass until spans + degree points are left. Fewer left than wanted: the longest spans are halved.
+- **Longer strokes: not that rule.** Of 47 strokes of 8 to 45 points (degree 1, where the knots name the points directly) it gives 17. The kept points are not always among those counted for the spans.
+  No single way of thinning (nine tried, each at every limit) gives more than 18 of the 47.
+- **Not built, on purpose:** with that rule and the CVs' moves of 2026-12-24 the curve is no nearer to Alias' than the least-squares fit: where it gives a curve, mean 19 mm against 17 on strokes as drawn by hand
+  (6 strokes), 77 against 74 on rough ones (21).

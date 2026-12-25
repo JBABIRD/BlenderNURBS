@@ -606,6 +606,16 @@ def t_sketch_alias():
         pass
     check("New Sketch Curve as Alias 2027.1: the spans of 21 recorded fits, two one-span fits within 0.001 mm, none with Tolerance 500",
           not bad and len(off) == 2 and max(off.values()) < 1e-3, (bad, off))
+    # the number of spans: 95 more strokes, rough and drawn as by hand (2026-12-25)
+    with open(os.path.join(base, "sketch_spans_2027.json"), encoding="utf-8") as f:
+        rows = json.load(f)["strokes"]
+    wrong = []
+    for i, r in enumerate(rows):
+        crv, n, _dev = sk.fit_stroke([(x * k, y * k, 0.0) for x, y in r["points_mm"]], r["degree"], r["tolerance"] * k, r["max_spans"])
+        if n != r["spans"] or crv[0] != r["degree"]:
+            wrong.append((i, n, r["spans"]))
+    check("New Sketch Curve as Alias 2027.1: the number of spans of 95 more strokes at tolerances 0.5 to 10 (3 differ)",
+          len(rows) == 95 and len(wrong) <= 3, wrong)
 
 
 def t_surfaces():
@@ -43539,6 +43549,62 @@ def t_combine_straight_alias():
                 bpy.data.objects.remove(o, do_unlink=True)
 
 
+def t_fit_curve_several():
+    """Fit Curve on two picked curves: a fit for each (Alias' help: every picked curve gets its own), each following its own source;
+    Join Curves (Surfcore's own) and histories with two curves of older versions: one curve through both, also in Query Edit."""
+    hist = sys.modules[M + ".history"]
+    seen = {o.name for o in bpy.data.objects}
+    fits = lambda: [o for o in bpy.data.objects if o.name not in seen and o.name.startswith("fit_curve") and "sc_curve" in o]
+    ends = lambda o: np.array(ce.world(o)[2])[[0, -1]] / k
+    try:
+        A = mk("fit_one", [(620, 420, 0), (680, 500, 0), (740, 420, 0), (800, 470, 0)])
+        B = mk("fit_two", [(800, 470, 0), (860, 520, 0), (900, 480, 0), (960, 500, 0)])
+        pick([A, B])
+        r = bpy.ops.surfcore.curve_fit('EXEC_DEFAULT')
+        F = fits()
+        src = [json.loads(o["sc_build"])["curves"] for o in F]
+        ok = r == {'FINISHED'} and sorted(src) == [[A.name], [B.name]]
+        gap = max(np.abs(ends(o) - ends(bpy.data.objects[s[0]])).max() for o, s in zip(F, src)) if ok else None
+        was = {s[0]: ends(o) for o, s in zip(F, src)}
+        B.location.z += 7 * k
+        ctx.view_layer.update()
+        moved = {s[0]: float((ends(o) - was[s[0]])[:, 2].max()) for o, s in zip(F, src)}
+        check("Fit Curve on two curves: a fit for each from end to end, each follows its own source",
+              ok and gap < 1e-6 and abs(moved[A.name]) < 1e-6 and abs(moved[B.name] - 7) < 1e-6, (r, src, gap, moved))
+        B.location.z -= 7 * k
+        ctx.view_layer.update()
+        old = {o.name for o in fits()}
+        pick([A, B])
+        r = bpy.ops.surfcore.curve_fit('EXEC_DEFAULT', join=True)
+        J = [o for o in fits() if o.name not in old]
+        ok = r == {'FINISHED'} and len(J) == 1 and json.loads(J[0]["sc_build"])["curves"] == [A.name, B.name]
+        reach = np.abs(ends(J[0]) - [ends(A)[0], ends(B)[1]]).max() if ok else None
+        rec = json.loads(J[0]["sc_tool"]) if ok and "sc_tool" in J[0] else None
+        opened = []
+        if rec:                                         # as a version before the option wrote it
+            name = J[0].name
+            rec["options"].pop("join", None)
+            J[0]["sc_tool"] = json.dumps(rec)
+            for _ in (0,):
+                got = hist.candidates(bpy.data.objects[name])
+                opened = [c[1].get("join") for c in got]
+        check("Fit Curve, Join Curves: one curve from the first start to the last end; a joined fit of an older version is known as joined",
+              ok and reach < 1e-6 and rec is not None and True in opened, (r, len(J), reach, opened))
+        if rec:
+            n = len(fits())
+            back = hist.reopen(ctx, bpy.data.objects[name])
+            ctx.view_layer.update()
+            now = bpy.data.objects.get(name)
+            check("Fit Curve: Query Edit of a joined fit of an older version leaves one curve through both",
+                  back and len(fits()) == n and now is not None and json.loads(now["sc_build"])["curves"] == [A.name, B.name],
+                  (back, len(fits()), n, dict(hist._last)))
+    finally:
+        for n in [o.name for o in bpy.data.objects if o.name not in seen]:
+            o = bpy.data.objects.get(n)
+            if o is not None:
+                bpy.data.objects.remove(o, do_unlink=True)
+
+
 def t_fit_curve_history():
     """Fit Curve on one curve as Alias' defaults: a new fit_curve, degree 3, 1 span, on the source's parameter range
     (Alias: knots 0 3 for its 3-span test curve), Create History on: moving the source refits."""
@@ -48676,6 +48742,25 @@ def t_mesh_patch_alias():
     check("Mesh Patch as Alias 2027.1: the flat patch has 81 vertices and 128 triangles (8 x 8 cells, Max edge length 10)", out["flat"][:3] == (True, 81, 128), out)
     check("Mesh Patch as Alias 2027.1: a ridge through the hole is kept, on a mesh bent the other way too: the recorded vertices within 0.32 and 0.25 mm "
           "(Alias' own lie up to 0.31 mm off its mesh's section)", far["ridge"] < 0.32 and far["bent"] < 0.25 and all(v[0] and v[3] for v in out.values()), far)
+    # the patch's sides follow the mesh beside the hole (recorded 2026-12-25): a trough across the flow; an S along it with a ridge
+    D2, mp, off = _alias_data("mesh_patch_sides_2027.json"), __import__(root.__name__ + ".meshpatch", fromlist=["x"]), {}
+    for n, cell, x0, x1, f in (("bent", 40, -124.377, 124.377, lambda x, y: 0.0015 * x * x + 0 * y),
+                               ("wave", 20, -138.868, 119.547, lambda x, y: 40 * np.sin(x / 130) + 60 * np.exp(-(y / 70) ** 2) * (1 + 0.002 * x))):
+        nx, ny = 960 // cell, 480 // cell
+        x, y = (g.ravel() for g in np.meshgrid(-480.0 + cell * np.arange(nx + 1), -240.0 + cell * np.arange(ny + 1)))
+        T = np.array([t for j in range(ny) for i in range(nx) if not (abs(-480 + cell * (i + 0.5)) < 79 and abs(-240 + cell * (j + 0.5)) < 79)
+                      for q in [j * (nx + 1) + i] for t in ((q, q + 1, q + nx + 2), (q, q + nx + 2, q + nx + 1))])
+        V = np.column_stack([x, y, f(x, y)])
+        tree = BVHTree.FromPolygons(V.tolist(), T.tolist())
+        pts = [tree.ray_cast((a, b, 500.0), (0, 0, -1))[0] for a in (x0, x1) for b in (-123.17, 118.34)]
+        P, _tris = mp.build(V * k, T, np.array(pts) * k, (0.0, 0.0, -1.0), 10 * k)
+        X, G, _ring = mp.grid(P / k)
+        tree = BVHTree.FromPolygons(X.tolist(), G.tolist())
+        lo, hi = X.min(axis=0) + 1e-3, X.max(axis=0) - 1e-3
+        d = [abs(tree.ray_cast((min(max(a, lo[0]), hi[0]), min(max(b, lo[1]), hi[1]), 500.0), (0, 0, -1))[0].z - c) for a, b, c in D2[n]]
+        off[n] = round(float(np.sqrt(np.mean(np.square(d)))), 3), round(max(d), 3)
+    check("Mesh Patch as Alias 2027.1: the sides follow the mesh beside the hole; parts of 250 mm, rms and largest height off Alias' vertices: a trough, an S with a ridge",
+          off["bent"][0] < 0.3 and off["bent"][1] < 0.75 and off["wave"][0] < 0.55 and off["wave"][1] < 1.4, off)
     whole = {"borders": 1, "parts": 1, "open": 96, "many": 0}
     check("Mesh Patch, Stitch as Alias 2027.1: one mesh in one part, only the plate's outline open (96 sides), no hole and no overlap",
           all(v == (True, 2, whole, 7200.0) for v in cut.values()), cut)
@@ -51660,6 +51745,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Curve trim create vector", t_curve_trim_create_vector),
     ("Project Tangent options", t_project_tangent_options),
     ("Project Tangent Alias options", t_project_tangent_alias_options),
+    ("Fit Curve several", t_fit_curve_several),
     ("Fit Curve history", t_fit_curve_history),
     ("Fit Curve options", t_fit_curve_options),
     ("Text font", t_text_font),

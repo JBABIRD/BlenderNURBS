@@ -4,7 +4,7 @@
 The stroke is drawn on the construction plane (the ground in perspective views, the view plane
 through the origin in orthographic views), as the other curve tools. On release it is fitted with
 a curve of the set degree (Alias: 3). As Alias 2027.1 (alias_check/SKETCH_2027.md): the tolerance (3 mm) thins the stroke, every
-three points left give a span, up to Maximum Spans (2), and a fit of one span is Alias' (not on every zigzag).
+three points left give a span (its own count, span_points), up to Maximum Spans (2), and a fit of one span is Alias' (not on every zigzag).
 The fit of two and more spans is open: here least squares with uniform knots, mostly nearer to the stroke than Alias'.
 Pivot Position as Alias (default First CV). Alias' option defaults are from its option window.
 """
@@ -38,6 +38,18 @@ def thin(P, tol):
     return keep + [len(P) - 1]
 
 
+def span_points(P, tol):
+    """How many points Alias 2027.1 counts for the number of spans: one after the other, a point stays when the next one lies more than
+    2.5 times the tolerance beside the line of the first step after the last point kept (116 of 119 recorded fits)."""
+    k, n = 0, 2
+    for i in range(1, len(P) - 1):
+        d, r = P[k + 1] - P[k], P[i + 1] - P[k]
+        r = r - d * (float(r @ d) / max(float(d @ d), 1e-300))
+        if np.linalg.norm(r) > 2.5 * tol:
+            k, n = i, n + 1
+    return n
+
+
 def one_span(P, degree):
     """Alias' one-span fit: least squares of all CVs at chord-length parameters, then the end CVs put on the stroke's ends."""
     from .curvefit import Basis
@@ -67,11 +79,11 @@ def _off(crv, points):
 
 
 def fit_stroke(points, degree, tol, max_spans):
-    """(curve, spans, deviation). As Alias 2027.1: the stroke is thinned by the tolerance; a third as many spans as points are left
-    (rounded down), max_spans at most; one span as Alias, more by least squares with uniform knots (Alias' own rule is open).
-    The thinning was measured on strokes with 10 mm between the points. A finely drawn one (steps shorter than the tolerance) would lose
-    nearly all of them: where fewer than a third stay and give no curve or one farther off than the tolerance, the fewest spans within the
-    tolerance count. Alias gives no curve with a tolerance half as large as the stroke; here from a third."""
+    """(curve, spans, deviation). As Alias 2027.1: a third as many spans as points count (span_points, rounded down), max_spans at most;
+    one span as Alias from the thinned stroke, more by least squares with uniform knots (Alias' own fit is open, alias_check/SKETCH_2027.md).
+    A finely drawn stroke (steps shorter than the tolerance) loses nearly all its points when it is thinned: where fewer than a third stay
+    and one span is farther off than the tolerance, the fewest spans within the tolerance count.
+    Alias gives no curve with a tolerance half as large as the stroke; here from a third."""
     P = np.asarray(points, dtype=np.float64)
     keep = [0]                                    # drop repeated points (a pause while dragging)
     scale = max(float(np.ptp(P, axis=0).max()), 1e-12)
@@ -85,12 +97,11 @@ def fit_stroke(points, degree, tol, max_spans):
         raise ValueError("the tolerance is too large for a stroke of this size")
     check = P[np.linspace(0, len(P) - 1, min(len(P), 200)).astype(int)]
     T = P[thin(P, tol)]
-    best = None
-    if len(T) >= 4:
-        spans = max(1, min(max_spans, len(T) // 3, len(P) - degree))
+    best, spans = None, max(1, min(max_spans, span_points(P, tol) // 3, len(P) - degree))
+    if len(T) >= 4 or spans > 1:
         crv = one_span(T, min(degree, len(T) - 1)) if spans == 1 else _sc().curve_fit([tuple(p) for p in P], degree, spans)
         best = (crv, spans, _off(crv, check))
-    if best is None or 3 * len(T) < len(P) and best[2] > tol:
+    if best is None or spans == 1 and 3 * len(T) < len(P) and best[2] > tol:
         other = fewest_spans(P, degree, tol, max_spans, check)
         if other is not None and (best is None or other[2] < best[2]):
             best = other

@@ -161,3 +161,7 @@ Open:
 - A margin for a later start, measured with the new measure (2026-12-17, offline, all 41 sources, each start run to its end): no margin fits. Source 2 (test case 2) takes the weighted start although it is only 2.98 % below the arc length start's (1.0753 against 1.1084 mm; err 0.071 against 44.9), while source 5 keeps the source's parameters against a weighted start 3.05 % lower (1.1058 against 1.1406) and source 8 keeps parameter / arc length against one 5.9 % lower (0.6078 against 0.6459). The three numbers exclude any fixed margin, relative or absolute (0.033 / 0.035 mm). Source 8's weighted start also ends lower than the others after its blocks (0.3033 against 0.3173 mm), so the end distance is not Alias' choice either.
 - A trap: the distance after 8 instead of 10 pulls repairs 8 and 39, but makes a recorded projection wrong (0.005 to 5.6 mm). Also looked at: the distance after every one of the 20 passes, the least over the
   passes, the pull left, 9 to 101 points from either side.
+
+## Several picked curves (2026-12-25)
+Alias' help (Fit Curve): "You can also select additional curves to fit"; each picked curve gets its own fit, edited on its own. Surfcore joined several picked curves into one until v0.469.0; since v0.470.0 it makes a fit for
+each, and joining is an option of its own (Join Curves, off; not in Alias). Histories with several curves stay joined. In Alias 2027.1 itself two curves picked before the start over the API gave no fit, so this is from the help, not recorded.

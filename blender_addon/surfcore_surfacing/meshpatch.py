@@ -3,11 +3,11 @@
 carries the mesh's own section under the first one over to the second; Stitch cuts the mesh along the patch's border, drops everything
 inside and puts the patch in.
 
-The patch: both sections get the same number of points, matched by their share of the length. A flowline (a cubic) runs between the middles
-of the profiles' end points, with the mesh's slope at those ends and speeds of its own length. Every row is the cubic that the two matched
-points would follow if the sections were carried along the flowline, turned with it and blended evenly into one another. Read from eight rows
-recorded in Alias: their end tangents are linear in the heights of the two points, with the factors this motion gives. The flowline itself
-was not recorded; Alias' starts about 3 % steeper.
+The patch: both sections get the same number of points, matched by their share of the length. Its two sides run between the profiles' end
+points on the mesh, beside the hole, as smooth curves. The sections are carried along these sides, turned with them and blended evenly into
+one another; every row is the cubic of that motion. (Found 2026-12-25 on a plate bent in one direction only: Alias' rows follow the mesh
+beside the hole; eight rows recorded in Alias lie within 0.064 mm.) Where the mesh has a gap along a side, one flowline between the middles
+of the profiles takes their place: a cubic with the mesh's slope at the profiles' ends.
 
 `section`, `build` and `stitch` work on arrays in world space and need no window; the step in the view is at the end."""
 import math
@@ -162,6 +162,63 @@ class SidesOff(ValueError):
         self.off = off
 
 
+def _rails(lines, share=0.003):
+    """Two sections of the mesh as smooth curves over the same knots: cubic splines with their ends held, spans halved until they keep within
+    `share` of their length (16 spans at most): the mesh's course, not its facets. (the knots 0 .. 1, a function: parameter -> the two points and the two derivatives)"""
+    from .curvefit import Basis
+    knots, data = [0.0, 1.0], []
+    tol = share * max(float(np.linalg.norm(np.diff(S, axis=0), axis=1).sum()) for S in lines)
+    for S in lines:
+        at = _shares(S)
+        t = np.unique(np.concatenate([at, np.linspace(0.0, 1.0, 201)]))
+        data.append((t, _at(S, at, t)))
+    while True:
+        basis, cvs, more = Basis(3, [0.0] * 3 + knots + [1.0] * 3), [], set()
+        for t, X in data:
+            M = basis(t)
+            C = np.zeros((M.shape[1], 3))
+            C[0], C[-1] = X[0], X[-1]
+            C[1:-1] = np.linalg.lstsq(M[:, 1:-1], X - M[:, [0]] * X[0] - M[:, [-1]] * X[-1], rcond=None)[0]
+            cvs.append(C)
+            off = np.linalg.norm(M @ C - X, axis=1)
+            more |= {0.5 * (a + b) for a, b in zip(knots, knots[1:]) if b - a > 0.07 and off[(t >= a) & (t <= b)].max() > tol}
+        if not more:
+            break
+        knots = sorted(knots + list(more))
+
+    def at(u):
+        m, d = basis([u])[0], basis([u], 1)[0]
+        return m @ cvs[0], m @ cvs[1], d @ cvs[0], d @ cvs[1]
+    return knots, at
+
+
+def _carried(knots, at, a, b, u):
+    """The rows (len(a), len(u), 3) of the sections a and b carried along the two sides, turned with them and blended evenly: between two
+    knots of the sides a row is the cubic with the motion's points and speeds there."""
+    def frame(v):
+        r0, r1, d0, d1 = at(v)
+        across = _unit(r1 - r0)
+        on = _unit(d0) + _unit(d1)
+        on = _unit(on - (on @ across) * across)
+        return r0, float(np.linalg.norm(r1 - r0)), np.stack([across, on, np.cross(across, on)])
+
+    def place(v):
+        o, wide, F = frame(v)
+        return o + wide * (((1.0 - v) * ca + v * cb) @ F)
+    o, wide, F = frame(0.0)
+    ca = (a - o) @ F.T / wide
+    o, wide, F = frame(1.0)
+    cb = (b - o) @ F.T / wide
+    P, h = np.empty((len(a), len(u), 3)), 1e-5
+    for x, y in zip(knots, knots[1:]):
+        X, Y, L = place(x), place(y), y - x
+        dX, dY = (place(x + h) - X) * (L / h), (Y - place(y - h)) * (L / h)
+        for i in np.flatnonzero((u >= x) & (u <= y)).tolist():
+            v = (u[i] - x) / L
+            P[:, i] = ((2 * v ** 3 - 3 * v * v + 1) * X + (v ** 3 - 2 * v * v + v) * dX + (3 * v * v - 2 * v ** 3) * Y + (v ** 3 - v * v) * dY)
+    return P
+
+
 def build(V, T, points, view, size):
     """The patch between two profiles (their four end points on the mesh, rows of `points`), seen along `view`: (P (rows, columns, 3), the
     triangles the profiles run over). size: Max edge length."""
@@ -178,6 +235,10 @@ def build(V, T, points, view, size):
     N = np.cross(V[T[:, 1]] - V[T[:, 0]], V[T[:, 2]] - V[T[:, 0]])
     f0, f1 = 0.5 * (A[0] + A[-1]), 0.5 * (B[0] + B[-1])
     way = f1 - f0
+    try:
+        sides = _rails([section(V, T, p0, q0, view)[0], section(V, T, p1, q1, view)[0]])
+    except ValueError:                               # a gap beside the hole
+        sides = None
     if np.linalg.norm(way) < 1e-9 * float(np.ptp(V, axis=0).max()):
         raise ValueError("the two profiles lie on one another")
 
@@ -187,7 +248,7 @@ def build(V, T, points, view, size):
         if t @ way < 1e-3 * way @ way:
             raise ValueError("the mesh stands across the way from one profile to the other")
         return _unit(t)
-    t0, t1 = slope(A), slope(B)
+    t0, t1 = (slope(A), slope(B)) if sides is None else (_unit(way), _unit(way))
     u = np.linspace(0.0, 1.0, 65)[:, None]
     speed = float(np.linalg.norm(way))
     for _ in range(20):                              # as fast as the flowline is long
@@ -216,6 +277,8 @@ def build(V, T, points, view, size):
     cols = _halved(float(np.linalg.norm(b - a, axis=1).max()), most)
     if cols > MOST_ROWS:
         raise ValueError("the patch needs thousands of columns: a longer Max edge length")
+    if sides is not None:
+        return _carried(*sides, a, b, np.linspace(0.0, 1.0, cols + 1)), sorted(set(tris) | set(more))
     u = np.linspace(0.0, 1.0, cols + 1)[None, :, None]
     P = ((2 * u ** 3 - 3 * u ** 2 + 1) * a[:, None] + (u ** 3 - 2 * u ** 2 + u) * e0[:, None]
          + (3 * u ** 2 - 2 * u ** 3) * b[:, None] + (u ** 3 - u ** 2) * e1[:, None])

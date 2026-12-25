@@ -46,7 +46,7 @@ NEEDS = {
                             "pick the curves to trim (on the part to keep), Ctrl+click the cutting curves or "
                             "surfaces (without Ctrl: the first pick is trimmed by the others; none: the "
                             "construction plane); Enter: trim"),
-    "surfcore.curve_fit": (1, 0, False, "one smooth curve through curves (or mesh vertices)", "pick the curves in order"),
+    "surfcore.curve_fit": (1, 0, False, "a smooth curve along each picked curve (or through mesh vertices)", "pick one or more curves"),
     "surfcore.curve_reverse": (1, 0, False, "reverse the direction", "pick one or more curves"),
     "surfcore.curve_join": (2, 0, False, "join curves end to end", "pick the curves to join"),
     "surfcore.curve_attach": (2, 0, False, "attach curves end to end", "pick the curves to attach"),
