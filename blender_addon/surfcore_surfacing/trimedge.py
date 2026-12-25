@@ -32,8 +32,15 @@ def is_trim(edge):
     return edge[:1] == "T"
 
 
+def is_iso(edge):
+    """An isoparm picked like an edge ("ISO", the constant direction, its place, a place along it: xsections.isoparm_path)."""
+    return edge[:4] == "ISO "
+
+
 def label(edge):
     """The edge's name in messages."""
+    if is_iso(edge):
+        return "isoparm"
     return "trim edge" if is_trim(edge) else edge
 
 
@@ -708,6 +715,9 @@ def outline(name, edge, tol, like=None, alias=True):
     from .edges import edge_curve
     from .surftools import surface_world
     S = surface_world(name)
+    if is_iso(edge):
+        from .xsections import isoparm_path
+        return isoparm_path(bpy.data.objects[name], edge), None
     if not is_trim(edge):
         return edge_curve(S, edge), None
     ob = bpy.data.objects[name]
@@ -853,6 +863,12 @@ def points(name, edge, n=33):
     from .edges import edge_points
     from .surftools import surface_world
     S = surface_world(name)
+    if is_iso(edge):
+        from . import sc
+        from .xsections import isoparm_path
+        c = isoparm_path(bpy.data.objects[name], edge)
+        a, b = c[1][c[0]], c[1][-c[0] - 1]
+        return [np.array(sc.curve_eval(c, float(t), 0)[0]) for t in np.linspace(a, b, n)]
     if is_trim(edge):
         edge, uv = find(bpy.data.objects[name], edge, S)
         if is_trim(edge):

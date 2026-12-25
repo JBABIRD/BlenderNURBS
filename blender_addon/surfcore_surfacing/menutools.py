@@ -1390,10 +1390,10 @@ class SURFCORE_OT_history_revert(bpy.types.Operator):
 
 
 class SURFCORE_OT_history_visualizer(bpy.types.Operator):
-    """History Visualizer (Alias: Windows): the construction history of the objects as a node graph of input geometry,
-    tool nodes and outputs, left to right; a node picks its object, a tool node's button opens Query Edit"""
+    """History Visualizer as a list: the construction history of the objects in columns of input geometry, tool nodes and
+    outputs, left to right; a node picks its object, a tool node's button opens Query Edit"""
     bl_idname = "surfcore.history_visualizer"
-    bl_label = "History Visualizer"
+    bl_label = "History Visualizer: List"
     bl_options = {'REGISTER'}
 
     def invoke(self, context, event):
@@ -1615,8 +1615,8 @@ class SURFCORE_MT_windows(bpy.types.Menu):
         lay = self.layout
         lay.operator_context = 'INVOKE_DEFAULT'
         lay.operator("surfcore.information_window", text="Information Window...")
-        lay.operator("surfcore.history_visualizer", text="History Visualizer...")
-        lay.operator("surfcore.histviz_graph", text="History Visualizer: Node Graph")
+        lay.operator("surfcore.histviz_graph", text="History Visualizer...")
+        lay.operator("surfcore.history_visualizer", text="History Visualizer: List...")
 
 
 def _header_menu(self, context):
@@ -1636,7 +1636,7 @@ def draw_box(layout, context):
     row.operator("surfcore.delete_construction_metadata", text="Delete Metadata", icon='X')
     row = col.row(align=True)
     row.operator("surfcore.information_window", text="Information", icon='INFO')
-    row.operator("surfcore.history_visualizer", text="History Visualizer", icon='NODETREE')
+    row.operator("surfcore.histviz_graph", text="History Visualizer", icon='NODETREE')
 
 
 CLASSES = (SURFCORE_OT_duplicate_object, SURFCORE_OT_delete_construction_history, SURFCORE_OT_delete_construction_metadata, SurfcoreCommentLine, SURFCORE_OT_edit_comment,

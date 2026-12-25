@@ -952,8 +952,8 @@ class SURFCORE_OT_histviz_graph(bpy.types.Operator):
     """History Visualizer (Alias: Windows): the construction history as a node graph in a window over the view: drag nodes, zoom with
     the wheel, pan with Shift+Alt and the middle button; a node picks its object, a double-click on a tool node opens Query Edit"""
     bl_idname = "surfcore.histviz_graph"
-    bl_label = "History Visualizer: Node Graph"
-    bl_options = {'INTERNAL'}
+    bl_label = "History Visualizer"
+    bl_options = set()
 
     def invoke(self, context, event):
         from . import prompts

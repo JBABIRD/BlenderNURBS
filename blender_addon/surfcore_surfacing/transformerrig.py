@@ -129,7 +129,15 @@ def parts(d):
 
 # --------------------------------------------------------------------------- samples
 
+def is_point(ob):
+    """A construction point: a modifier or constraint of one sample (Alias' pick mask: Point)."""
+    return ob is not None and ob.get("sc_construction") == "POINT"
+
+
 def _tuple(ob):
+    """("S", surface), ("C", curve) or ("P", place) of a modifier or constraint, world."""
+    if is_point(ob):
+        return "P", [float(x) for x in ob.matrix_world.translation]
     from .latticerig import _tuple_of
     return _tuple_of(ob)
 
@@ -206,6 +214,8 @@ def samples(kind, T, fracs=None, density=1.0):
     Sampling Density `density`). Returns (points, fracs)."""
     sc = sys.modules[__package__].sc
     T = _as(kind, T)
+    if kind == "P":
+        return np.array([T], dtype=float), [0.0]
     if kind == "C":
         if fracs is None:
             fracs = _params(T[1], T[0], _per_span(CURVE_SAMPLES, MIN_CURVE, len(set(T[1])) - 1, density)).tolist()
@@ -228,6 +238,8 @@ def _box_points(name, kind, T):
         return _world_of(name, kind, T)
     from .conformrig import basis_matrix
     T = _as(kind, T)
+    if kind == "P":
+        return np.array([T], dtype=float)
     if kind == "C":
         a, b = T[1][T[0]], T[1][len(T[1]) - T[0] - 1]
         return _point(basis_matrix(T[1], T[0], a + (b - a) * np.arange(BOX_STEPS) / BOX_STEPS) @ _weighted(T[2], T[3]))
@@ -241,7 +253,7 @@ _boxes = {}             # a member's shape -> the corners of its _box_points: as
 
 def _box_corners(name, kind, T):
     """The lowest and the highest corner of _box_points, as two rows (none for a mesh without points)."""
-    if kind == "M":
+    if kind in "MP":
         P = _box_points(name, kind, T)
         return np.array([P.min(axis=0), P.max(axis=0)]) if len(P) else P
     T = _as(kind, T)
@@ -396,7 +408,7 @@ def rigid_sets(d, density, most):
 
 def piece_samples(d, kind, T, density, size=None):
     """(points, how) of a modifier or constraint of rig d by the rig's own rule; how: for same_samples()."""
-    if not as_alias(d):
+    if kind == "P" or not as_alias(d):
         return samples(kind, T, density=density)
     T = _as(kind, T)
     n = alias_counts(kind, T, rig_size(d) if size is None else size, density)
@@ -406,10 +418,12 @@ def piece_samples(d, kind, T, density, size=None):
 
 def same_samples(d, kind, T, how):
     """The points of another shape of a modifier that belong to piece_samples' points of its first shape."""
-    return spread(kind, _as(kind, T), *how)[0] if as_alias(d) else samples(kind, T, how)[0]
+    return spread(kind, _as(kind, T), *how)[0] if as_alias(d) and kind != "P" else samples(kind, T, how)[0]
 
 
 def _as(kind, T):
+    if kind == "P":
+        return tuple(map(float, T))
     from .latticerig import _as_tuple
     return _as_tuple(kind, T)
 
@@ -545,6 +559,8 @@ def _wall_segments(d, density, most):
     """The constraints as segments: a curve's samples in a row, a surface's samples along both directions."""
     A, B = [], []
     for kind, T, _cont in d["constraints"].values():
+        if kind == "P":                           # (no wall)
+            continue
         P, fr = piece_samples(d, kind, T, density)
         P = _thin(P, most) if kind == "C" else P
         if kind == "C":
@@ -1384,6 +1400,11 @@ def _cv_targets(obs):
     return _targets(obs)
 
 
+def _pieces(obs):
+    """What can be a modifier or a constraint: curves, surfaces and construction points."""
+    return [o for o in obs if is_point(o) or _cv_targets([o])]
+
+
 def _any_targets(obs):
     """Surfaces, curves and plain meshes (targets may be meshes, as Alias' help says)."""
     return [o for o in obs if _cv_targets([o]) or is_mesh_target(o)]
@@ -1548,7 +1569,7 @@ class SURFCORE_OT_transformer_rig_rigid(_Tool, bpy.types.Operator):
 
 
 class SURFCORE_OT_transformer_rig_free_modifier(_Tool, bpy.types.Operator):
-    """Add Free Modifiers (Alias): curves or surfaces that shape the targets; move or edit them afterwards"""
+    """Add Free Modifiers (Alias): curves, surfaces or points that shape the targets; move or edit them afterwards"""
     bl_idname = "surfcore.transformer_rig_free_modifier"
     bl_label = "Add Free Modifiers"
 
@@ -1557,9 +1578,9 @@ class SURFCORE_OT_transformer_rig_free_modifier(_Tool, bpy.types.Operator):
         if rig is None:
             return {'CANCELLED'}
         d = data(rig)
-        obs = [o for o in _cv_targets(_picked(context)) if o.name not in parts(d)]
+        obs = [o for o in _pieces(_picked(context)) if o.name not in parts(d)]
         if not obs:
-            self.report({'INFO'}, "Add Free Modifiers: pick curves or surfaces that are not in the rig")
+            self.report({'INFO'}, "Add Free Modifiers: pick curves, surfaces or points that are not in the rig")
             return {'CANCELLED'}
         for o in obs:
             d["free"][o.name] = _tuple(o)
@@ -1577,13 +1598,13 @@ class SURFCORE_OT_transformer_rig_predefined_modifier(_Tool, bpy.types.Operator)
         if rig is None:
             return {'CANCELLED'}
         d = data(rig)
-        obs = [o for o in _cv_targets(_picked(context)) if o.name not in parts(d)]
+        obs = [o for o in _pieces(_picked(context)) if o.name not in parts(d)]
         if len(obs) < 2:
             self.report({'INFO'}, "Add Predefined Modifiers: pick the origin and then the destination of each pair")
             return {'CANCELLED'}
         pairs = [(a.name, b.name) for a, b in zip(obs[0::2], obs[1::2]) if _tuple(a)[0] == _tuple(b)[0]]
         if not pairs:
-            self.report({'INFO'}, "Add Predefined Modifiers: a pair is two curves or two surfaces")
+            self.report({'INFO'}, "Add Predefined Modifiers: a pair is two curves, two surfaces or two points")
             return {'CANCELLED'}
         d["predefined"] += [list(p) for p in pairs]
         alone = len(obs) - 2 * len(pairs)
@@ -1591,18 +1612,26 @@ class SURFCORE_OT_transformer_rig_predefined_modifier(_Tool, bpy.types.Operator)
 
 
 def _edges_picked(context):
-    """{"surface|edge": (surface, edge)} of the picked edges (Pick > Edge)."""
+    """{"surface|edge": (surface, edge)} of the picked edges (Pick > Edge) and isoparms (Show Pick Mask)."""
     from .edges import edge_key, picked
     return {edge_key(e): e for e in picked(context.scene) if bpy.data.objects.get(e[0]) is not None}
 
 
+def _forget(context):
+    from .rigmask import forget
+    forget(context)
+
+
 def _edge_shape(d, name, edge):
-    """The curve (world) along an edge of a surface; of a target of the rig along its shape before the rig, which the rig starts from."""
+    """The curve (world) along an edge or isoparm of a surface; of a target of the rig along its shape before the rig, which the rig starts from."""
     from . import trimedge
     from .edges import edge_curve
     from .surftools import surface_world
     base = d["flexible"].get(name) or d["rigid"].get(name)
     S = _as("S", base[1]) if base else surface_world(name)
+    if trimedge.is_iso(edge):
+        from .xsections import isoparm_path
+        return isoparm_path(bpy.data.objects[name], edge, S)
     if trimedge.is_trim(edge):
         ob = bpy.data.objects[name]
         edge, uv = trimedge.find(ob, edge, S)
@@ -1612,8 +1641,8 @@ def _edge_shape(d, name, edge):
 
 
 class SURFCORE_OT_transformer_rig_constraint(_Tool, bpy.types.Operator):
-    """Add Constraints (Alias): curves, surfaces or edges (Pick > Edge, also of the targets) where the targets must not change; they
-    delimit the modification"""
+    """Add Constraints (Alias): curves, surfaces, points, edges (Pick > Edge) or isoparms (Show Pick Mask), also the targets' own, where the
+    targets must not change; they delimit the modification"""
     bl_idname = "surfcore.transformer_rig_constraint"
     bl_label = "Add Constraints"
     continuity: EnumProperty(name="Continuity", items=CONTINUITY, default="POSITION",
@@ -1624,10 +1653,10 @@ class SURFCORE_OT_transformer_rig_constraint(_Tool, bpy.types.Operator):
         if rig is None:
             return {'CANCELLED'}
         d = data(rig)
-        obs = [o for o in _cv_targets(_picked(context)) if o.name not in parts(d) or o.name in d["constraints"]]
+        obs = [o for o in _pieces(_picked(context)) if o.name not in parts(d) or o.name in d["constraints"]]
         edges = _edges_picked(context)
         if not obs and not edges:
-            self.report({'INFO'}, "Add Constraints: pick curves, surfaces or edges")
+            self.report({'INFO'}, "Add Constraints: pick curves, surfaces, points, edges or isoparms")
             return {'CANCELLED'}
         try:
             shapes = {key: _edge_shape(d, *e) for key, e in edges.items()}
@@ -1639,6 +1668,7 @@ class SURFCORE_OT_transformer_rig_constraint(_Tool, bpy.types.Operator):
         for o in obs:
             kind, T = d["constraints"][o.name][:2] if o.name in d["constraints"] else _tuple(o)
             d["constraints"][o.name] = [kind, T, self.continuity]
+        _forget(context)
         return self._done(context, rig, d, f"{len(obs) + len(edges)} constraint(s)")
 
 
@@ -1819,6 +1849,7 @@ class SURFCORE_OT_transformer_rig_remove(_Tool, bpy.types.Operator):
         if not names:
             self.report({'INFO'}, "Remove From Rig: pick parts of the rig")
             return {'CANCELLED'}
+        _forget(context)
         for n in names:
             base = d["flexible"].pop(n, None) or (d["rigid"].pop(n, None) or [None, None])[:2]
             o = bpy.data.objects.get(n)

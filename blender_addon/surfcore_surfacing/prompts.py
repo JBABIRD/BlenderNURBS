@@ -225,15 +225,15 @@ PICKS = {
     "surfcore.transformer_rig_flexible": (lambda c, s, m, p: c + s + m >= 1, "targets the rig changes", "pick surfaces, curves or meshes"),
     "surfcore.transformer_rig_rigid": (lambda c, s, m, p: c + s + m >= 1, "targets that move with the rig but keep their shape",
                                        "pick surfaces, curves or meshes"),
-    "surfcore.transformer_rig_free_modifier": (lambda c, s, m, p: c + s >= 1, "modifiers: move them and the targets follow",
-                                               "pick curves or surfaces"),
-    "surfcore.transformer_rig_predefined_modifier": (lambda c, s, m, p: c + s >= 2, "pairs of shapes: the targets go from the first to the second",
+    "surfcore.transformer_rig_free_modifier": (lambda c, s, m, p: c + s + p >= 1, "modifiers: move them and the targets follow",
+                                               "pick curves, surfaces or points (Show Pick Mask)"),
+    "surfcore.transformer_rig_predefined_modifier": (lambda c, s, m, p: c + s + p >= 2, "pairs of shapes: the targets go from the first to the second",
                                                      "pick the origin, then the destination of each pair"),
-    "surfcore.transformer_rig_constraint": (lambda c, s, m, p: c + s >= 1, "parts of the targets that must not change",
-                                            "pick curves, surfaces or edges, also the targets' own (Pick > Edge)"),
+    "surfcore.transformer_rig_constraint": (lambda c, s, m, p: c + s + p >= 1, "parts of the targets that must not change",
+                                            "pick curves, surfaces, edges (Pick > Edge), points or isoparms (Show Pick Mask)"),
     "surfcore.transformer_rig_clamper": (lambda c, s, m, p: c + s + m + p >= 1, "regions that must not change",
                                          "click on geometry outside the region to change"),
-    "surfcore.transformer_rig_remove": (lambda c, s, m, p: c + s + m + p >= 1, "parts taken out of the rig", "pick parts of the rig (edges with Pick > Edge)"),
+    "surfcore.transformer_rig_remove": (lambda c, s, m, p: c + s + m + p >= 1, "parts taken out of the rig", "pick parts of the rig (edges with Pick > Edge or Show Pick Mask)"),
     "surfcore.lattice_rig": (lambda c, s, m, p: c + s >= 1, "geometry deformed by a lattice of points",
                              "pick the surfaces and curves to deform"),
     "surfcore.object_to_plane": (lambda c, s, m, p: c + s + m >= 1, "the distance of objects to a plane",
@@ -482,6 +482,7 @@ def new_tool(context):
 
 
 NOT_TOOLS = {"surfcore.toggle_cplane", "surfcore.visual_clip", "surfcore.mirror_display",   # display switches
+             "surfcore.histviz_graph",      # (a window; chosen again it closes)
              "surfcore.transformer_rig_pick_mask", "surfcore.transformer_rig_pick_mask_set"}                                      # (what the waiting tool picks)
 
 
@@ -759,6 +760,16 @@ def ctrl_click_adds(context, event):
         return False                                # empty space: let a box drag start
     with context.temp_override(window=win, area=area, region=region):
         c = bpy.context
+        from .rigmask import edge_under
+        e = edge_under(c, mouse)                    # Transformer Rig's Show Pick Mask: isoparms and trim edges
+        if e is not None:
+            from .edges import picked, set_picked
+            cur = picked(c.scene)
+            if e not in cur:
+                set_picked(c.scene, cur + [e])
+            elif event.shift:
+                set_picked(c.scene, [x for x in cur if x != e])
+            return True
         ob = pick_object_at(c, mouse, c.scene.surfcore_pick_mode if c.scene.surfcore_pick_mode != "CHAIN" else "OBJECT")
         if ob is None:
             return False                            # empty space: a drag starts a box; the click is swallowed above
@@ -1109,6 +1120,9 @@ def _prepare(cls):
         r = _modal(self, context, event)
         if 'RUNNING_MODAL' not in r and 'PASS_THROUGH' not in r and waiting["tool"] == idn:
             waiting["tool"] = None
+            if idn.startswith("surfcore.transformer_rig"):
+                from .rigmask import forget
+                forget(context)
             _redraw_views(context)
         return r
 

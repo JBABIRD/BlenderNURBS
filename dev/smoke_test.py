@@ -18990,6 +18990,12 @@ def t_transformer_rig_pick_mask():
         res["Clear All"] = (tool("_flexible"), can())[1] == "" and (tool("_free_modifier"), can())[1] == "M", can()          # (a mesh is refused by the tool itself)
         bpy.ops.surfcore.transformer_rig_pick_mask_set('EXEC_DEFAULT', clear=False)
         res["Reset"] = (tool("_flexible"), can())[1] == "CSM" and "Pick Mask" not in pr.prompt_text("x", "surfcore.transformer_rig_rigid", ctx), can()
+        pnt = _rig_point("xpm_p", (20, y0 - 10, 0))
+        tool("_constraint")
+        off = pk.matches(pnt, "OBJECT")
+        rm.mask().points = True
+        res["points: off at first"] = not off and pk.matches(pnt, "OBJECT") and "Pick Mask: Surface, Curve, Point " in pr.prompt_text("x", "surfcore.transformer_rig_constraint", ctx), off
+        rm.mask().points = False
         rm.mask().surfaces = False
         # a box drag while Add Constraints waits: Blender has selected all three (and the plate's display), the surface goes again
         tool("_constraint")
@@ -19003,10 +19009,14 @@ def t_transformer_rig_pick_mask():
         res["a box"] = left == ["SMOKE_xpm_c", "SMOKE_xpm_m"] and not root.display_child(srf).select_get(), left
         names = lambda mode: _mask_rows(rm, SimpleNamespace(mode=mode), ctx)
         rows = {m: names(m) for m in rm.MODES}
-        res["the window"] = (rows["targets"] == ["Transformer Rig Pick Mask", "Select Target Geometry By", "surfaces", "meshes", "curves", "Reset", "Clear All"]
-                             and rows["remove"] == ["Transformer Rig Pick Mask", "Select Geometry To Remove By", *rows["targets"][2:]]
-                             and rows["constraints"] == ["Transformer Rig Pick Mask", "Select Constraint Geometry By", "surfaces", "(meshes)", "curves", "Reset", "Clear All"]
-                             and rows["modifiers"][1:] == ["Select Modifier Geometry By", *rows["constraints"][2:]], rows)
+        res["the window"] = (rows["targets"] == ["Transformer Rig Pick Mask", "Select Target Geometry By", "surfaces", "meshes", "curves", "(points)", "(isoparams)", "(trim_edges)",
+                                                 "Reset", "Clear All"]
+                             and rows["remove"] == ["Transformer Rig Pick Mask", "Select Geometry To Remove By", "surfaces", "meshes", "curves", "points", "isoparams", "trim_edges",
+                                                    "Reset", "Clear All"]
+                             and rows["constraints"] == ["Transformer Rig Pick Mask", "Select Constraint Geometry By", "surfaces", "(meshes)", "curves", "points", "isoparams",
+                                                         "trim_edges", "Reset", "Clear All"]
+                             and rows["modifiers"] == ["Transformer Rig Pick Mask", "Select Modifier Geometry By", "surfaces", "(meshes)", "curves", "points", "(isoparams)",
+                                                       "(trim_edges)", "Reset", "Clear All"], rows)
         order = [e[0] for e in pal.OBJECT_EDIT]
         i = order.index("Commit Transformer Rig")
         res["the palette: after Commit, the waiting tool goes on"] = (order[i + 1] == "Show Pick Mask" and "surfcore.transformer_rig_pick_mask" in pr.NOT_TOOLS
@@ -19018,6 +19028,177 @@ def t_transformer_rig_pick_mask():
         _xfr_clean(before)
     check("Transformer Rig Show Pick Mask: a type switched off is not picked by a click or box while a tool of the rig waits; all on by default, other "
           "tools untouched", all(v[0] for v in res.values()), {a: v for a, v in res.items() if not v[0]} or len(res))
+
+
+def _rig_point(tag, at):
+    """A construction point at `at` (mm)."""
+    import importlib
+    return importlib.import_module(M + ".construct").imported_point(ctx, "SMOKE_" + tag, tuple(x * k for x in at), ctx.collection)
+
+
+def t_transformer_rig_points():
+    """Transformer Rig: points as modifiers, pairs and constraints, isoparms as constraints (Alias' pick mask: Point, Surface Isoparam)."""
+    import importlib
+    tr, ed, ce, te = (importlib.import_module(M + "." + n) for n in ("transformerrig", "edges", "curveedit", "trimedge"))
+    before, y0, res = set(bpy.data.objects.keys()), 13850.0, {}
+
+    def srf(tag, dx=0.0):
+        cv = [((dx + x) * k, (y0 + y) * k, z * k) for x, z in ((0, 0), (35, 14), (70, 14), (105, 0)) for y in (0, 40, 90)]
+        o = root.create_cage(f"SMOKE_{tag}", (3, 2, [0] * 4 + [1] * 4, [0] * 3 + [1] * 3, 4, 3, cv, None), [ctx.collection])
+        root.rebuild_display(o)
+        return o
+
+    def world(o, n=9):
+        uv = [(u, v) for u in np.linspace(0, 1, n) for v in np.linspace(0, 1, n)]
+        return np.array(sc.surface_eval(root.surface_tuple(o, world=True), uv)[0])[:, :3] / k
+
+    def rig(tag, target):
+        pick([target])
+        ed.set_picked(ctx.scene, [])
+        bpy.ops.surfcore.transformer_rig('EXEC_DEFAULT', min_spans_u=8, min_spans_v=8)
+        r = tr.current(ctx)
+        r.name = f"SMOKE_{tag}_rig"
+        d = tr.data(r)
+        d["auto_update"] = True
+        tr._save(r, d)
+        return r
+
+    def field(r, at):
+        return (tr.rig_field(tr.data(r))[0](np.array([at], float) * k) / k)[0]
+    try:
+        # a point pulls the plate, another holds it: the warp takes the one along and leaves the other
+        A = srf("xpt_a")
+        start = world(A)
+        r = rig("xpt_a", A)
+        S = root.surface_tuple(A, world=True)
+        on = lambda u, v: np.array(sc.surface_eval(S, [(u, v)])[0][0])[:3] / k
+        up, hold, side = (on(*q) for q in ((0.5, 0.5), (0.1, 0.1), (0.9, 0.9)))
+        P, H, Q = _rig_point("xpt_p", up), _rig_point("xpt_h", hold), _rig_point("xpt_q", side)
+        pick([H])
+        one = bpy.ops.surfcore.transformer_rig_constraint('EXEC_DEFAULT', continuity="POSITION")
+        pick([P])
+        two = bpy.ops.surfcore.transformer_rig_free_modifier('EXEC_DEFAULT')
+        d = tr.data(r)
+        res["taken"] = (one, two) == ({'FINISHED'}, {'FINISHED'}) and list(d["constraints"]) == [H.name] and list(d["free"]) == [P.name], (one, two)
+        P.location.z += 6 * k
+        ctx.view_layer.update()
+        now = world(A)
+        res["follows the moved point"] = np.abs(now - start).max() > 3, (float(np.abs(now - start).max()), tr._stats.get(r.name))
+        res["the warp: the point's move there, none at the other"] = (np.abs(field(r, up) - (0, 0, 6)).max() < 1e-4 and np.abs(field(r, hold)).max() < 1e-4,
+                                                                      (field(r, up).tolist(), field(r, hold).tolist()))
+        res["labels"] = [t for t, _p in tr.constraint_labels(r)] == ["Pos"], tr.constraint_labels(r)
+        P.name = "SMOKE_xpt_new"
+        ctx.view_layer.update()
+        P.location.z -= 6 * k
+        ctx.view_layer.update()
+        res["renamed: still followed, and back again"] = list(tr.data(r)["free"]) == ["SMOKE_xpt_new"] and np.abs(world(A) - start).max() < 0.01, float(np.abs(world(A) - start).max())
+        pick([H])
+        ctx.view_layer.objects.active = H
+        bpy.ops.surfcore.transformer_rig_remove('EXEC_DEFAULT')
+        res["removed"] = not tr.data(r)["constraints"], list(tr.data(r)["constraints"])
+        pick([P, Q])
+        ctx.view_layer.objects.active = Q
+        bpy.ops.surfcore.transformer_rig_predefined_modifier('EXEC_DEFAULT')
+        res["one of the pair is in the rig already"] = not tr.data(r)["predefined"], tr.data(r)["predefined"]
+        E, G = _rig_point("xpt_e", side), _rig_point("xpt_g", side + (0, 0, 4))
+        pick([E, G])
+        ctx.view_layer.objects.active = G
+        bpy.ops.surfcore.transformer_rig_predefined_modifier('EXEC_DEFAULT')
+        res["a pair of points"] = tr.data(r)["predefined"] == [[E.name, G.name]] and np.abs(field(r, side) - (0, 0, 4)).max() < 1e-4, (tr.data(r)["predefined"], field(r, side).tolist())
+
+        # isoparms: the same as with the curve along it
+        B, C = srf("xpt_b"), srf("xpt_c")
+        S = root.surface_tuple(B, world=True)
+        lines = dict(ed.iso_lines(B, S))
+        res["what can be clicked"] = {"U0", "U1", "V0", "V1"} <= set(lines) and all(n[:4] == "ISO " or len(n) == 2 for n in lines), list(lines)
+        name = "ISO U 0.25 0.5000"
+        ends = []
+        for o, how in ((B, "iso"), (C, "curve")):
+            r = rig("xpt_" + o.name[-1], o)
+            if how == "iso":
+                pick([])
+                ed.set_picked(ctx.scene, [(o.name, name)])
+            else:
+                iso = ce.isoparm_curve(root.surface_tuple(o, world=True), "U", 0.25)
+                pick([mk("xpt_iso", [tuple(np.array(p) / k) for p in iso[2]], iso[0])])
+            bpy.ops.surfcore.transformer_rig_constraint('EXEC_DEFAULT', continuity="POSITION")
+            if how == "iso":
+                res["an isoparm taken"] = list(tr.data(r)["constraints"]) == [f"{o.name}|{name}"], list(tr.data(r)["constraints"])
+                res["and no longer picked"] = ed.picked(ctx.scene) == [], ed.picked(ctx.scene)
+            m = _rig_point("xpt_m" + how, on(0.7, 0.5))
+            pick([m])
+            bpy.ops.surfcore.transformer_rig_free_modifier('EXEC_DEFAULT')
+            m.location.z += 5 * k
+            ctx.view_layer.update()
+            ends.append(world(o))
+        res["an isoparm holds as the curve along it"] = np.abs(ends[0] - ends[1]).max() < 1e-6 and np.abs(ends[0] - start).max() > 2, (float(np.abs(ends[0] - ends[1]).max()),
+                                                                                                                                       float(np.abs(ends[0] - start).max()))
+        # a trimmed surface: its isoparms are what is left of them, its ends no isoparms
+        T = srf("xpt_t", 200)
+        T["sc_trim"] = json.dumps({"loops": [[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.6, 1.0], [0.6, 0.5], [0.4, 0.5], [0.4, 1.0], [0.0, 1.0]]]})
+        T["sc_isoparm_v"] = True
+        root.rebuild_display(T)
+        T["sc_patch_precision"] = 5
+        got = [n for n, _l in ed.iso_lines(T, root.surface_tuple(T, world=True))]
+        halves = [n for n in got if n.startswith("ISO V 0.75")]
+        paths = [te.points(T.name, n, 9) for n in halves]
+        spans = sorted((float(q[0][0] / k - 200), float(q[-1][0] / k - 200)) for q in paths)
+        res["trimmed: each part by itself"] = not any(len(n) == 2 for n in got) and len(halves) == 2 and spans[0][1] < 50 < 55 < spans[1][0], (got, spans)
+    finally:
+        ed.set_picked(ctx.scene, [])
+        _xfr_clean(before)
+    check("Transformer Rig: points as modifiers, pairs and constraints, isoparms as constraints like the curve along them", all(v[0] for v in res.values()),
+          {a: v for a, v in res.items() if not v[0]} or len(res))
+
+
+def t_append_shaded():
+    """File > Append from a file saved with a diagnostic shade on: the part shows its own colour here, or the shade that is on here."""
+    before, mats, res = set(bpy.data.objects.keys()), set(bpy.data.materials.keys()), {}
+    scene, folder = ctx.scene, tempfile.mkdtemp()
+    path, parts = os.path.join(folder, "shaded.blend"), []
+    shown = lambda o: [s.material.name for s in root.display_child(o).material_slots]
+
+    def bring():
+        old = set(bpy.data.objects)
+        bpy.ops.wm.append('EXEC_DEFAULT', directory=os.path.join(path, "Object") + os.sep, files=[{"name": n} for n in parts], link=False)
+        ctx.view_layer.update()
+        new = [o for o in bpy.data.objects if o not in old]
+        for o in new:
+            before.discard(o.name)
+        return sorted((o for o in new if "sc_surface" in o), key=lambda o: o.name)
+    try:
+        obs = []
+        for n, x in (("plain", 0), ("red", 60)):
+            o = root.create_cage(f"SMOKE_aps_{n}", (1, 1, [0, 0, 1, 1], [0, 0, 1, 1], 2, 2, [((x + a) * k, (14050 + b) * k, 0) for a in (0, 50) for b in (0, 50)], None),
+                                 [ctx.collection])
+            root.rebuild_display(o)
+            obs.append(o)
+        red = bpy.data.materials.new("SMOKE_aps_colour")
+        importlib.import_module(M + ".cadio").set_display_material(obs[1], red)
+        scene.surfcore_zebra = True
+        res["saved with the shade"] = all("Zebra" in shown(o)[0] for o in obs), [shown(o) for o in obs]
+        parts += [n for o in obs for n in (o.name, root.display_child(o).name)]
+        bpy.data.libraries.write(path, {*obs, *(root.display_child(o) for o in obs)}, fake_user=False)
+        scene.surfcore_zebra = False
+        here = [shown(o) for o in obs]
+        got = bring()
+        names = [re.sub(r"\.\d+$", "", shown(o)[0]) for o in got]
+        res["no shade here: their own colours"] = len(got) == 2 and names == ["Surfcore Surface", "SMOKE_aps_colour"], names
+        res["those of the file untouched"] = [shown(o) for o in obs] == here, [shown(o) for o in obs]
+        scene.surfcore_iso_eval = True
+        got = bring()
+        res["another shade here: that one"] = len(got) == 2 and all(shown(o) == shown(obs[0]) and "Isophotes" in shown(o)[0] for o in got), [shown(o) for o in got]
+        scene.surfcore_iso_eval = False
+        names = [re.sub(r"\.\d+$", "", shown(o)[0]) for o in got]
+        res["off: their own colours again"] = names == ["Surfcore Surface", "SMOKE_aps_colour"], names
+    finally:
+        scene.surfcore_zebra = scene.surfcore_iso_eval = False
+        _xfr_clean(before)
+        for m in [m for m in bpy.data.materials if m.name not in mats and m.name.startswith("SMOKE_")]:
+            bpy.data.materials.remove(m)
+        shutil.rmtree(folder, ignore_errors=True)
+    check("Append from a file saved with a shade on: the part shows its own colour, or the shade that is on here", len(res) == 5 and all(v[0] for v in res.values()),
+          {a: v for a, v in res.items() if not v[0]} or len(res))
 
 
 def _mask_rows(rm, op, context):
@@ -50861,7 +51042,8 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Transformer rig stress", t_transformer_rig_stress),
     ("Transformer rig pick mask", t_transformer_rig_pick_mask),
     ("Transformer rig copied", t_transformer_rig_copied),
-    ("Transformer rig edges", t_transformer_rig_edges),
+    ("Transformer rig edges", t_transformer_rig_edges), ("Transformer rig points", t_transformer_rig_points),
+    ("Append shaded part", t_append_shaded),
     ("Transformer rig options", t_transformer_rig_options),
     ("Transformer rig new defaults", t_transformer_rig_new_defaults),
     ("Transformer rig as Alias", t_transformer_rig_alias),

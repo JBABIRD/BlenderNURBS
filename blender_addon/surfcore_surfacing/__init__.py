@@ -1869,10 +1869,10 @@ def on_depsgraph_update(scene, depsgraph):
             latticerig.on_lattice_changed(lattices)
         finally:
             _busy = False
-    if (changed or curves) and not history.suspended(scene):     # Transformer Rig: the targets follow moved modifiers
+    if (changed or curves or others) and not history.suspended(scene):     # Transformer Rig: the targets follow moved modifiers (points too)
         _busy = True
         try:
-            transformerrig.on_changed([o.name for o in changed + curves])
+            transformerrig.on_changed([o.name for o in changed + curves] + others)
         except Exception as e:
             print(f"surfcore: transformer rig update failed: {e!r}")
         finally:

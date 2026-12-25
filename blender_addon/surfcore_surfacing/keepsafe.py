@@ -6,7 +6,9 @@ top of the depsgraph handler.
   empty mesh, its CVs (`sc_cv`) take the change here, else the object jumps and loses its size (`applied`).
 - Clear Parent takes the displayed surface off its surface: it would stay behind as a dead picture (`rejoin`).
 - An object outside the evaluation (a collection switched off with its check box or monitor icon, another scene) has no world matrix after
-  a file is opened or an undo: what is built from it would be built at the origin (`put_places`)."""
+  a file is opened or an undo: what is built from it would be built at the origin (`put_places`).
+- File > Append brings a part from a file saved with a diagnostic shade on: it would show that shade until one is switched on and off
+  here (`shade_as_here`)."""
 
 import bpy
 import numpy as np
@@ -170,6 +172,34 @@ def updated(depsgraph):
             applied(ob, touched)
 
 
+# --------------------------------------------------------------------------- appended from another file
+
+def shade_as_here(obs):
+    """The displays among `obs` drawn as this scene draws them: with the shade that is on, else with their own material."""
+    from . import SURF_KEY, surface_material
+    from .cadio import _ours, diagnostic_shade_on, display_material_for, show_material
+    from .curveval import refresh_object
+    n = 0
+    for o in obs:
+        if not o.get("sc_display") or o.type != 'MESH' or o.library is not None or o.data.library is not None:
+            continue
+        shown = [s.material for s in o.material_slots if s.material is not None]
+        if any(_ours(m) and m != surface_material(False) for m in shown):
+            show_material(o, display_material_for(o, False))
+            n += 1
+        if diagnostic_shade_on(bpy.context.scene) and o.parent is not None and SURF_KEY in o.parent:
+            refresh_object(o.parent)
+    return n
+
+
+@bpy.app.handlers.persistent
+def _on_import(got, *_args):
+    try:
+        shade_as_here([i.id for i in got.import_items if i.append_action in {'COPY_LOCAL', 'MAKE_LOCAL', 'REUSE_LOCAL'} and isinstance(i.id, bpy.types.Object)])
+    except Exception as e:
+        print(f"surfcore: shades of the appended objects: {e!r}")
+
+
 @bpy.app.handlers.persistent
 def _on_load(*_args):
     look()
@@ -186,7 +216,7 @@ def _later():
 
 def _handlers():
     H = bpy.app.handlers
-    return (H.load_post, _on_load), (H.undo_post, _on_undo), (H.redo_post, _on_undo)
+    return (H.load_post, _on_load), (H.undo_post, _on_undo), (H.redo_post, _on_undo), (H.blend_import_post, _on_import)
 
 
 def register():

@@ -135,6 +135,32 @@ def steps():
         bpy.ops.surfcore.palette_tool('INVOKE_DEFAULT', label="Skin", op="surfcore.skin")
     yield 0.3
     ok("another tool closes it", not hg.running())
+    pr = importlib.import_module(M + ".prompts")
+    side = next(r for r in area.regions if r.type == 'UI')                # (the button is in the sidebar)
+    for o in bpy.context.view_layer.objects:
+        o.select_set(False)
+    root.remember_selection(bpy.context.view_layer)
+    with bpy.context.temp_override(window=win, area=area, region=region):
+        r = bpy.ops.surfcore.skin('INVOKE_DEFAULT')
+    yield 0.3
+    ok("Skin waits for its picks", pr.waiting["tool"] == "surfcore.skin", (r, pr.waiting["tool"], picks()))
+    with bpy.context.temp_override(window=win, area=area, region=side):
+        bpy.ops.surfcore.histviz_graph('INVOKE_DEFAULT')
+    yield 0.3
+    ok("opened from the sidebar while Skin waits: Skin goes on waiting", hg.running() and pr.waiting["tool"] == "surfcore.skin", pr.waiting["tool"])
+    with bpy.context.temp_override(window=win, area=area, region=side):
+        bpy.ops.surfcore.histviz_graph('INVOKE_DEFAULT')
+    yield 0.3
+    ok("the button again: it closes, Skin still waits", not hg.running() and pr.waiting["tool"] == "surfcore.skin", pr.waiting["tool"])
     ev('ESC', 'PRESS', corner)
     yield 0.2
+    mt, mm = (importlib.import_module(M + "." + n) for n in ("menutools", "mmenus"))
+    seen = []
+
+    class Lay:
+        def __getattr__(self, _n):
+            return lambda *a, **kw: (seen.append(a[0]) if a and isinstance(a[0], str) and "histor" in a[0].replace("histviz", "history") and "delete" not in a[0] else None, Lay())[1]
+    mt.draw_box(Lay(), bpy.context)
+    ok("the button, the Windows menu and the marking menu open the graph", seen == ["surfcore.histviz_graph"]
+       and mm.map_command("HistoryVisualizer", [])["op"] == "surfcore.histviz_graph", seen)
     print(f"{sum(out)} passed, {len(out) - sum(out)} failed")

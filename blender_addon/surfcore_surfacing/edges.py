@@ -95,8 +95,33 @@ def _seg_dist(p, a, b):
     return (a + ab * t - p).length
 
 
-def edge_at(context, mouse):
-    """(surface name, edge) nearest to the mouse in screen space, or None."""
+def iso_lines(ob, S):
+    """The drawn isoparms of a surface as picks: [(name, uv polyline)]. Those at the ends are its natural edges ("U0" ..); on a trimmed
+    surface these are left out (Alias: "the edge of a trimmed surface is not a surface isoparm, it is a surface trim edge") and the others
+    are what the trims leave of them, each part by itself."""
+    from .isoparms import _clip, _steps, iso_values, precision_of, shown
+    from .trimedge import loops_of
+    loops, prec, out = loops_of(ob), precision_of(ob), []
+    for c, const in enumerate("UV"):
+        ends = [(S[2 + i][S[i]], S[2 + i][-S[i] - 1]) for i in (c, 1 - c)]
+        along = _steps(S[3 - c], S[1 - c], 64 if loops else 16)
+        for x, kind in iso_values(S[2 + c], S[c], prec, True):
+            if kind == "edge" and loops or kind != "edge" and not shown(ob)[c]:
+                continue
+            line = [(x, t) if c == 0 else (t, x) for t in along]
+            if kind == "edge":
+                out.append((const + ("0" if x == ends[0][0] else "1"), line))
+                continue
+            at = (x - ends[0][0]) / (ends[0][1] - ends[0][0])
+            for _k, part in _clip([(kind, line)], loops) if loops else [(kind, line)]:
+                mid = 0.5 * (part[0][1 - c] + part[-1][1 - c])
+                out.append((f"ISO {const} {at:.12g} {(mid - ends[1][0]) / (ends[1][1] - ends[1][0]):.4f}", part))
+    return out
+
+
+def edge_at(context, mouse, isoparms=False, edges=True, trims=False):
+    """(surface name, edge) nearest to the mouse in screen space, or None. isoparms: the drawn isoparms too (or alone, without edges);
+    trims: of the edges only those of trimmed surfaces."""
     from . import is_surface, sc, surface_tuple, trimedge
     region, rv3d = context.region, context.region_data
     m = Vector(mouse)
@@ -105,6 +130,15 @@ def edge_at(context, mouse):
         if not is_surface(ob):
             continue
         S = surface_tuple(ob, world=True)
+        lines = [(e, sc.surface_eval(S, [tuple(map(float, q)) for q in uv])[0]) for e, uv in iso_lines(ob, S)] if isoparms else []
+        for e, line in lines:
+            pts = [view3d_utils.location_3d_to_region_2d(region, rv3d, Vector(p)) for p in line]
+            for a, b in zip(pts, pts[1:]):
+                d = best_d if a is None or b is None else _seg_dist(m, a, b)
+                if d < best_d:
+                    best, best_d = (ob.name, e), d
+        if not edges or trims and "sc_trim" not in ob:
+            continue
         trims = trimedge.stretches(ob, S)               # a trimmed surface: what the trims leave of its edges, and theirs
         for e, line in ([(e, sc.surface_eval(S, trimedge.polyline(uv, 25))[0]) for e, uv in trims] if trims else
                         [(e, edge_points(S, e, 25)) for e in EDGES]):

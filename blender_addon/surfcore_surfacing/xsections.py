@@ -266,13 +266,14 @@ def isoparm_text(ob, at):
     return f"ISO {const} {(x - a[0]) / (a[1] - a[0]):.12g} {(t - b[0]) / (b[1] - b[0]):.12g}"
 
 
-def isoparm_path(ob, text):
-    """The isoparm of `isoparm_text` as a curve; on a trimmed surface the part inside the trim where it was clicked."""
+def isoparm_path(ob, text, S=None):
+    """The isoparm of `isoparm_text` as a curve; on a trimmed surface the part inside the trim where it was clicked. S: another shape of
+    the surface (world) to take it from."""
     from . import sc, surface_tuple
     from .curveedit import isoparm_curve
     from .isocurves import _inside_trim
     _iso, const, x, s = text.split()
-    S = surface_tuple(ob, world=True)
+    S = surface_tuple(ob, world=True) if S is None else S
     c = 0 if const == "U" else 1
     (a0, a1), (b0, b1) = ((S[2 + i][S[i]], S[2 + i][-S[i] - 1]) for i in (c, 1 - c))
     t = a0 + float(x) * (a1 - a0)

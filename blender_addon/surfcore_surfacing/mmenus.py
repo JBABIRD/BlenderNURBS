@@ -104,7 +104,7 @@ def alias_table():
         "DuplicateObjectTool": _cmd("Duplicate Object", "surfcore.duplicate_object"),
         "Mirror": _cmd("Duplicate Mirror", "surfcore.duplicate_mirror"),
         "DeleteMetadata": _cmd("Delete Construction Metadata", "surfcore.delete_construction_metadata"),
-        "HistoryVisualizer": _cmd("History Visualizer", "surfcore.history_visualizer"),
+        "HistoryVisualizer": _cmd("History Visualizer", "surfcore.histviz_graph"),
         # the Layers menu
         "ObjectListerEditor/OL_AssignObjects": _cmd("Assign Objects", "surfcore.layer_assign"),
         "LayerPickObjects": _cmd("Pick Objects on Layer", "surfcore.layer_pick"),

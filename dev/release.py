@@ -306,7 +306,10 @@ def keep_log(tmp, own_temp):
 def smoke_names():
     """The checks of dev/smoke_test.py in their order."""
     text = (ROOT / "dev" / "smoke_test.py").read_text(encoding="utf-8")
-    names = re.findall(r'^    \("([^"]+)", t_\w+\),', text, re.M)
+    found = re.findall(r'\("([^"]+)", (t_\w+)\)', text)          # (also several on one line: until v0.468.0 only the first of a line ran)
+    names, left = [n for n, _f in found], set(re.findall(r"^def (t_\w+)\(", text, re.M)) - {f for _n, f in found}
+    if left:
+        raise Failed(f"checks in dev/smoke_test.py that are not in its list: {', '.join(sorted(left))}")
     if len(names) < 600 or len(set(names)) != len(names):
         raise Failed(f"the list of checks in dev/smoke_test.py was not read ({len(names)} names, {len(set(names))} different)")
     return names
