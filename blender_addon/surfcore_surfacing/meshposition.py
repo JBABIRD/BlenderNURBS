@@ -40,6 +40,8 @@ def target_tree(obs):
             if not len(me.polygons):
                 raise ValueError(f"{ob.name} has no faces")
             V.append(mc.world(src, mc.positions(me)))
+            if not np.isfinite(V[-1]).all():
+                raise ValueError(f"{ob.name} has a vertex that is not a number")
             t, f = mc.faces(me, mc.picked_faces(me) if src is ob else None)
             T.append(t + n)
             F.append(f + m)
@@ -210,6 +212,7 @@ def put(context, ob, W):
     context.view_layer.update()
     was, inverse, basis = (m.copy() for m in (ob.matrix_world, ob.matrix_parent_inverse, ob.matrix_basis))
     far = max(abs(x) for m in (W, was, ob.parent.matrix_world if ob.parent else W) for x in m.translation)
+    far += 0.1 * max(abs(x) for m in (inverse, basis) for x in m.translation)        # (parented far away: large numbers that cancel, rounded)
 
     def there(tol):
         context.view_layer.update()

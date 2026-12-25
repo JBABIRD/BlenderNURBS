@@ -69,14 +69,14 @@ try:
     uv = [(x, 0.5 + 0.2 * math.sin(6 * x)) for x in np.linspace(0.05, 0.95, 15)]
     c = se._make_cos(ctx, "STRESS_rl_cos", [(u * 100 * k, v * 100 * k + 200 * k, 0.0) for u, v in uv], uv, pl)
     case("Before saving: Offset, Fillet, Blend, Fit, Trim made", all(names.values()), names)
-    keys = {n: sorted(bpy.data.objects[n].keys()) for n in list(names.values()) + [a.name, c.name] if n}
+    keys = {n: sorted(q for q in bpy.data.objects[n].keys() if q != "sc_own_name") for n in list(names.values()) + [a.name, c.name] if n}
     shape = {n: ends(bpy.data.objects[n]) for n in names.values() if n}
     path = os.path.join(tempfile.gettempdir(), "stress_curves_reload.blend")
     bpy.ops.wm.save_as_mainfile(filepath=path, copy=True)
     bpy.ops.wm.open_mainfile(filepath=path)
     ctx = bpy.context
     ce, st, hi = sys.modules[M + ".curveedit"], sys.modules[M + ".surftools"], sys.modules[M + ".history"]
-    keys2 = {n: sorted(bpy.data.objects[n].keys()) for n in keys if n in bpy.data.objects}
+    keys2 = {n: sorted(q for q in bpy.data.objects[n].keys() if q != "sc_own_name") for n in keys if n in bpy.data.objects}
     case("Reload: the keys of the curves, the history results and the curve on surface are there", keys == keys2, (keys, keys2))
     shape2 = {n: ends(bpy.data.objects[n]) for n in shape}
     off = max(float(np.abs(np.array(shape[n]) - np.array(shape2[n])).max()) for n in shape)

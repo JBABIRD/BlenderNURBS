@@ -5,7 +5,12 @@ is written into all of them. The same for the collections of shells and of layer
 A rename is seen by the session id, which stays: the depsgraph handler hands over every updated object (`seen`), undo and redo read
 all of them again. An undo step stored by Blender right at a rename holds the new object name with the old names in the histories
 (they are changed just after it): each rename gets a number, the scene holds the last one written (key `sc_renames`), and after an
-undo or redo the ones a step lacks are written again."""
+undo or redo the ones a step lacks are written again.
+
+Copies made by Blender (Shift+D, paste, append, a copied scene): Blender gives them new names, their histories would still name the originals, or
+objects of this file that only share a name with the appended ones. Every object therefore holds its own name (key `sc_own_name`): a new
+object that holds one already is a copy. What was copied together refers to each other afterwards; a history whose inputs did not come
+along is deleted, as with Duplicate Object: the copy keeps its shape and place (`_copies`)."""
 
 import json
 import re
@@ -14,6 +19,7 @@ import bpy
 from bpy.app.handlers import persistent
 
 MARK = "sc_renames"
+OWN = "sc_own_name"     # an object's name as last seen
 _names = {}             # session id -> name, of the file's objects as last seen
 _layers = {}            # the same of its collections
 _log = []               # [(number, [(session id, old name, new name)], the same of collections)] of this session
@@ -43,7 +49,11 @@ def _rig(d, names):
     """A Transformer Rig's data: its members are dict keys and the predefined pairs; everything else are words ("C", "X"), and the clamp points of a
     rig with Alias' rule have names of their own ("Clamp 1")."""
     own = {"clampers"} if d.get("rule") else set()
-    out = {k: {names.get(n, n): x for n, x in v.items()} if isinstance(v, dict) and (k in DICTS or k == "shrunk") and k not in own else v
+
+    def new(n):
+        a, bar, e = n.rpartition("|")                       # (an edge as constraint: "surface|edge")
+        return f"{names[a]}|{e}" if n not in names and bar and a in names and _EDGE.match(e) else names.get(n, n)
+    out = {k: {new(n): x for n, x in v.items()} if isinstance(v, dict) and (k in DICTS or k == "shrunk") and k not in own else v
            for k, v in d.items()}
     if "predefined" in d:
         out["predefined"] = [[names.get(n, n) for n in pair] for pair in d["predefined"]]
@@ -129,7 +139,7 @@ def _in_session(names):
     from . import filletcheck, latticerig, surftools, transformerrig
     surftools._pick_order[:] = [names.get(n, n) for n in surftools._pick_order]
     for d in (surftools._pick_where, surftools._keep_extra, transformerrig._stats, transformerrig._sample_view,
-              transformerrig._sample_lines, transformerrig._clamp_view, filletcheck._built):
+              transformerrig._sample_lines, transformerrig._clamp_view, transformerrig._stress, filletcheck._built):
         for a in [a for a in names if a in d]:
             d.setdefault(names[a], d.pop(a))
     for s in (transformerrig._waiting, latticerig._waiting, filletcheck._open):
@@ -180,6 +190,134 @@ def follow_layers(names):
                 o["sc_stitch"] = json.dumps(d)
 
 
+# --------------------------------------------------------------------------- copies made by Blender
+
+LINKS = ("sc_build", "sc_tool", "sc_sblend", "sc_corner", "sc_align", "sc_blend", "sc_trim_history", "sc_stitch", "sc_symmodel", "sc_symalign", "sc_subd_align")
+PINS = ("sc_cos", "sc_refs", "sc_on_curve", "sc_on_surface")      # they stay with an original that is there (a curve on the same surface)
+_INPUTS = {"curves", "surfaces", "meshes", "bound", "master", "set_a", "set_b"}      # always names of objects
+
+
+_QUOTED = re.compile(r'\\*"|\|')
+
+
+def named(v, key="", tool=""):
+    """[(name, is it one for certain?)] of the objects a stored value may name (read as `rewrite` does)."""
+    if isinstance(v, str):
+        if not v or key in NEVER:
+            return []
+        if v[:1] in ("{", "["):
+            try:
+                return named(json.loads(v), key, tool)
+            except ValueError:
+                pass
+        if key == "order" and "|" in v:
+            v = v.rsplit("|", 1)[0]
+        return [] if key in ("piece", "part") and tool in _PARTS else [(v, key in _INPUTS)]
+    if isinstance(v, (list, tuple)):
+        if key == "inputs" and len(v) > 1 and v[0] in ("C", "E") and isinstance(v[1], str):
+            return [(v[1], True)]
+        if key in PAIRS and len(v) > 1 and isinstance(v[0], str) and isinstance(v[1], str) and _EDGE.match(v[1]):
+            return [(v[0], False)]
+        return [x for y in v if not isinstance(y, (int, float)) for x in named(y, key, tool)]
+    if isinstance(v, dict):
+        tool = v.get("tool") if isinstance(v.get("tool"), str) else tool
+        out = [(k, False) for k in v] if key in DICTS else []
+        for k, x in v.items():
+            if not (isinstance(x, str) and k not in SINGLE and k not in _INPUTS and _WORD.match(x)):
+                out += named(x, k if key not in DICTS and not k.isdigit() else key, tool)
+        return out
+    return []
+
+
+def _words(o):
+    """Everything between quotes in an object's stored values, and the values themselves."""
+    out = set()
+    for key in o.keys():
+        v = o[key] if key.startswith(("sc_", "surfcore_")) else None
+        if isinstance(v, str):
+            out.add(v)
+            if v[:1] in ("{", "["):
+                out.update(_QUOTED.split(v))
+    return out
+
+
+def _sign(o):
+    if o.get(OWN) != o.name and "sc_display" not in o and o.library is None and any(k.startswith("sc_") for k in o.keys()):
+        o[OWN] = o.name
+
+
+def _copies(batch):
+    """Objects copied together by Blender: their histories name each other from now on; what names an object that was not copied goes."""
+    at, new = {}, set(batch)
+    for o in batch:
+        at.setdefault(o[OWN], []).append(o)
+    names = {a: obs[0].name for a, obs in at.items() if len(obs) == 1}
+    odd = {a for a in at if len(_forms([a])) > 1}           # names JSON writes in another way
+    for o in batch:
+        mine = {**names, o[OWN]: o.name}
+        first = bpy.data.objects.get(o[OWN])                # what it is a copy of, if that is in this file
+
+        def lost(key):
+            return any(n not in mine and (sure or n in bpy.data.objects) for n, sure in named(o[key], key)) if isinstance(o[key], str) else False
+        for key in [k for k in LINKS if k in o and (lost(k) or (k == "sc_stitch" and first is not None and first not in new))]:
+            if key not in o:                                # (it went with the history it belongs to)
+                continue
+            if key == "sc_stitch":
+                d = json.loads(o[key])
+                o[key] = json.dumps({**d, "history": False})
+            else:
+                del o[key]
+                if key == "sc_build":
+                    for k in ("sc_tool", "sc_fillet_check", "sc_suspended"):
+                        o.pop(k, None)
+        for key in [k for k in PINS if k in o and lost(k)]:
+            if first is None or first in new or first.get(key) != o[key]:
+                del o[key]
+        if "sc_transformer" in o:                           # a rig without all its parts would move the original's targets
+            from .transformerrig import data, parts
+            if any(n not in mine and n in bpy.data.objects for n in parts(data(o))):
+                del o["sc_transformer"]
+        there = _words(o)                                   # (of thousands copied at once only the ones it names)
+        change = {a: mine[a] for a in (there & mine.keys()) | odd if mine.get(a, a) != a}
+        if change:
+            _in(o, change, _forms(change))
+        o[OWN] = o.name
+
+
+def _settle():
+    """After opening a file or an undo: objects whose own name is another one were copied, or renamed without Surfcore."""
+    copies, moved = [], {}
+    for o in bpy.data.objects:
+        was = o.get(OWN)
+        if was is None or was == o.name or o.library is not None:
+            _sign(o)
+            continue
+        first = bpy.data.objects.get(was)
+        if first is not None and first.get(OWN, was) == was:
+            copies.append(o)
+        elif was not in moved:
+            moved[was] = o.name
+    if copies:
+        _copies(copies)
+    if moved:
+        follow(moved)
+        _sign_all()
+
+
+def _sign_all():
+    for o in bpy.data.objects:
+        _sign(o)
+
+
+def _new(objects):
+    """New objects among the updated ones: copies (they hold a name already) and what the tools made."""
+    if any(o.session_uid not in _names and OWN in o and "sc_display" not in o for o in objects):
+        _copies([o for o in bpy.data.objects if o.session_uid not in _names and OWN in o and "sc_display" not in o and o.library is None])
+    for o in objects:
+        if o.session_uid not in _names:
+            _sign(o)
+
+
 def _read():
     _names.clear()
     _names.update((o.session_uid, o.name) for o in bpy.data.objects)
@@ -208,8 +346,10 @@ def seen(objects, layers=()):
     if _state_["undoing"]:
         return {}
     if not _names:                                      # the first look at this file
+        _settle()
         _read()
         return {}
+    _new(objects)
     if not any(d.get(o.session_uid, o.name) != o.name for d, obs in ((_names, objects), (_layers, layers)) for o in obs):
         _names.update((o.session_uid, o.name) for o in objects)
         _layers.update((c.session_uid, c.name) for c in layers)
@@ -218,9 +358,12 @@ def seen(objects, layers=()):
     _read()
     pairs, colls = _pairs(was[0], _names), _pairs(was[1], _layers)
     at = {o.session_uid: o for o in bpy.data.objects}
+    changed = [at[u] for u, n in _names.items() if was[0].get(u, n) != n]
     if all("sc_display" in at[u] for u, _a, _b in pairs):   # displays named after their surface: nothing refers to them
         pairs = []
     if not pairs and not colls:
+        for o in changed:
+            _sign(o)
         return {}
     from .stitchseam import renamed
     for u, a, _b in pairs:
@@ -228,6 +371,8 @@ def seen(objects, layers=()):
     _state_["last"] = max(_state_["last"], _marks()) + 1
     _log.append((_state_["last"], pairs, colls))
     names = _write(pairs, colls)
+    for o in changed:
+        _sign(o)
     if names:
         _in_session(names)
     _mark(_state_["last"])
@@ -258,17 +403,20 @@ def _after_undo(*_):
             _write(pairs, colls)
             _mark(number)
             done = number
+    _settle()
 
 
 @persistent
 def _on_load(*_):
     del _log[:]
     _state_.update(undoing=False, last=_marks())
+    _settle()
     _read()
 
 
 def _later():
     if not _names:
+        _settle()
         _read()
 
 

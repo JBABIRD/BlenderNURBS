@@ -62,7 +62,7 @@ TOOL = "ARRAYCOPY"
 # keys a copy must not keep: links to the original's own history, its curve-on-surface, blend, shell ...
 STRIP = ("sc_build", "sc_tool", "sc_report", "sc_fillet_check", "sc_trim_history", "sc_trim_tool", "sc_trim_stages", "sc_trim_stage_cos", "sc_cos", "sc_cos_input",
          "sc_cos_used", "sc_blend", "sc_sblend", "sc_corner", "sc_align", "sc_mirror_of", "sc_symm_of", "sc_refs",
-         "sc_handles", "sc_add", "sc_shell", "sc_history_pending", "sc_softmod", "sc_softmod_base", "sc_softmod_cv", "sc_rig")
+         "sc_handles", "sc_add", "sc_shell", "sc_history_pending", "sc_softmod", "sc_softmod_base", "sc_softmod_cv", "sc_rig", "sc_own_name")
 MAX_COPIES = 10000
 
 

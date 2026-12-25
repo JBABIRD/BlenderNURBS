@@ -7095,17 +7095,20 @@ def t_query_edit_trim():
         pick([H])
         bpy.ops.surfcore.surface_offset('EXEC_DEFAULT', distance=5 * k)
         off = ctx.view_layer.objects.active
+        def gone(o):                                    # both the CVs' object and what is drawn of the surface
+            away = {x.hide_get() for x in (o, sys.modules[M].display_child(o))}
+            return away.pop() if len(away) == 1 else "one of two"
         was, count = (F["sc_trim"], H["sc_trim"], F["sc_trim_tool"]), len(bpy.data.objects)
         st_.three_d, st_.vector = False, "X"
         ln.matrix_world = mathutils.Matrix.Translation((40 * k, 0, 0)) @ ln.matrix_world       # (a divide does not follow its curve)
         ctx.view_layer.update()
         S = tt.TrimSession()
         info = {"can": (hi.has_tool(H), hi.has_tool(F), hi.opens_trim(off)), "open": S.open(ctx, H), "state": (span(F), S.surfs == [F.name], len(S.curves),
-                S.selectors[0][2], st_.three_d, st_.vector, H.hide_get())}
+                S.selectors[0][2], st_.three_d, st_.vector, gone(H))}
         S.close(ctx)
-        info["left"] = (F["sc_trim"], H["sc_trim"], F["sc_trim_tool"]) == was, H.hide_get()
+        info["left"] = (F["sc_trim"], H["sc_trim"], F["sc_trim_tool"]) == was, gone(H)
         S.open(ctx, F)
-        info["again"] = S.apply(ctx, "DIVIDE"), span(F), span(H), span(off), H.hide_get(), len(bpy.data.objects) - count
+        info["again"] = S.apply(ctx, "DIVIDE"), span(F), span(H), span(off), gone(H), len(bpy.data.objects) - count
         info["revert"] = S.revert(ctx), span(F), len(S.selectors)
         S.close(ctx)
         info["back"] = span(F), span(H)
@@ -13811,6 +13814,288 @@ def t_history_visualizer_graph():
           len(res) == 17 and all(v is True for v in res.values()), str({a: b for a, b in res.items() if b is not True}))
 
 
+def t_history_visualizer_board():
+    """History Visualizer's node graph with free nodes (histgraph.py; Alias' help, not compared with Alias): two curves -> skin -> offset
+    laid out without overlaps, a line per connection; wheel zoom keeps what is under the mouse; pan with Shift+Alt+middle, with the middle
+    button alone only by Pan With MMB; Fit Window; a drag moves a node by the mouse's way, Ctrl+drag a tool node with its connected ones; the
+    green spacer aligns; click, Shift+click, box, Alt+click, double-click and right button; Collapse; Node Tree Transparency; nothing drawn
+    outside the window (and its pixels in an off-screen buffer); a point on it is no point of the view for the tools; Hide Window on
+    Replace."""
+    from mathutils import Matrix
+    from types import SimpleNamespace
+    hv, hg, pr = (sys.modules[M + "." + n] for n in ("histviz", "histgraph", "prompts"))
+    s = ctx.window_manager.surfcore_histviz
+    there = {o.name for o in bpy.data.objects}
+    props = ("show", "filter", "compress_outputs", "zoom_filtered", "collapsed", "collapse_all", "show_inputs", "show_outputs", "errors",
+             "hidden_commands", "transparency", "pan_mmb", "hide_on_replace")
+    res = {}
+    try:
+        for p in props:
+            s.property_unset(p)
+        res["Alias' defaults: 0.4, off, off"] = (round(s.transparency, 6), s.pan_mmb, s.hide_on_replace) == (0.4, False, False)
+        hg.forget()
+        A = mk("hvn_a", [(0, 0, 0), (30, 0, 5), (60, 0, 0), (90, 0, 5)])
+        B = mk("hvn_b", [(0, 50, 0), (30, 50, 0), (60, 50, 5), (90, 50, 0)])
+        C = mk("hvn_c", [(0, -10, 30), (30, -10, 35), (60, -10, 30), (90, -10, 35)])
+
+        def surface(op, picks, **kw):
+            seen = {o.name for o in bpy.data.objects}
+            pick(picks)
+            op('EXEC_DEFAULT', **kw)
+            return next(o for o in bpy.data.objects if o.name not in seen and root.is_surface(o))
+        S = surface(bpy.ops.surfcore.skin, [A, B])
+        O = surface(bpy.ops.surfcore.surface_offset, [S], distance=5 * k)
+        ctx.view_layer.update()
+        a, b_, sk, sf, of, o = A.name, B.name, "tool:" + S.name, S.name, "tool:" + O.name, O.name
+        own = [a, b_, sk, sf, of, o]
+        area = next(x for x in ctx.window.screen.areas if x.type == 'VIEW_3D')
+        region = next(r for r in area.regions if r.type == 'WINDOW')
+        s.show = "PICKED"
+        pick([S])
+        G = hg.begin(region, (0, 0, 900, 700))
+        G.rect = [50.0, 40.0, 800.0, 500.0]
+        hg.refresh(ctx)
+        bx = lambda n: G.boxes[n]
+        apart = all(bx(m)["x"] + bx(m)["w"] < bx(n)["x"] or bx(n)["x"] + bx(n)["w"] < bx(m)["x"] or bx(m)["y"] - bx(m)["h"] > bx(n)["y"]
+                    or bx(n)["y"] - bx(n)["h"] > bx(m)["y"] for i, m in enumerate(own) for n in own[i + 1:])
+        W = {(i, j): (p, q) for i, j, p, q in hg.wires(G.boxes) if i in own or j in own}
+        rows = [t for _k, t in bx(sk)["rows"]]
+        res["layout: apart, five lines left to right, a row per input"] = (apart and set(W) == {(a, sk), (b_, sk), (sk, sf), (sf, of), (of, o)}
+                                                                          and all(p[0] < q[0] for p, q in W.values()) and rows == [a, b_]
+                                                                          and W[(a, sk)][1][1] - W[(b_, sk)][1][1] == hg.ROW)
+        c = G.canvas()
+        mid = lambda n: G.to_px((bx(n)["x"] + bx(n)["w"] / 2, bx(n)["y"] - 10))
+
+        def shown(n):
+            p, q = G.to_px((bx(n)["x"], bx(n)["y"] - bx(n)["h"])), G.to_px((bx(n)["x"] + bx(n)["w"], bx(n)["y"]))
+            return c[0] <= p[0] and c[1] <= p[1] and q[0] <= c[2] and q[1] <= c[3]
+        res["opens on the picked history: all of it visible, only it not dimmed"] = all(shown(n) for n in own) and G.keep == set(own)
+        # zoom and pan
+        m = (c[0] + 200.0, c[1] + 120.0)
+        g0, z0 = G.to_graph(m), G.view[2]
+        used, _t = G.event("WHEELUPMOUSE", "PRESS", m)
+        g1 = G.to_graph(m)
+        res["wheel: larger, what is under the mouse stays"] = used and G.view[2] > 1.1 * z0 and math.dist(g0, g1) < 1e-9
+        G.event("WHEELDOWNMOUSE", "PRESS", m)
+
+        def drag(p, q, button="LEFTMOUSE", **kw):
+            G.event(button, "PRESS", p, **kw)
+            G.event("MOUSEMOVE", "NOTHING", ((p[0] + q[0]) / 2, (p[1] + q[1]) / 2), **kw)
+            G.event("MOUSEMOVE", "NOTHING", q, **kw)
+            return G.event(button, "RELEASE", q, **kw)[1]
+
+        def click(p, button="LEFTMOUSE", now=0.0, value="PRESS", **kw):
+            got = G.event(button, value, p, now=now, **kw)[1]
+            return got + G.event(button, "RELEASE", p, now=now, **kw)[1]
+
+        def way(button, **kw):
+            p = mid(sf)
+            drag(m, (m[0] + 50, m[1] - 30), button, **kw)
+            q = mid(sf)
+            return round(q[0] - p[0], 6), round(q[1] - p[1], 6)
+        w1, w2 = way("MIDDLEMOUSE"), way("MIDDLEMOUSE", shift=True, alt=True)
+        G.pan_mmb = True
+        w3 = way("MIDDLEMOUSE")
+        res["pan: Shift+Alt+middle 50, -30; middle alone only by Pan With MMB"] = (w1, w2, w3) == ((0, 0), (50, -30), (50, -30)) or (w1, w2, w3)
+        z0 = G.view[2]
+        drag(m, (m[0] + 40, m[1]), "RIGHTMOUSE", shift=True, alt=True)
+        z1 = G.view[2]
+        drag(m, (m[0], m[1] - 80), "RIGHTMOUSE", shift=True, alt=True)
+        res["Shift+Alt+right: right in, down out"] = z1 > z0 > G.view[2]
+        G.fit(G.keep)
+        # drags
+        at = lambda n: (bx(n)["x"], bx(n)["y"])
+        P0, z, p = {n: at(n) for n in own}, G.view[2], mid(o)
+        drag(p, (p[0] - 60, p[1] - 45))
+        P1 = {n: at(n) for n in own}
+        res["drag: the node by the mouse's way, the others stay"] = (math.dist(P1[o], (P0[o][0] - 60 / z, P0[o][1] - 45 / z)) < 1e-9
+                                                                    and all(P1[n] == P0[n] for n in own if n != o))
+        p = mid(sk)
+        drag(p, (p[0], p[1] - 30), ctrl=True)
+        res["Ctrl+drag on a tool node: with its connected nodes"] = all(
+            math.dist(at(n), (P1[n][0], P1[n][1] - (30 / z if n in (a, b_, sk, sf) else 0))) < 1e-9 for n in own)
+        G.reset()
+        res["Reset: the default layout"] = all(math.dist(at(n), P0[n]) < 1e-9 for n in own)
+        G.fit(set(own))
+        p, z = mid(b_), G.view[2]
+        up = bx(a)["y"] - bx(a)["h"] - at(b_)[1]
+        G.event("LEFTMOUSE", "PRESS", p)
+        G.event("MOUSEMOVE", "NOTHING", (p[0] + 15 * z, p[1] + (up - 30) * z))
+        green = [q for q in G.picture() if q[0] == "rect" and q[5][:3] == hg.PORT_ACTIVE]
+        snap = G.drag["snap"]
+        G.event("LEFTMOUSE", "RELEASE", (p[0] + 15 * z, p[1] + (up - 30) * z))
+        res["green spacer, then aligned below the node above"] = (snap == a and len(green) == 1 and at(b_)[0] == at(a)[0]
+                                                                 and abs(at(a)[1] - bx(a)["h"] - at(b_)[1] - hg.NODE_GAP) < 1e-9)
+        hg.refresh(ctx)
+        res["a node dragged stays there when the graph is read again"] = at(b_)[0] == at(a)[0] and b_ in G.moved
+        # clicks, carried out
+        def do(todo):
+            for w in todo:
+                hg.act(ctx, w)
+            return {x.name for x in ctx.selected_objects if not x.get("sc_display")}
+        res["click on a tool node: the object it made; its inputs and output lit"] = do(click(mid(sk))) == {sf} and G.sel == {sk} \
+            and G.lit() == {a, b_, sf}
+        hg.refresh(ctx)
+        res["the node stays picked"] = G.sel == {sk}
+        res["Shift+click: with the connected nodes"] = do(click(mid(sf), now=5.0, shift=True)) == {sf, o}
+        res["click on an input: the curve"] = do(click(mid(a), now=10.0)) == {a}
+        d1 = click(mid(sk), now=20.0) + click(mid(sk), now=20.2)
+        d2 = click(mid(of), now=30.0) + click(mid(of), now=31.0)
+        res["double-click on a tool node: Query Edit"] = d1[-1] == ("EDIT", sf) and all(x[0] == "PICK" for x in d2)
+        res["Alt+click: Look At"] = click(mid(o), now=40.0, alt=True) == [("LOOK", [o])]
+        row = G.to_px((at(sk)[0] + 20, at(sk)[1] - hg.HEAD - 1.5 * hg.ROW))
+        r1 = click(row, "RIGHTMOUSE", now=50.0)
+        green = [q for q in G.picture() if q[0] == "line" and q[2][:3] == hg.PORT_ACTIVE]
+        res["right button on an input's row: its menu, the line green"] = r1[-1] == ("MENU", sk, b_) and G.ports == {(sk, b_)} and len(green) == 1
+
+        class Lay:
+            operator_context = ""
+
+            def __init__(self):
+                self.got = []
+
+            def separator(self):
+                pass
+
+            def operator(self, op, text=""):
+                self.got.append((text, SimpleNamespace()))
+                return self.got[-1][1]
+        lay, lay2 = Lay(), Lay()
+        hg.draw_node_menu(lay, sf, b_)
+        hg.draw_node_menu(lay2, sf, "")
+        res["its menu: Replace that input, or each of the tool node"] = (
+            [t for t, _o in lay.got] == [f"Replace {b_}", "Query Edit", "Revert", "Create New Preset", "Assign Preset", "Pick Inputs", "Pick Outputs"]
+            and (lay.got[0][1].target, lay.got[0][1].old) == (sf, b_) and [t for t, _o in lay2.got[:2]] == [f"Replace {a}", f"Replace {b_}"])
+        lo, hi = (min(at(n)[0] for n in (a, b_)) - 5, bx(b_)["y"] - bx(b_)["h"] - 5), (at(a)[0] + bx(a)["w"] + 5, at(a)[1] + 5)
+        res["a box: the nodes in it"] = do(drag(G.to_px(lo), G.to_px(hi))) == {a, b_}
+        G.event("LEFTMOUSE", "PRESS", next(((r[0] + 3, r[1] + 3) for i, _l, r in G.bar()[1] if i == "ZOOM")))
+        z = G.view[2]
+        drag(G.to_px(lo), G.to_px(hi))
+        res["the magnifier: that part as large as it fits"] = G.view[2] > z and shown(a) and shown(b_) and not shown(o) and not G.magnifier
+        G.fit(set(own))
+        # collapse
+        h0 = bx(sk)["h"]
+        caret = G.to_px((at(sk)[0] + 20, at(sk)[1] - h0 + 5))
+        do(click(caret, now=60.0))
+        hg.refresh(ctx)
+        ends = {q for i, j, _p, q in hg.wires(G.boxes) if j == sk}
+        res["the caret: one row, both lines end there"] = ([t for _k, t in bx(sk)["rows"]] == ["Multiple connections"] and len(ends) == 1
+                                                         and h0 - bx(sk)["h"] == hg.ROW)
+        bpy.ops.surfcore.histviz_view(action="EXPAND_ALL")
+        # Search, typed; the others dimmed
+        G.event("LEFTMOUSE", "PRESS", next(((r[0] + 3, r[1] + 3) for i, _l, r in G.bar()[1] if i == "SEARCH")))
+        for ch in "skin":
+            do(G.event(ch.upper(), "PRESS", m, text=ch)[1])
+        used = G.event("Z", "PRESS", m, ctrl=True)[0]
+        s.transparency = 0.7
+        hg.refresh(ctx)
+        fill = {q[5][3] for q in G.picture() if q[0] == "rect" and q[5][:3] in (hg.COMMAND, hg.DEPENDENCY, hg.HIGHLIGHT)}
+        res["Search typed: offset dimmed by Node Tree Transparency; Ctrl+Z is Blender's"] = (
+            s.filter == "skin" and G.keep == {a, b_, sk, sf} and {round(x, 6) for x in fill} == {1.0, 0.3} and not used)
+        G.event("ESC", "PRESS", m)
+        res["Esc: ends typing, then closes"] = not G.typing and G.event("ESC", "PRESS", m)[1] == [("CLOSE",)]
+        s.filter = ""
+        s.transparency = 0.4
+        # drawing: inside the window only
+        x0, y0, x1, y1 = G.rect[0], G.rect[1], G.rect[0] + G.rect[2], G.rect[1] + G.rect[3]
+        G.zoom(3.0, mid(sk))
+        pts = [p for q in G.picture() for p in ([q[1:3], q[3:5]] if q[0] == "rect" else q[1] if q[0] in ("line", "tri") else [q[6][:2], q[6][2:]])]
+        res["nothing drawn outside the window"] = len(pts) > 50 and all(x0 - 1e-6 <= p[0] <= x1 + 1e-6 and y0 - 1e-6 <= p[1] <= y1 + 1e-6 for p in pts)
+        hg.refresh(ctx)
+        G.sel, G.ports = set(), set()
+        G.fit(set(own))
+        import gpu
+        if bpy.app.background and hasattr(gpu, "init"):
+            gpu.init()
+        off = gpu.types.GPUOffScreen(900, 600)
+        with off.bind():
+            gpu.state.active_framebuffer_get().clear(color=(0, 0, 0, 1), depth=1.0)
+            with gpu.matrix.push_pop(), gpu.matrix.push_pop_projection():
+                gpu.matrix.load_matrix(Matrix.Identity(4))
+                gpu.matrix.load_projection_matrix(Matrix(((2 / 900, 0, 0, -1), (0, 2 / 600, 0, -1), (0, 0, -1, 0), (0, 0, 0, 1))))
+                hg.render(G.picture(), (900, 600))
+            pix = np.array(gpu.state.active_framebuffer_get().read_color(0, 0, 900, 600, 4, 0, 'UBYTE').to_list()).reshape(600, 900, 4)
+        off.free()
+        if os.environ.get("HISTVIZ_SHOT"):
+            im = bpy.data.images.new("hvn_shot", 900, 600)
+            im.pixels.foreach_set((pix.astype(np.float32) / 255.0).ravel())
+            im.filepath_raw, im.file_format = os.environ["HISTVIZ_SHOT"], 'PNG'
+            im.save()
+            bpy.data.images.remove(im)
+        q = G.to_px((at(o)[0] + bx(o)["w"] - 12, at(o)[1] - 4))
+        outside = pix.copy()
+        outside[int(y0) - 1:int(y1) + 2, int(x0) - 1:int(x1) + 2] = 0
+        dark = lambda n: int((pix[int(mid(n)[1]) - 8:int(mid(n)[1]) + 8, int(G.to_px(at(n))[0]) + 4:int(mid(n)[0]), :3].max(axis=2) < 90).sum())
+        res["pixels: a white node, its name in it, black around the window"] = (bool((pix[int(q[1]), int(q[0]), :3] > 250).all())
+                                                                               and int(outside[:, :, :3].max()) == 0 and dark(o) > 10) or \
+            (pix[int(q[1]), int(q[0])].tolist(), int(outside[:, :, :3].max()), dark(o))
+        # a tool's click on it is not in the view
+        ev = lambda x, y: SimpleNamespace(mouse_x=region.x + x, mouse_y=region.y + y)
+        G.rect = [region.width * 0.4, region.height * 0.4, region.width * 0.2, region.height * 0.2]
+        c1 = pr._viewport_at(ctx, ev(region.width // 2, region.height // 2))
+        # Hide Window on Replace
+        r1 = bpy.ops.surfcore.history_replace(target=S.name, old=A.name, new=C.name)
+        on = hg.running()
+        s.hide_on_replace = True
+        r2 = bpy.ops.surfcore.history_replace(target=S.name, old=C.name, new=A.name)
+        res["Hide Window on Replace: closes only when on"] = r1 == r2 == {'FINISHED'} and on and not hg.running()
+        c2 = pr._viewport_at(ctx, ev(region.width // 2, region.height // 2))
+        res["on the window no point of the view, closed again one"] = c1 is None and c2 is not None and c2[2] == region
+        # the running window: its operator's steps with made-up events (a stand-in for the operator; no window in the background)
+        class Ctx:
+            window_manager = SimpleNamespace(modal_handler_add=lambda op: None, windows=ctx.window_manager.windows,
+                                             surfcore_histviz=s)
+
+            def __getattr__(self, n):
+                return getattr(ctx, n)
+        cx, cls = Ctx(), hg.SURFCORE_OT_histviz_graph
+        op = SimpleNamespace(report=lambda *a_: None, as_pointer=lambda: 0)
+        op._close, op._other_tool = (lambda c_: cls._close(op, c_)), (lambda c_: cls._other_tool(op, c_))
+
+        def modal(kind, value, p, **kw):
+            e = SimpleNamespace(**{**dict(type=kind, value=value, mouse_x=region.x + p[0], mouse_y=region.y + p[1], mouse_prev_x=0, mouse_prev_y=0,
+                                          shift=False, ctrl=False, alt=False, unicode=""), **kw})
+            return cls.modal(op, cx, e)
+        pick([O])
+        i0 = cls.invoke(op, cx, None)
+        G, free = hg._state["board"], hg.free_part(area, region)
+        r = G.rect
+        res["opened: in the free part of the view"] = (i0 == {'RUNNING_MODAL'} and hg.running() and free[0] <= r[0] and r[0] + r[2] <= free[0] + free[2]
+                                                        and free[1] <= r[1] and r[1] + r[3] <= free[1] + free[3])
+        G.rect = [free[0] + 5.0, free[1] + 5.0, free[2] - 10.0, free[3] - 10.0]
+        G.fit(set(own))
+        away = modal('LEFTMOUSE', 'PRESS', (r[0] - 3000, r[1]))
+        p = mid(sk)
+        G.event("MOUSEMOVE", "NOTHING", p)
+        got = [modal('LEFTMOUSE', 'PRESS', p), modal('LEFTMOUSE', 'RELEASE', p)]
+        res["modal: a click beside it is passed on, one on a tool node picks its object"] = away == {'PASS_THROUGH'} and got == [{'RUNNING_MODAL'}] * 2 \
+            and {x.name for x in ctx.selected_objects if not x.get("sc_display")} == {sf} and G.sel == {sk}
+        hg._state["menu"] = True
+        op._sc_stopped = True
+        cls._other_tool(op, cx)
+        kept = hg.running() and not op._sc_stopped
+        hg._state["menu"] = False
+        op._sc_stopped = True
+        cls._other_tool(op, cx)
+        res["a tool from its own menu keeps it, another one closes it"] = kept and not hg.running() and modal('MOUSEMOVE', 'NOTHING', p) == {'CANCELLED'}
+        op._sc_stopped = False
+        cls.invoke(op, cx, None)
+        res["opened again as it was left; Esc on it closes it"] = hg._state["board"] is G and modal('ESC', 'PRESS', p) == {'FINISHED'} and not hg.running()
+        pr._running[:] = [x for x in pr._running if x[0] is not op]
+        res["nothing left behind"] = not pr.covered and hg._state["handler"] is None and \
+            not any(h is hg.mark for hs in (bpy.app.handlers.depsgraph_update_post, bpy.app.handlers.undo_post, bpy.app.handlers.redo_post)
+                    for h in hs)
+    finally:
+        hg.forget()
+        for p in props:
+            s.property_unset(p)
+        for x in [x for x in bpy.data.objects if x.name not in there]:
+            bpy.data.objects.remove(x)
+    check("History Visualizer Node Graph: curves -> skin -> offset as free nodes with lines: zoom, pan, drag, Ctrl+drag, green spacer, "
+          "clicks, box, magnifier, Collapse, Search, Node Tree Transparency, Hide Window on Replace",
+          len(res) == 33 and all(v is True for v in res.values()), str(len(res)) + " " + str({a: b for a, b in res.items() if b is not True}))
+
+
 def t_information_spans():
     """Information Window's spans with a double knot (stress run 2026-12-21): spans between distinct knots, as Check Model counts
     them: a degree 2 curve with knots 0 0 0 0.5 0.5 1 1 1 has 2 spans (5 CVs - degree was 3); a torus of two rational circles 4 x 4."""
@@ -15473,13 +15758,14 @@ def t_offset_crease_history():
         o["sc_trim"] = json.dumps({"loops": [[[0.05, 0.1], [0.25, 0.1], [0.25, 0.9], [0.05, 0.9]]]})
         root.rebuild_display(o)
         st.update_builds_using(o.name)
-        gone = [x.hide_get() for x in new]
+        seen = lambda: [(x.hide_get(), root.display_child(x).hide_get()) for x in new]
+        gone = seen()
         del o["sc_trim"]
         root.rebuild_display(o)
         st.update_builds_using(o.name)
-        back = [x.hide_get() for x in new]
+        back = seen()
         check("Object Edit > Offset over a crease: a side trimmed away is hidden, and shown when it is back",
-              gone == [False, True] and back == [False, False] and not any("sc_trim" in x for x in new), (gone, back))
+              gone == [(False,) * 2, (True,) * 2] and back == [(False,) * 2] * 2 and not any("sc_trim" in x for x in new), (gone, back))
         o = fold("SMOKE_creaseh_late", 1000, 0)
         have = {x.name for x in bpy.data.objects}
         one = offset(o)
@@ -16701,7 +16987,7 @@ def t_feature_modifier_more():
         pick([flat])
         r = bpy.ops.surfcore.feature_modifier('EXEC_DEFAULT', source_reference=ref.name, targets=json.dumps([long.name]),
                                               continuity_check=True)
-        locs = [x for x in bpy.data.objects if x.name not in have and any("surface_continuity" in str(x.get(q, "")) for q in x.keys())]
+        locs = [x for x in bpy.data.objects if x.name not in have and "sc_locator" in x and x.name.startswith("surface_continuity")]
         check("Feature Modifier Continuity Check: a continuity locator where the copy meets the target", r == {'FINISHED'}
               and len(locs) == 1, (r, len(locs)))
     finally:
@@ -18401,6 +18687,363 @@ def _xfr_clean(before):
             for ch in list(o.children):
                 bpy.data.objects.remove(ch)
             bpy.data.objects.remove(o)
+
+
+def t_transformer_rig_stress():
+    """Transformer Rig's stress as Alias 2027.1 (alias_check/transformer_rig_stress_2027.json): twelve limits recorded by moving a modifier up beside or
+    across a constraint. Below them the targets follow, above them the rig fails: the targets stay as they were, a red arrow at the place."""
+    import importlib
+    tr, rs, rg = (importlib.import_module(M + "." + n) for n in ("transformerrig", "rigstress", "rigs"))
+    ref = json.load(open(os.path.join(os.environ.get("SC_TREE") or os.path.expanduser("~/Documents/surfcore"), "alias_check", "transformer_rig_stress_2027.json")))
+    before, y0, res = set(bpy.data.objects.keys()), 12650.0, {}
+
+    def line(tag, P):
+        a, b = np.array(P)
+        return mk(tag, [tuple(a + t * (b - a) + (0, y0, 0)) for t in np.linspace(0, 1, 4)], 3)
+
+    def run(tag, mod, con, density, old=False):
+        seen = set(bpy.data.objects.keys())
+        tgt = root.create_cage(f"SMOKE_{tag}_t", (3, 1, [0] * 4 + [1] * 4, [0, 0, 1, 1], 4, 2, [(100 * i / 3 * k, (y0 + y) * k, 0) for i in range(4) for y in (0, 100)], None), [ctx.collection])
+        root.rebuild_display(tgt)
+        m, c = line(tag + "_m", mod), line(tag + "_c", con)
+        pick([tgt])
+        bpy.ops.surfcore.transformer_rig('EXEC_DEFAULT')
+        if old:
+            _xfr_as_before()
+        rig = [bpy.data.objects[n] for n in set(bpy.data.objects.keys()) - seen if tr.KEY in bpy.data.objects[n]][0]
+        rig.name = f"SMOKE_{tag}_rig"
+        if not old:
+            d = tr.data(rig)
+            d["density"], d["auto_update"] = density, False
+            tr._save(rig, d)
+        pick([c])
+        bpy.ops.surfcore.transformer_rig_constraint('EXEC_DEFAULT', continuity="POSITION")
+        pick([m])
+        bpy.ops.surfcore.transformer_rig_free_modifier('EXEC_DEFAULT')
+        P = rg._world_points(m)
+
+        def go(up):
+            rg._write(m, P + np.array((0, 0, up * k)))
+            ctx.view_layer.update()
+            pick([rig])
+            bpy.ops.surfcore.transformer_rig_go('EXEC_DEFAULT')
+            return tr._stats[rig.name], np.array(root.surface_tuple(tgt, world=True)[6]) / k
+        return rig, go
+    try:
+        off = []
+        for i, q in enumerate(ref["limits"]):
+            rig, go = run(f"xst{i}", q["modifier"], ref["constraint"], q["density"])
+            (n, low), A = go(q["holds"] * 0.9)
+            good = low == "Done" and rig.name not in tr._stress and np.abs(A[:, 2]).max() > 0.5
+            (n, high), B = go(q["fails"] * 1.12)
+            fail = high == "Failed. Stress exceeds threshold." and np.array_equal(A, B) and len(tr._stress.get(rig.name, ())) == 1
+            if i > 2 and not (good and fail):                # (two lines that cross: one sample more or less moves the limit far)
+                off.append((i, q["density"], n, q["samples"], low, high, good, fail))
+            if i == 4:                                       # ten samples a line, 5 mm apart: the end of the lines, as Alias' arrow
+                p, move, _l = tr._stress[rig.name][0]
+                got = p / k - (0, y0, 0)
+                res["the arrow at an end of the lines, along the move"] = (min(abs(got[1] + 20), abs(got[1] - 120)) < 1e-3 and min(abs(got[0] - 50), abs(got[0] - 55)) < 1e-3
+                                                                           and np.abs(move[:2]).max() < 1e-9 < move[2], (got.tolist(), list(move)))
+                res["its label"] = [t for t, _p, _c in tr.rig_labels(rig)].count("Max stress") == 1, [t for t, _p, _c in tr.rig_labels(rig)]
+                S = tr._moves[rig.name]
+                res["the lines of Draw Modifier Sampling"] = len(S[0]) == n // 2 and np.abs(S[1][:, 2] / k - q["fails"] * 1.12).max() < 1e-6, (len(S[0]), n)
+                (n, back), C_ = go(q["holds"] * 0.9)
+                res["moved back: it follows again"] = back == "Done" and rig.name not in tr._stress and np.abs(C_ - A).max() < 1e-6, (back, float(np.abs(C_ - A).max()))
+                go(q["fails"] * 1.12)
+                pick([rig])
+                bpy.ops.surfcore.transformer_rig_revert('EXEC_DEFAULT')
+                res["Revert: no arrow left"] = not any(x.startswith("SMOKE_xst4") for x in tr._stress), list(tr._stress)
+        res["nine rigs, below and above Alias' limits (its count of samples is one less here)"] = not off, off
+        most = []
+        for q in ref["limits"]:                              # with Alias' own samples: the limit itself
+            sets = [np.linspace(*np.array(P), n) for P, n in zip((ref["constraint"], q["modifier"]), q["counts"])]
+            S, V = tr._dedupe(np.vstack(sets), np.vstack([0 * sets[0], 0 * sets[1] + (0, 0, (q["holds"] + q["fails"]) / 2)]), 1e-6)
+            most.append(rs.stress(S, V)[0])
+        res["Alias' twelve limits: 2 within 1 %"] = max(abs(a - 2) for a in most) < 0.02, [round(a, 4) for a in most]
+        P, V = np.array([(0, 0, 0), (3.0, 0, 0)]), np.array([(0, 0, 0), (0, 0, 6.0)])
+        P3, V3 = np.array([(0, 0, 0), (1.0, 0, 0), (0, 2.0, 0)]), np.array([(0, 0, 0), (0, 0, 1.0), (0, 0, 3.0)])
+        w = (1 / 1 + 3 / 2 / 2) / 1.5, (1 / 1 + 2 / 5) / (1 + 1 / math.sqrt(5)), (3 / 4 + 2 / 5) / (0.5 + 1 / math.sqrt(5))     # by hand
+        res["two and three samples by hand"] = (abs(rs.stress(P, V)[0] - 2) < 1e-12 and abs(rs.stress(P3, V3)[0] - max(w)) < 1e-12 and rs.stress(P3, V3)[1] == int(np.argmax(w))
+                                                and rs.stress(np.array([(0, 0, 0)] * 2), V)[0] == 0 and rs.stress(P, 0 * V) == (0.0, 0), (rs.stress(P, V), rs.stress(P3, V3), w))
+        one, _go = run("xst_a", ref["limits"][4]["modifier"], ref["constraint"], 0.1)            # "a" comes before all others by name
+        one.name = "SMOKE_xst A"
+        extra = line("xst_more", ((70, 0, 5), (70, 90, 5)))
+        pick([extra])
+        bpy.ops.surfcore.transformer_rig_constraint('EXEC_DEFAULT', continuity="POSITION")
+        res["a part goes to the rig worked on last, whatever the names"] = extra.name in tr.data(one)["constraints"], [r.name for r in tr.rigs() if extra.name in tr.parts(tr.data(r))]
+        rig, go = run("xstold", ref["limits"][0]["modifier"], ref["constraint"], 1.0, old=True)
+        got = go(60.0)
+        res["a rig from before Alias' rule: no limit"] = got[0][1] == "Done" and np.abs(got[1][:, 2]).max() > 1, got[0]
+    finally:
+        _xfr_clean(before)
+        for kept in (tr._stress, tr._moves):
+            for n in [n for n in kept if n.startswith("SMOKE_xst")]:
+                del kept[n]
+    check("Transformer Rig stress: Alias' twelve limits (the largest mean of move difference / distance, weighted by 1 / distance, is 2); over it the targets stay as they were, "
+          "one arrow Max stress", all(v[0] for v in res.values()), {a: v for a, v in res.items() if not v[0]} or len(res))
+
+
+def t_transformer_rig_copied():
+    """Shift+D of a Transformer Rig: with all its parts a rig of its own; without them no second rig that moves the original's targets."""
+    import importlib
+    tr, rg = (importlib.import_module(M + "." + n) for n in ("transformerrig", "rigs"))
+    before, y0, res = set(bpy.data.objects.keys()), 13050.0, {}
+
+    def line(tag, x):
+        return mk(tag, [(x, y0 + y, 0) for y in (-20, 27, 73, 120)], 3)
+
+    def high(o):
+        return float(np.abs(np.array(root.surface_tuple(o, world=True)[6])[:, 2]).max()) / k
+
+    def lift(m, up):
+        P = rg._world_points(m)
+        P[:, 2] = up * k
+        rg._write(m, P)
+        ctx.view_layer.update()
+
+    def dup(obs):
+        had = set(bpy.data.objects.keys())
+        pick([x for o in obs for x in [o] + [c for c in o.children if c.get("sc_display")]])
+        bpy.ops.object.duplicate()
+        ctx.view_layer.update()
+        got = [bpy.data.objects[n] for n in set(bpy.data.objects.keys()) - had if not bpy.data.objects[n].get("sc_display")]
+        return {o.name.split(".")[0]: o for o in got}
+    try:
+        T = root.create_cage("SMOKE_xcp_t", (1, 1, [0, 0, 1, 1], [0, 0, 1, 1], 2, 2, [(x * k, (y0 + y) * k, 0) for x in (0, 100) for y in (0, 100)], None), [ctx.collection])
+        root.rebuild_display(T)
+        C, Mo = line("xcp_c", 50), line("xcp_m", 80)
+        pick([T])
+        bpy.ops.surfcore.transformer_rig('EXEC_DEFAULT')
+        R = tr.current(ctx)
+        R.name = "SMOKE_xcp_rig"
+        pick([C])
+        bpy.ops.surfcore.transformer_rig_constraint('EXEC_DEFAULT', continuity="POSITION")
+        pick([Mo])
+        bpy.ops.surfcore.transformer_rig_free_modifier('EXEC_DEFAULT')
+        d = tr.data(R)
+        d["auto_update"] = True
+        tr._save(R, d)
+        lift(Mo, 20)
+        a = high(T)
+        n = dup([R, T, C, Mo])
+        lift(n[Mo.name], 40)
+        res["all copied: a rig of its own"] = a > 5 and abs(high(T) - a) < 1e-4 and abs(high(n[T.name]) - 2 * a) < 0.01 * a, (a, high(T), high(n[T.name]))
+        lift(Mo, 10)
+        res["and the other way round"] = abs(high(T) - a / 2) < 0.01 * a and abs(high(n[T.name]) - 2 * a) < 0.01 * a, (high(T), high(n[T.name]))
+        n = dup([R, Mo])
+        a = high(T)
+        lift(n[Mo.name], 60)
+        res["the rig and a modifier only: the original stays"] = abs(high(T) - a) < 1e-4 and tr.KEY not in n[R.name], (a, high(T))
+        n = dup([R])
+        res["the rig alone: no second rig"] = tr.KEY not in n[R.name] and tr.KEY in R, list(n)
+        lift(Mo, 30)
+        res["the original follows as before"] = abs(high(T) - 3 * a) < 0.02 * a, (a, high(T))
+    finally:
+        _xfr_clean(before)
+    check("Transformer Rig copied with Shift+D: with its parts a rig of its own, without them the original's targets stay", all(v[0] for v in res.values()),
+          {a: v for a, v in res.items() if not v[0]} or len(res))
+
+
+def t_transformer_rig_edges():
+    """Transformer Rig: edges as constraints (Alias' pick mask: Surface Trim Edge): the same as a curve along the edge as it was before the rig."""
+    import importlib
+    tr, rg, ed, te = (importlib.import_module(M + "." + n) for n in ("transformerrig", "rigs", "edges", "trimedge"))
+    before, y0, res = set(bpy.data.objects.keys()), 13250.0, {}
+
+    def srf(tag, dx=0.0):
+        cv = [((dx + x) * k, (y0 + y) * k, z * k) for x, z in ((0, 0), (35, 14), (70, 14), (105, 0)) for y in (0, 40, 90)]
+        o = root.create_cage(f"SMOKE_{tag}", (3, 2, [0] * 4 + [1] * 4, [0] * 3 + [1] * 3, 4, 3, cv, None), [ctx.collection])
+        root.rebuild_display(o)
+        return o
+
+    def world(o):                                        # points on it (the rig may raise its degree)
+        uv = [(u, v) for u in np.linspace(0, 1, 9) for v in np.linspace(0, 1, 9)]
+        return np.array(sc.surface_eval(root.surface_tuple(o, world=True), uv)[0])[:, :3] / k
+
+    def edge(*es):
+        pick([])
+        ed.set_picked(ctx.scene, list(es))
+
+    def rig(tag, target, constrain, up=9.0, **spans):
+        pick([target])
+        ed.set_picked(ctx.scene, [])
+        bpy.ops.surfcore.transformer_rig('EXEC_DEFAULT', **spans)
+        r = tr.current(ctx)
+        r.name = f"SMOKE_{tag}_rig"
+        d = tr.data(r)
+        d["auto_update"] = True
+        tr._save(r, d)
+        x = target.data and min(p[0] for p in world(target))
+        m = mk(tag + "_m", [(x + 50, y0 + y, 12) for y in (20, 40, 60, 80)], 3)
+        constrain(r)
+        ed.set_picked(ctx.scene, [])
+        pick([m])
+        bpy.ops.surfcore.transformer_rig_free_modifier('EXEC_DEFAULT')
+        P = rg._world_points(m)
+        P[:, 2] += up * k
+        rg._write(m, P)
+        ctx.view_layer.update()
+        return r
+
+    def con(r):
+        return bpy.ops.surfcore.transformer_rig_constraint('EXEC_DEFAULT', continuity="POSITION")
+    try:
+        A, B = srf("xed_a"), srf("xed_b")
+        start = world(A)
+
+        def by_edges(r):
+            edge((A.name, "U0"), (A.name, "V1"))
+            res["runs"] = con(r) == {'FINISHED'} and sorted(tr.data(r)["constraints"]) == [f"{A.name}|U0", f"{A.name}|V1"], list(tr.data(r)["constraints"])
+
+        def by_curves(r):
+            S = root.surface_tuple(B, world=True)
+            cs = []
+            for i, e in enumerate(("U0", "V1")):
+                c = ed.edge_curve(S, e)
+                cs.append(mk(f"xed_c{i}", [tuple(np.array(p) / k) for p in c[2]], c[0]))
+            pick(cs)
+            con(r)
+        ra, rb = rig("xed_a", A, by_edges), rig("xed_b", B, by_curves)
+        a, b = world(A), world(B)
+        res["as with curves along them"] = np.abs(a - b).max() < 1e-6 and np.abs(a - start).max() > 3, (float(np.abs(a - b).max()), float(np.abs(a - start).max()))
+        hold = np.abs(a - start).max(axis=1).reshape(9, 9)
+        res["the edges stay"] = tr._stats[ra.name][1] == "Done" and hold[0].max() < 0.02 and hold[:, -1].max() < 0.02, (tr._stats[ra.name], hold[0].max(), hold[:, -1].max())
+        res["labels"] = [t for t, _p in tr.constraint_labels(ra)] == ["Pos", "Pos"], tr.constraint_labels(ra)
+        # a further edge of the surface as it is changed by now: taken from before the rig
+        pick([ra])
+        edge((A.name, "U1"))
+        ctx.view_layer.objects.active = ra
+        con(ra)
+        c = np.array(sc.curve_eval(tr._as("C", tr.data(ra)["constraints"][f"{A.name}|U1"][1]), 0.5, 0)[0])[:3] / k
+        res["an edge of a changed target: its place before the rig"] = np.abs(c - start[-5]).max() < 1e-6, (c.tolist(), start[-5].tolist())
+        A.name = "SMOKE_xed_new"
+        ctx.view_layer.update()
+        res["renamed"] = sorted(tr.data(ra)["constraints"]) == [f"SMOKE_xed_new|{e}" for e in ("U0", "U1", "V1")], list(tr.data(ra)["constraints"])
+        ctx.view_layer.objects.active = ra
+        edge((A.name, "U1"))
+        ctx.view_layer.objects.active = ra
+        bpy.ops.surfcore.transformer_rig_remove('EXEC_DEFAULT')
+        res["Remove From Rig: the edge again out"] = np.abs(world(A) - a).max() < 1e-6 and len(tr.data(ra)["constraints"]) == 2, list(tr.data(ra)["constraints"])
+        # a trimmed target: its trim edge (a line across at u = 0.8, exact) holds
+        T = srf("xed_t")
+        T["sc_trim"] = json.dumps({"loops": [[(0, 0), (0.8, 0), (0.8, 1), (0, 1)]]})
+        root.rebuild_display(T)
+        cut = [e for e in te.edges_of(T) if te.is_trim(e) and all(abs(q[0] - 0.8) < 1e-6 for q in te.find(T, e)[1])]
+        line = np.array(sc.surface_eval(root.surface_tuple(T, world=True), [(0.8, v) for v in np.linspace(0, 1, 9)])[0])[:, :3] / k
+
+        def by_trim(r):
+            edge((T.name, cut[0]))
+            con(r)
+        rt = rig("xed_t", T, by_trim, min_spans_u=8, min_spans_v=4)
+        own = np.array(sc.curve_polyline(tr._as("C", next(iter(tr.data(rt)["constraints"].values()))[1]), 8)) / k
+        res["a trim edge is the line on the surface"] = len(cut) == 1 and float(np.abs(own[:, 0] - line[0, 0]).max()) < 1e-3, own[:2].tolist()
+        L = srf("xed_l")
+
+        def by_line(r):
+            pick([mk("xed_line", [tuple(line[0]), tuple(line[-1])], 1)])
+            con(r)
+        rl = rig("xed_l", L, by_line, min_spans_u=8, min_spans_v=4)
+        g, w = (tr.rig_field(tr.data(r))[0](line * k) / k for r in (rt, rl))
+        res["as with a line there, which holds"] = (np.abs(world(T) - world(L)).max() < 0.01 and np.abs(world(T) - start).max() > 3 and max(np.abs(g).max(), np.abs(w).max()) < 0.01,
+                                                    (float(np.abs(world(T) - world(L)).max()), float(np.abs(g).max()), float(np.abs(w).max())))
+    finally:
+        ed.set_picked(ctx.scene, [])
+        _xfr_clean(before)
+    check("Transformer Rig: edges as constraints, also of the targets: as a curve along the edge before the rig; renamed, removed, trim edges", all(v[0] for v in res.values()),
+          {a: v for a, v in res.items() if not v[0]} or len(res))
+
+
+def t_transformer_rig_pick_mask():
+    """Transformer Rig Toolbox > Show Pick Mask as Alias 2027.1's window: one mask for all tools, by the mode what can be switched."""
+    import importlib
+    from types import SimpleNamespace
+    rm, pr, pk, pal = (importlib.import_module(M + "." + n) for n in ("rigmask", "prompts", "picking", "palette"))
+    before, y0, res = set(bpy.data.objects.keys()), 12850.0, {}
+    waited, wm = pr.waiting["tool"], ctx.window_manager
+    was = {n: getattr(rm.mask(), n) for n, _l in rm.TYPES}
+    try:
+        bpy.ops.surfcore.transformer_rig_pick_mask_set('EXEC_DEFAULT', clear=False)
+        crv = mk("xpm_c", [(0, y0, 0), (40, y0, 0)], 1)
+        srf = root.create_cage("SMOKE_xpm_s", (1, 1, [0, 0, 1, 1], [0, 0, 1, 1], 2, 2, [(x * k, (y0 + y) * k, 0) for x in (0, 40) for y in (10, 40)], None),
+                               [ctx.collection])
+        root.rebuild_display(srf)
+        me = bpy.data.meshes.new("SMOKE_xpm_m")
+        me.from_pydata([(0, (y0 + 50) * k, 0), (40 * k, (y0 + 50) * k, 0), (0, (y0 + 90) * k, 0)], [], [(0, 1, 2)])
+        msh = bpy.data.objects.new("SMOKE_xpm_m", me)
+        ctx.collection.objects.link(msh)
+        ctx.view_layer.update()
+        can = lambda: "".join(c for c, o in zip("CSM", (crv, srf, msh)) if pk.matches(o, "OBJECT"))
+        tool = lambda name: pr.waiting.__setitem__("tool", None if name is None else "surfcore.transformer_rig" + name)
+        got = {}
+        for name in ("", "_flexible", "_rigid", "_free_modifier", "_predefined_modifier", "_constraint", "_remove", None):
+            tool(name)
+            got[name] = can()
+        res["all on: everything as before"] = set(got.values()) == {"CSM"}, got
+        rm.mask().surfaces = False
+        for name in got:
+            tool(name)
+            got[name] = can()
+        res["Surface off: for every tool of the rig, no other"] = got.pop(None) == "CSM" and set(got.values()) == {"CM"}, got
+        text = [pr.prompt_text("x", "surfcore.transformer_rig" + n, ctx) for n in ("_rigid", "_constraint")]
+        res["the status bar names what is left"] = "Pick Mask: Mesh, Curve " in text[0] and "Pick Mask: Curve " in text[1], text
+        bpy.ops.surfcore.transformer_rig_pick_mask_set('EXEC_DEFAULT', clear=True)
+        res["Clear All"] = (tool("_flexible"), can())[1] == "" and (tool("_free_modifier"), can())[1] == "M", can()          # (a mesh is refused by the tool itself)
+        bpy.ops.surfcore.transformer_rig_pick_mask_set('EXEC_DEFAULT', clear=False)
+        res["Reset"] = (tool("_flexible"), can())[1] == "CSM" and "Pick Mask" not in pr.prompt_text("x", "surfcore.transformer_rig_rigid", ctx), can()
+        rm.mask().surfaces = False
+        # a box drag while Add Constraints waits: Blender has selected all three (and the plate's display), the surface goes again
+        tool("_constraint")
+        pick([])
+        pr._box_pick[1] = set()
+        for o in (crv, srf, root.display_child(srf), msh):
+            o.select_set(True)
+        pr._box_done(ctx)
+        ctx.view_layer.update()
+        left = sorted(o.name for o in ctx.selected_objects if not o.get("sc_display") and o.name.startswith("SMOKE_xpm"))
+        res["a box"] = left == ["SMOKE_xpm_c", "SMOKE_xpm_m"] and not root.display_child(srf).select_get(), left
+        names = lambda mode: _mask_rows(rm, SimpleNamespace(mode=mode), ctx)
+        rows = {m: names(m) for m in rm.MODES}
+        res["the window"] = (rows["targets"] == ["Transformer Rig Pick Mask", "Select Target Geometry By", "surfaces", "meshes", "curves", "Reset", "Clear All"]
+                             and rows["remove"] == ["Transformer Rig Pick Mask", "Select Geometry To Remove By", *rows["targets"][2:]]
+                             and rows["constraints"] == ["Transformer Rig Pick Mask", "Select Constraint Geometry By", "surfaces", "(meshes)", "curves", "Reset", "Clear All"]
+                             and rows["modifiers"][1:] == ["Select Modifier Geometry By", *rows["constraints"][2:]], rows)
+        order = [e[0] for e in pal.OBJECT_EDIT]
+        i = order.index("Commit Transformer Rig")
+        res["the palette: after Commit, the waiting tool goes on"] = (order[i + 1] == "Show Pick Mask" and "surfcore.transformer_rig_pick_mask" in pr.NOT_TOOLS
+                                                                       and not getattr(rm.SURFCORE_OT_transformer_rig_pick_mask, "_sc_starts_tool", False), order[i:i + 2])
+    finally:
+        pr.waiting["tool"] = waited
+        for n, v in was.items():
+            setattr(rm.mask(), n, v)
+        _xfr_clean(before)
+    check("Transformer Rig Show Pick Mask: a type switched off is not picked by a click or box while a tool of the rig waits; all on by default, other "
+          "tools untouched", all(v[0] for v in res.values()), {a: v for a, v in res.items() if not v[0]} or len(res))
+
+
+def _mask_rows(rm, op, context):
+    """What Show Pick Mask draws: its label and the names of its check boxes."""
+    got = []
+
+    class Lay:
+        enabled = True
+
+        def column(self, **_kw):
+            return Lay()
+
+        row = column
+
+        def label(self, text=""):
+            got.append(text)
+
+        def prop(self, data, name, **_kw):
+            got.append(name if self.enabled else f"({name})")
+
+        def operator(self, _op, text=""):
+            got.append(text)
+            return Lay()
+    op.layout = Lay()
+    rm.SURFCORE_OT_transformer_rig_pick_mask.draw(op, context)
+    return got
 
 
 def t_transformer_renamed():
@@ -22267,7 +22910,7 @@ def t_corner_blend_options():
         S, A = st.surface_world(o.name), st.surface_world(src.name)
         uv = [(a, b) for a in np.linspace(S[2][0], S[2][-1], 7) for b in np.linspace(S[3][0], S[3][-1], 7)]
         out.append((round(max(sc.surface_closest(A, p)[2] for p in sc.surface_eval(S, uv)[0]) / k, 4),
-                    "sc_trim" in o, src.hide_get()))
+                    "sc_trim" in o, src.hide_get() and not sys.modules[M].display_child(src).visible_get()))
     check("Corner Blend with Blend Trim Type Trim Convert: three untrimmed blends on the old ones (within the position "
           "tolerance), the trimmed ones hidden", r == {'FINISHED'} and len(conv) == 3
           and all(a < 0.011 and not t and h for a, t, h in out), (r, len(new), out))
@@ -24181,13 +24824,19 @@ def t_query_edit_two_set_fillets():
                   quad("f2", [(0, 41100, 0), (0, 41200, 0), (120, 41100, 0), (120, 41200, 0)]),
                   quad("w", [(80, 41000, -30), (80, 41200, -30), (80, 41000, 80), (80, 41200, 80)])]
         A = build()
+        copies = {}
         for n in sorted(A):
             c = bpy.data.objects[n].copy()
             c.data = c.data.copy()
             ctx.collection.objects.link(c)
+            copies[c.name] = np.array(root.surface_tuple(bpy.data.objects[n], world=True)[6])
+        ctx.view_layer.update()
         se.replace_surface(bpy.data.objects[inputs[2]], (1, 1, [0, 0, 1, 1], [0, 0, 1, 1], 2, 2, [(80 * k, y * k, z * k) for z in (-30, 90) for y in (41000, 41200)], None))
         ctx.view_layer.update()
-        check("A set fillet's surfaces and copies of them: all still there when an input changes", len(fillets()) == 4 and radii(A) == [10, 10], (radii(fillets())))
+        check("A set fillet's surfaces and copies of them: all still there when an input changes, the copies (without the inputs: no history) in their shape",
+              radii(A) == [10, 10] and all(n in bpy.data.objects and np.abs(np.array(root.surface_tuple(bpy.data.objects[n], world=True)[6]) - q).max() < 1e-9 * k + 1e-9
+                                           and "sc_build" not in bpy.data.objects[n] for n, q in copies.items()) and len(copies) == 2,
+              (radii(A), {n: n in bpy.data.objects and "sc_build" in bpy.data.objects[n] for n in copies}))
     finally:
         clear()
 
@@ -24420,6 +25069,282 @@ def t_variable_fillet_sets_min_radius():
               and all(x["spec"][0] == "FILLETSET" for x in res) and res[1]["spec"][1] == 3.14)
     check("Surface Fillet Variable Arc (Chord) with Use Minimum Radius on 2 + 2 surfaces and Bezier: one Form Factor raised so that "
           "every surface keeps 3.14 mm (2.78 without), 2 mm changes nothing; chords on the law 10 -> 20 (0.05 mm), contacts on the planes", ok, res)
+
+
+def _bc_new(before):
+    return [o for o in bpy.data.objects if o.name not in before]
+
+
+def _bc_clean(before, meshes, mats=()):
+    """Everything made since goes: objects, collections, meshes and the named materials."""
+    for o in _bc_new(before[0]):
+        bpy.data.objects.remove(o)
+    for c in [c for c in bpy.data.collections if c.name not in before[1]]:
+        bpy.data.collections.remove(c)
+    for m in [m for m in bpy.data.meshes if m.name not in meshes and m.users == 0]:
+        bpy.data.meshes.remove(m)
+    for m in mats:
+        m = bpy.data.materials.get(m)
+        if m is not None:
+            bpy.data.materials.remove(m)
+
+
+def _bc_start():
+    return ({o.name for o in bpy.data.objects}, {c.name for c in bpy.data.collections}), {m.name for m in bpy.data.meshes}
+
+
+def _bc_surface(name, at=(0.0, 0.0, 0.0)):
+    S = (1, 1, [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 1.0, 1.0], 2, 2,
+         [(at[0] + x * k, at[1] + y * k, at[2] + 0.001 * x * y * k) for x in (0.0, 100.0) for y in (0.0, 100.0)], None)
+    ob = root.create_cage("SMOKE_" + name, S, [ctx.scene.collection])
+    root.rebuild_display(ob)
+    ctx.view_layer.update()
+    return ob
+
+
+def _bc_cvs(ob):
+    return np.array(cu.curve_tuple(ob, True)[2] if "sc_curve" in ob else root.surface_tuple(ob, world=True)[6]) / k
+
+
+def _bc_shown(ob):
+    d = root.display_child(ob)
+    P = np.array([tuple(d.matrix_world @ v.co) for v in d.data.vertices]) / k
+    return P.min(0), P.max(0)
+
+
+def t_blender_apply():
+    """Blender's Object > Apply, Set Origin and Clear Parent on surfaces and curves with their controls off (as they are by default): they stay
+    where they are, in their size; their display stays theirs; Join leaves the active surface whole."""
+    before = _bc_start()
+    up = ctx.view_layer.update
+    try:
+        res = {}
+        for kind in ("surface", "curve"):
+            for what in ("apply", "scale", "origin", "mirror", "group"):
+                ob = _bc_surface("bca") if kind == "surface" else mk("bca", [(0, 0, 0), (100, 20, 0), (200, 0, 30), (300, 50, 0)])
+                root.set_controls(ob, False)
+                ob.location = (30 * k, 9100 * k, 10 * k)
+                ob.rotation_euler = (0.2, 0.1, 0.7)
+                ob.scale = (-1.0, 1.0, 1.0) if what == "mirror" else (2.0, 3.0, 1.0)
+                g = bpy.data.objects.new("SMOKE_bcg", None)
+                ctx.scene.collection.objects.link(g)
+                if what == "group":
+                    g.scale = (2.0, 2.0, 2.0)
+                    ob.parent = g
+                up()
+                was, shown = _bc_cvs(ob), _bc_shown(ob)
+                pick(root.with_display(ob))
+                if what == "origin":
+                    ctx.scene.cursor.location, cur = (0.0, 9000 * k, 0.0), tuple(ctx.scene.cursor.location)
+                    bpy.ops.object.origin_set(type='ORIGIN_CURSOR')
+                    ctx.scene.cursor.location = cur
+                elif what == "group":
+                    bpy.ops.object.parent_clear(type='CLEAR_KEEP_TRANSFORM')
+                else:
+                    bpy.ops.object.transform_apply(location=what != "scale", rotation=what != "scale", scale=True)
+                up()
+                now = _bc_shown(ob)
+                res[kind, what] = (float(np.abs(_bc_cvs(ob) - was).max()), max(float(np.abs(a - b).max()) for a, b in zip(now, shown)),
+                                   len([o for o in _bc_new(before[0][0]) if o.get("sc_display")]))
+                for o in _bc_new(before[0][0]):
+                    bpy.data.objects.remove(o)
+        check("Apply, Set Origin, Clear Parent (Blender) leave surfaces and curves with controls off where they are, one display each",
+              all(a < 5e-3 and b < 5e-3 and n == 1 for a, b, n in res.values()), res)
+        a, b = _bc_surface("bcj"), _bc_surface("bcj2", (300 * k, 0.0, 0.0))
+        was = _bc_cvs(a)
+        pick([*root.with_display(b), *root.with_display(a)[::-1]])
+        ctx.view_layer.objects.active = a
+        bpy.ops.object.join()
+        up()
+        got = _bc_cvs(a)
+        check("Join (Blender) leaves the active surface whole", got.shape == was.shape and np.abs(got - was).max() < 1e-6
+              and root.display_child(a) is not None, got.shape)
+    finally:
+        _bc_clean(*before)
+
+
+def t_blender_copies():
+    """Shift+D, paste and append of a curve, its extrusion and an offset of that: the copies' histories name the copies, not the originals or
+    objects of this file with the same names. A result copied without its inputs stays where it was put. A curve on a surface keeps to it."""
+    before = _bc_start()
+    up = ctx.view_layer.update
+    path = os.path.join(tempfile.mkdtemp(), "part.blend")
+    try:
+        c = mk("bcc", [(0, 9300, 0), (50, 9320, 0), (100, 9300, 0), (150, 9330, 0)])
+        up()
+        pick([c])
+        ex = _new_surface(bpy.ops.surfcore.extrude, direction="Z", distance=20 * k)[1][0]
+        pick([ex])
+        of = _new_surface(bpy.ops.surfcore.surface_offset, distance=2 * k)[1][0]
+        up()
+        three, res = (c, ex, of), {}
+        bpy.data.libraries.write(path, {x for o in three for x in root.with_display(o)})
+        spec = lambda o: json.loads(o["sc_build"]) if "sc_build" in o else None
+        top = lambda o: float(_bc_cvs(o)[:, 2].max())
+
+        def follow(cs, obs):
+            """How far the objects go when the curve is lifted by 5 mm."""
+            was = [top(o) for o in obs]
+            cs.location.z += 5 * k
+            up()
+            out = [round(top(o) - w, 3) for o, w in zip(obs, was)]
+            cs.location.z -= 5 * k
+            up()
+            return out
+
+        def three_of(new):
+            """(curve, extrusion, offset) among new objects."""
+            srf = [o for o in new if root.is_surface(o)]
+            return ([o for o in new if "sc_curve" in o][0], [o for o in srf if (spec(o) or {}).get("tool") == "EXTRUDE"][0],
+                    [o for o in srf if (spec(o) or {}).get("tool") == "OFFSET"][0])
+        for how in ("duplicate", "append"):
+            names = {o.name for o in bpy.data.objects}
+            if how == "duplicate":
+                pick([x for o in three for x in root.with_display(o)])
+                bpy.ops.object.duplicate()
+            else:
+                with bpy.data.libraries.load(path) as (src, dst):
+                    dst.objects = list(src.objects)
+                for o in dst.objects:
+                    ctx.scene.collection.objects.link(o)
+            up()
+            c2, ex2, of2 = three_of(_bc_new(names))
+            res[how] = (spec(ex2)["curves"] == [c2.name] and spec(of2)["surfaces"] == [ex2.name] and spec(ex)["curves"] == [c.name],
+                        follow(c, [ex, of, ex2, of2]) == [5.0, 5.0, 0.0, 0.0], follow(c2, [ex, of, ex2, of2]) == [0.0, 0.0, 5.0, 5.0])
+        for how in ("duplicate", "append"):                 # the offset alone
+            names = {o.name for o in bpy.data.objects}
+            if how == "duplicate":
+                pick(root.with_display(of))
+                bpy.ops.object.duplicate()
+            else:
+                with bpy.data.libraries.load(path) as (src, dst):
+                    dst.objects = [n for n in src.objects if n.startswith(of.name)]
+                for o in dst.objects:
+                    ctx.scene.collection.objects.link(o)
+            up()
+            of2 = [o for o in _bc_new(names) if root.is_surface(o)][0]
+            of2.location.y += 100 * k
+            up()
+            res[how + " alone"] = (spec(of2) is None, follow(c, [ex, of, of2]) == [5.0, 5.0, 0.0], True)
+        check("Copies made by Blender (Shift+D, append): their histories name the copies; without its inputs a copy stays where it is",
+              all(all(r) for r in res.values()), res)
+    finally:
+        _bc_clean(*before)
+        shutil.rmtree(os.path.dirname(path), ignore_errors=True)
+
+
+def t_blender_materials():
+    """A material given to a surface in Blender, or a renamed one: a diagnostic shade switched on and off, or a colour given to the
+    surface meanwhile, leaves the right one; so do further slots and a material on the object's slot."""
+    before = _bc_start()
+    mats = ["SMOKE_bcm1", "SMOKE_bcm2", "SMOKE_bcm3", "SMOKE_bcm4"]
+    cad = sys.modules[M + ".cadio"]
+    try:
+        m = [bpy.data.materials.new(n) for n in mats]
+        res = {}
+
+        def shade(ob, during=None):
+            for p in ("surfcore_zebra", "surfcore_iso_eval"):
+                setattr(ctx.scene, p, True)
+                if during:
+                    during()
+                setattr(ctx.scene, p, False)
+            return [s.material.name for s in root.display_child(ob).material_slots]
+        a = _bc_surface("bcm")
+        d = root.display_child(a)
+        d.data.materials[0] = m[0]
+        res["given in Blender"] = shade(a) == mats[:1]
+        d.data.materials.append(m[1])
+        res["two slots"] = shade(a) == mats[:2]
+        d.material_slots[0].link = 'OBJECT'
+        d.material_slots[0].material = m[2]
+        res["object's slot"] = shade(a) == [mats[2], mats[1]]
+        b = _bc_surface("bcm2", (0.0, 300 * k, 0.0))
+        cad.set_display_material(b, m[0])
+        m[0].name = mats[0] = "SMOKE_bcm1 renamed"
+        res["renamed"] = shade(b) == mats[:1]
+        res["colour while a shade is on"] = shade(b, lambda: cad.set_display_material(b, m[3])) == mats[3:]
+        check("Materials given in Blender or renamed are back after a diagnostic shade", all(res.values()), res)
+    finally:
+        for p in ("surfcore_zebra", "surfcore_iso_eval"):
+            setattr(ctx.scene, p, False)
+        _bc_clean(*before, mats)
+
+
+def t_trim_input_deleted():
+    """Trim Surface with Create History and two curves: one of them deleted, then the other or the surface moved: the trims stay (the hole of the
+    deleted curve would close); with both curves there they follow."""
+    before = _bc_start()
+    up = ctx.view_layer.update
+    try:
+        a = _bc_surface("bct", (0.0, 9700 * k, 0.0))
+
+        def ring(n, x):
+            return mk(n, [(x + p, 9750 + q, 50) for p, q in ((-10, -10), (10, -10), (10, 10), (-10, 10), (-10, -10))], 1)
+        r1, r2 = ring("bct1", 25), ring("bct2", 70)
+        up()
+        r = bpy.ops.surfcore.trim('EXEC_DEFAULT', surfaces=a.name, cutters=json.dumps([r1.name, r2.name]), trim_type="KEEP",
+                                  point=(48 * k, 9750 * k, 2.4 * k), vector="Z", create_history=True)
+        up()
+
+        def holes():
+            return sorted(round(float(np.mean([p[0] for p in lp])) * 100) for lp in json.loads(a["sc_trim"])["loops"])[:3]
+        first = holes()
+        r2.location.x += 5 * k
+        up()
+        both = holes()
+        bpy.data.objects.remove(root.display_child(r1))
+        bpy.data.objects.remove(r1)
+        r2.location.x += 5 * k
+        up()
+        one = holes()
+        a.location.x += 5 * k
+        up()
+        check("Trim history with a deleted curve: the trims stay as they are", r == {'FINISHED'} and len(first) == 3 and both != first and one == both == holes()
+              and "missing" in a.get("sc_report", ""), (r, first, both, one, holes(), a.get("sc_report")))
+    finally:
+        _bc_clean(*before)
+
+
+def t_unseen_places():
+    """Objects in a collection switched off by its check box have no world matrix after a file is opened or an undo: they get the one their
+    own channels and their parents' give, with those channels unchanged (else what is built from them is built at the origin). The stand-in of a
+    mesh with hidden triangles in a file saved while it was shown: the mesh comes back."""
+    before = _bc_start()
+    ks, ms = sys.modules.get(M + ".keepsafe"), sys.modules[M + ".meshselect"]
+    try:
+        col = bpy.data.collections.new("SMOKE_bcx")
+        ctx.scene.collection.children.link(col)
+        ctx.view_layer.layer_collection.children[col.name].exclude = True
+        g = bpy.data.objects.new("SMOKE_bcx_g", None)
+        c = bpy.data.objects.new("SMOKE_bcx_c", bpy.data.meshes.new("SMOKE_bcx_c"))
+        for o in (g, c):
+            col.objects.link(o)
+        g.location, g.scale = (0.0, 9500 * k, 0.0), (2.0, 2.0, 2.0)
+        c.parent, c.location, c.rotation_euler = g, (30 * k, 0.0, 0.0), (0.0, 0.0, 0.5)
+        own = tuple(c.location), tuple(c.rotation_euler), tuple(c.scale)
+        ctx.view_layer.update()
+        if ks is not None:
+            ks._on_undo()
+        at = np.array(c.matrix_world.translation) / k
+        check("Places of objects in a switched-off collection after opening a file", np.abs(at - (60.0, 9500.0, 0.0)).max() < 5e-3
+              and own == (tuple(c.location), tuple(c.rotation_euler), tuple(c.scale)), (at.tolist(), own))
+        me = bpy.data.meshes.new("SMOKE_bcx_scan")
+        me.from_pydata([(0, 0, 0), (k, 0, 0), (0, k, 0), (k, k, 0)], [], [(0, 1, 2), (1, 3, 2)])
+        scan = bpy.data.objects.new("SMOKE_bcx_scan", me)
+        ctx.scene.collection.objects.link(scan)
+        ctx.view_layer.update()
+        step = ms._RegionStep()
+        step.mesh, step.r = scan.name, ms.Region(scan)
+        step.r.hidden[0] = True
+        step.veil(ctx)
+        hidden = scan.hide_get()
+        for fn in [f for f in bpy.app.handlers.load_post if getattr(f, "__module__", "") == ms.__name__]:
+            fn("")
+        check("A mesh hidden behind its stand-in when the file was saved comes back", hidden and not scan.hide_get()
+              and not [o for o in _bc_new(before[0][0]) if o.name.startswith("_sc_shown")], [o.name for o in _bc_new(before[0][0])])
+    finally:
+        _bc_clean(*before)
 
 
 def t_renamed_objects():
@@ -32892,6 +33817,222 @@ def t_contact_mesh_radius():
             bpy.data.objects.remove(o)
 
 
+def t_shade_meshes():
+    """Deviation Map and Contact Analysis on mesh objects, what went wrong until v0.467.0: a linked copy took the shade's slot away, the shade's
+    own material slot removed (Contact Analysis then started over and over), a mesh in Edit Mode or its linked copy, slots added while the
+    shade is on, a material that only the object uses renamed or saved meanwhile; a destination with a vertex that is not a number or with
+    triangles without an area (they have no side: the sign)."""
+    dm, ca, mc = (sys.modules[M + "." + n] for n in ("devmap", "contact", "meshcore"))
+    scene, had, bad = ctx.scene, set(bpy.data.objects), []
+    mats = [bpy.data.materials.new("SMOKE_shm_" + n) for n in ("red", "blue", "own")]
+    keep = {p: getattr(scene, p) for p in ("surfcore_contact_set", "surfcore_contact_sphere", "surfcore_contact_radius", "surfcore_contact_angle")}
+
+    def sheet(z=0.0, extra=(), tris=(), n=4):
+        me = bpy.data.meshes.new("SMOKE_shm")
+        me.from_pydata([(10 * i * k, 10 * j * k, z * k) for i in range(n + 1) for j in range(n + 1)] + [tuple(c * k for c in q) for q in extra], [],
+                       [(i * (n + 1) + j, (i + 1) * (n + 1) + j, (i + 1) * (n + 1) + j + 1, i * (n + 1) + j + 1) for i in range(n) for j in range(n)] + list(tris))
+        o = bpy.data.objects.new("SMOKE_shm", me)
+        ctx.collection.objects.link(o)
+        ctx.view_layer.update()
+        return o
+
+    def slots(o):
+        return [(s.link, s.material.name if s.material else None) for s in o.material_slots]
+
+    def mode(o, m):
+        ctx.view_layer.objects.active = o
+        bpy.ops.object.mode_set(mode=m)
+    try:
+        ref = sheet(1.0)
+        a = sheet()
+        dm.show(scene, [a.name], [ref.name])
+        b = a.copy()                                    # (a linked copy, not in the map)
+        ctx.collection.objects.link(b)
+        dm.apply(scene)
+        got = slots(a)
+        scene.surfcore_devmap = False
+        if got != [("OBJECT", dm.MAT_NAME)] or slots(a) or dm.SLOTS_KEY in b:
+            bad.append(("linked copy", got, slots(a)))
+        a.data.materials.append(mats[0])
+        dm.show(scene, [a.name], [ref.name])
+        a.data.materials.append(mats[1])
+        dm.apply(scene)
+        scene.surfcore_devmap = False
+        if slots(a) != [("DATA", mats[0].name), ("DATA", mats[1].name)]:
+            bad.append(("slot added", slots(a)))
+        c = sheet()
+        c.data.materials.append(None)
+        c.material_slots[0].link, c.material_slots[0].material = 'OBJECT', mats[2]
+        users = mats[2].users
+        dm.show(scene, [c.name], [ref.name])
+        if mats[2].users < users:                       # (without a user Blender does not save it)
+            bad.append(("own material without a user", mats[2].users))
+        mats[2].name = "SMOKE_shm_other"
+        scene.surfcore_devmap = False
+        if slots(c) != [("OBJECT", mats[2].name)]:
+            bad.append(("own material renamed", slots(c)))
+        dm.show(scene, [c.name], [ref.name])
+        mode(c, 'EDIT')
+        try:
+            dm.apply(scene)
+        except Exception as e:
+            bad.append(("map in Edit Mode", repr(e)))
+        mode(c, 'OBJECT')
+        scene.surfcore_devmap = False
+        check("Deviation Map on meshes: a linked copy, slots added, an object's own material renamed, Edit Mode", not bad, bad)
+
+        bad = []
+        d, e = sheet(), sheet(300)
+        f = d.copy()
+        f.location.x = 100 * k
+        ctx.collection.objects.link(f)
+        ctx.view_layer.update()
+        names = [d.name, e.name, f.name]
+        pick([d, e, f])
+        bpy.ops.surfcore.contact_analysis('EXEC_DEFAULT', sphere=10 * k, radius=1 * k)
+        e.data.materials.clear()
+        ca._again()
+        if not ca._up_to_date(scene, names):
+            bad.append("the shade's slot removed: analysed for ever")
+        mode(d, 'EDIT')
+        e.location.z = 5 * k
+        ctx.view_layer.update()
+        try:
+            ca.apply(scene)
+        except Exception as x:
+            bad.append(("linked copy in Edit Mode", repr(x)))
+        mode(d, 'OBJECT')
+        scene.surfcore_contact = False
+        check("Contact Analysis: the shade's slot removed, a linked copy in Edit Mode", not bad, bad)
+
+        bad = []
+        g = sheet(0.0, [(15, 0, 0)], [(5, 10, 25)])     # (a triangle without an area on the border)
+        low = np.array([(15, -1, -2), (15, 0, -2), (12, 12, -2)], float) * k
+        s = dm.signed_distances(low, dm._reference_data([g.name])) / k
+        if np.abs(s - (-math.sqrt(5), -2, -2)).max() > 1e-4:
+            bad.append(("no area", s.tolist()))
+        h = sheet(0.0, [(float("nan"),) * 3, (float("nan"), 0, 0)], [(0, 5, 25)])
+        try:
+            s = dm.signed_distances(low, dm._reference_data([h.name])) / k
+            if np.abs(s - (-math.sqrt(5), -2, -2)).max() > 1e-4:
+                bad.append(("not a number", s.tolist()))
+        except ValueError as x:
+            bad.append(("not a number", repr(x)))
+        T = mc.Tree(np.array([(0, 0, 0), (1, 0, 0), (2, 0, 0), (0, 0, 1), (1, 0, 1), (0, 1, 1.0)]), np.array([(0, 1, 2), (3, 4, 5)]))
+        i, far = T.rays([(0.2, 0.2, 5.0), (9.0, 9.0, 5.0)], [(0, 0, -1.0)] * 2)
+        if i.tolist() != [1, -1] or abs(far[0] - 4.0) > 1e-12 or T.nearest([(0.2, 0.2, 5.0)])[2].tolist() != [1]:
+            bad.append(("numbers", i.tolist(), far.tolist()))
+        check("Deviation Map to a mesh with triangles without an area or a vertex that is not a number", not bad, bad)
+    finally:
+        if ctx.object is not None and ctx.object.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+        scene.surfcore_devmap = scene.surfcore_contact = False
+        for p, v in keep.items():
+            setattr(scene, p, v)
+        for o in set(bpy.data.objects) - had:
+            me = o.data
+            bpy.data.objects.remove(o)
+            if me is not None and me.users == 0:
+                bpy.data.meshes.remove(me)
+        for m in mats:
+            bpy.data.materials.remove(m)
+
+
+def t_mesh_positioning_places():
+    """Mesh Positioning: a scan parented while its parent was far away (its own place and the parent's inverse are large numbers that cancel)
+    is moved, not refused as held by a constraint."""
+    from mathutils import Matrix
+    had, bad = set(bpy.data.objects), []
+
+    def sheet(n):
+        me = bpy.data.meshes.new("SMOKE_mpp")
+        me.from_pydata([(60 * i / n * k, 60 * j / n * k, 3 * math.sin(i * 60 / n / 12) * math.cos(j * 60 / n / 9) * k) for i in range(n + 1) for j in range(n + 1)],
+                       [], [(i * (n + 1) + j, (i + 1) * (n + 1) + j, (i + 1) * (n + 1) + j + 1, i * (n + 1) + j + 1) for i in range(n) for j in range(n)])
+        o = bpy.data.objects.new("SMOKE_mpp", me)
+        ctx.collection.objects.link(o)
+        ctx.view_layer.update()
+        return o
+    try:
+        dest = sheet(40)
+        for far in (3000, 100000):
+            s = sheet(17)
+            up = bpy.data.objects.new("SMOKE_mpp_up", None)
+            ctx.collection.objects.link(up)
+            up.location, up.rotation_euler = (far * k, 0.3 * far * k, 0), (0.3, 0.2, 0.5)
+            ctx.view_layer.update()
+            s.parent, s.matrix_parent_inverse = up, up.matrix_world.inverted()
+            up.location = (0, 0, 0)
+            ctx.view_layer.update()
+            s.matrix_world = Matrix.Translation((0.5 * k, -0.4 * k, 0.6 * k))
+            pick([s, dest])
+            r = bpy.ops.surfcore.mesh_positioning('EXEC_DEFAULT', acceptable=0.0, iterations=30)
+            ctx.view_layer.update()
+            if r != {'FINISHED'} or abs(s.matrix_world.translation.z) / k > 0.1:
+                bad.append((far, r, [x / k for x in s.matrix_world.translation]))
+        check("Mesh Positioning: a scan whose parent came from far away", not bad, bad)
+    finally:
+        for o in set(bpy.data.objects) - had:
+            me = o.data
+            bpy.data.objects.remove(o)
+            if me is not None and me.users == 0:
+                bpy.data.meshes.remove(me)
+
+
+def t_shade_workspaces():
+    """A diagnostic shade switched on in one workspace and off in another (`shadeviews.own` asked for the other one's views, the window's screen
+    given by hand): the views of the first get their looks back, those of the second keep theirs, also one in Material Preview."""
+    from types import SimpleNamespace as NS
+    sv = sys.modules[M + ".shadeviews"]
+    views = lambda s: [(a, a.spaces.active) for a in s.areas if a.type == 'VIEW_3D']
+    shown = [w.screen for w in ctx.window_manager.windows]
+    there = next((s for s in bpy.data.screens if s not in shown and views(s)), None)
+    if there is None or not views(shown[0]):
+        return
+    here = shown[0]
+    keep = [(sp, sp.shading.type) for s in (here, there) for _a, sp in views(s)]
+    try:
+        for sp, _t in keep:
+            sp.shading.type = 'MATERIAL'
+        saved = {sv.key(a): 'SOLID' for a, _sp in views(here)}
+        sv.bpy = NS(data=bpy.data, context=NS(window_manager=NS(windows=[NS(screen=there)])))
+        got = sv.own(saved, views(there), sv.material)
+        sv.bpy = bpy
+        same = sv.own(saved, views(here), sv.material)
+        ok = {sp for sp, old in got if old == 'SOLID'} == {sp for _a, sp in views(here)} and [old for _sp, old in same] == ['SOLID'] * len(views(here))
+        check("A diagnostic shade switched off in another workspace: its views get their own look back, the views there keep theirs", ok,
+              ([o for _s, o in got], [o for _s, o in same]))
+    finally:
+        sv.bpy = bpy
+        for sp, was in keep:
+            sp.shading.type = was
+
+
+def t_stitch_seam_report():
+    """Stitch And Seam, history: a curve moved off the surface leaves the seam as it was and an error on it; moved back, the error is gone."""
+    from mathutils import Matrix
+    had = {o.name for o in bpy.data.objects}
+    ss = sys.modules[M + ".stitchseam"]
+    r, so, c, seams, sts, grp = _stitch_run()
+    ok, info = grp is not None, str(r)
+    if ok:
+        def fails(*_a):
+            raise ValueError("made to fail")
+        old, ss._parts = ss._parts, fails               # (any error of a build)
+        try:
+            c.matrix_world = Matrix.Translation((3 * k, 0, 0)) @ c.matrix_world
+            ctx.view_layer.update()
+        finally:
+            ss._parts = old
+        first = grp.get("sc_report")
+        c.matrix_world = Matrix.Translation((-3 * k, 0, 0)) @ c.matrix_world
+        ctx.view_layer.update()
+        ok, info = first == "History: made to fail" and "sc_report" not in grp, (first, grp.get("sc_report"))
+    check("Stitch And Seam: an error of its history goes when the seam is right again", ok, info)
+    for n in [o.name for o in bpy.data.objects if o.name not in had]:
+        if n in bpy.data.objects:
+            bpy.data.objects.remove(bpy.data.objects[n])
+
+
 def t_shade_views():
     """A diagnostic shade switched off after the file was opened again (the views' addresses are other ones then): every view its own look."""
     sv = sys.modules[M + ".shadeviews"]
@@ -38396,7 +39537,7 @@ def t_trim_script():
         for o in obs:
             for q in [*o.children, o]:
                 bpy.data.objects.remove(q)
-    state = lambda: {o.name: {q: str(o[q]) for q in o.keys() if q.startswith("sc_")} for o in bpy.data.objects if o.name not in names}
+    state = lambda: {o.name: {q: str(o[q]) for q in o.keys() if q.startswith("sc_") and q != "sc_own_name"} for o in bpy.data.objects if o.name not in names}
     try:
         a, w = sheet("A"), wall("W")
         ok = call(surfaces=[a], cutters=[w], point=at(0, -20, 12))
@@ -38573,6 +39714,14 @@ def t_trim_convert_alias():
     nm2 = new2.name
     S.revert(ctx)
     check("Revert: the converted surface is gone", bpy.data.objects.get(nm2) is None, nm2)
+    st.cv_keep_originals = False                             # the original goes: its CVs' object and what is drawn of it
+    S = tt.TrimSession("CONVERT")
+    S.add_surface(ctx, e)
+    both = lambda: (e.hide_get(), root.display_child(e).hide_get())
+    away = both()
+    S.revert(ctx)
+    check("Trim Convert, Keep Originals off: the original is hidden, CVs and surface; Revert shows both", away == (True, True) and both() == (False, False), (away, both()))
+    st.cv_keep_originals = True
     # 3D Trimming: two crossing lines projected along Z, four regions
     st.cv_three_d, st.cv_method, st.cv_vector = True, "PROJECT", "Z"
     f = plate("F", 300)
@@ -43468,9 +44617,9 @@ def t_curve_trim_range_project():
         r = bpy.ops.surfcore.curve_trim('EXEC_DEFAULT', trim_type="RANGE", range_start=0.0, range_end=0.5,
                                         display_original="INVISIBLE", sc_view=(0.0, 0.0, 1.0))
         made += [o for o in bpy.data.objects if o.name not in seen and "sc_curve" in o]
-        check("Curve Trim Display Original Invisible: the original is hidden", r == {'FINISHED'} and A.hide_get(),
-              (r, A.hide_get()))
-        A.hide_set(False)
+        check("Curve Trim Display Original Invisible: the original is hidden", r == {'FINISHED'} and A.hide_get() and not sys.modules[M].display_child(A).visible_get(),
+              (r, A.hide_get(), sys.modules[M].display_child(A).visible_get()))
+        sys.modules[M].hide_object(A, False)
         # waiting for picks: one curve is enough with Trim Type Range
         from bl_ext.user_default.surfcore_surfacing import prompts as pr
         last = bpy.context.window_manager.operator_properties_last("surfcore.curve_trim")
@@ -49709,6 +50858,10 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Profile rebuild knots alias", t_profile_rebuild_knots_alias),
     ("Transformer rig", t_transformer_rig),
     ("Transformer rig renamed", t_transformer_renamed),
+    ("Transformer rig stress", t_transformer_rig_stress),
+    ("Transformer rig pick mask", t_transformer_rig_pick_mask),
+    ("Transformer rig copied", t_transformer_rig_copied),
+    ("Transformer rig edges", t_transformer_rig_edges),
     ("Transformer rig options", t_transformer_rig_options),
     ("Transformer rig new defaults", t_transformer_rig_new_defaults),
     ("Transformer rig as Alias", t_transformer_rig_alias),
@@ -49847,6 +51000,11 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Fillet theoretical sets", t_fillet_theoretical_sets),
     ("Fillet chord sets", t_fillet_chord_sets),
     ("Fillet over a ridge", t_fillet_ridge),
+    ("Blender Apply, Clear Parent", t_blender_apply),
+    ("Blender copies", t_blender_copies),
+    ("Blender materials", t_blender_materials),
+    ("Unseen places", t_unseen_places),
+    ("Trim history, a deleted curve", t_trim_input_deleted),
     ("Renamed objects", t_renamed_objects),
     ("Renamed seam piece", t_renamed_seam_piece),
     ("Renamed layers", t_renamed_layers),
@@ -49923,6 +51081,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Stitch And Seam Baseball holes", t_stitch_seam_baseball_holes),
     ("Stitch And Seam reference", t_stitch_seam_reference),
     ("Stitch And Seam once per change", t_stitch_seam_once),
+    ("Stitch And Seam report", t_stitch_seam_report),
     ("Stitch And Seam add primary", t_stitch_seam_add_primary),
     ("Stitch And Seam chain", t_stitch_seam_chain),
     ("Stitch And Seam ring", t_stitch_seam_ring),
@@ -50249,6 +51408,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Information Window", t_information_window),
     ("History Visualizer More", t_history_visualizer_more),
     ("History Visualizer Graph", t_history_visualizer_graph),
+    ("History Visualizer Node Graph", t_history_visualizer_board),
     ("Clean Up", t_clean_up),
     ("Duplicate Object", t_duplicate_object),
     ("Duplicate Object as Alias", t_duplicate_object_alias),
@@ -50286,6 +51446,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Mesh Stitch borders", t_mesh_stitch_borders),
     ("Mesh Positioning points", t_mesh_positioning_points),
     ("Mesh Positioning hard", t_mesh_positioning_hard),
+    ("Mesh Positioning places", t_mesh_positioning_places),
     ("Mesh project inputs", t_mesh_project_inputs),
     ("Cloud to Mesh closed", t_cloud_closed),
     ("Shell IGES B-rep", t_shell_iges_brep),
@@ -50385,6 +51546,8 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Contact Analysis as Alias", t_contact_analysis_alias),
     ("Contact Analysis mesh radius", t_contact_mesh_radius),
     ("Shade views", t_shade_views),
+    ("Shade views, workspaces", t_shade_workspaces),
+    ("Shades on meshes", t_shade_meshes),
     ("Contact Analysis follows", t_contact_analysis_follow),
 ):
     if SMOKE_ONLY and name not in SMOKE_ONLY:      # a runner may pass SMOKE_ONLY = [names] to run some checks

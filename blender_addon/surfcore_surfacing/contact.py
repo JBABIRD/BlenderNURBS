@@ -410,7 +410,7 @@ def _coloured(ob):
     from . import display_child, is_surface
     from .devmap import plain_mesh
     disp = ob if ob is None or plain_mesh(ob) else display_child(ob) if is_surface(ob) else None
-    if disp is None or disp.type != 'MESH' or disp.mode == 'EDIT' or not len(disp.data.vertices):
+    if disp is None or disp.type != 'MESH' or disp.data.is_editmode or not len(disp.data.vertices):
         return None
     return disp
 
@@ -449,7 +449,7 @@ def apply(scene):
     made = _made_from(scene, names)
     STATE["bare"] = {n: made for n in names if n not in res}
     for n, (disp, cls) in res.items():
-        if disp.mode != 'EDIT':                           # (a mesh in Edit Mode gets its colours when it leaves it)
+        if not disp.data.is_editmode:                     # (a mesh in Edit Mode, also a linked copy's, gets its colours when it leaves it)
             _paint(bpy.data.objects[n], disp, cls, made)
     _count(names)
     _tag_redraw()

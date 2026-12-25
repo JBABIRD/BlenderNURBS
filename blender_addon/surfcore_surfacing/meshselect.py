@@ -535,6 +535,25 @@ class _Step:
         pass
 
 
+VEIL_KEY = "sc_stands_for"         # on the stand-in of a mesh with hidden triangles: the mesh
+
+
+@bpy.app.handlers.persistent
+def _on_loaded(*_args):
+    """A file saved while a stand-in was shown: the mesh comes back in its place."""
+    for tmp in [o for o in bpy.data.objects if o.name.startswith("_sc_shown") and VEIL_KEY in o and o.library is None]:
+        ob = bpy.data.objects.get(tmp[VEIL_KEY])
+        if ob is not None:
+            for s in ob.users_scene:
+                for vl in s.view_layers:
+                    if vl.objects.get(ob.name) == ob:
+                        ob.hide_set(False, view_layer=vl)
+        me = tmp.data
+        bpy.data.objects.remove(tmp)
+        if me is not None and me.users == 0:
+            bpy.data.meshes.remove(me)
+
+
 class _RegionStep(_Step):
     """The part of a tool in which triangles are picked: modes, buttons, drawing. A tool gives TITLE, MODES, GO (its own buttons)
     and `go(context, name)`, called with the region ready."""
@@ -564,6 +583,7 @@ class _RegionStep(_Step):
         tmp = bpy.data.objects.new("_sc_shown", me)
         tmp.location = self.r.V[0]
         tmp.hide_select = True
+        tmp[VEIL_KEY] = ob.name
         for col in ob.users_collection:
             col.objects.link(tmp)
         tmp.color = ob.color
@@ -1473,6 +1493,7 @@ def register():
     for c in CLASSES:
         bpy.utils.register_class(c)
     bpy.app.handlers.load_pre.append(_on_load)
+    bpy.app.handlers.load_post.append(_on_loaded)
     S = bpy.types.Scene
     S.surfcore_meshpick_mode = EnumProperty(name="Selection Mode", items=MODES, default="ANGLE", update=_mode_changed)
     S.surfcore_meshpick_angle = FloatProperty(name="Max Angle to normal", default=float(np.radians(3.0)), min=0.0, max=float(np.pi),
@@ -1492,6 +1513,8 @@ def register():
 def unregister():
     if _on_load in bpy.app.handlers.load_pre:
         bpy.app.handlers.load_pre.remove(_on_load)
+    if _on_loaded in bpy.app.handlers.load_post:
+        bpy.app.handlers.load_post.remove(_on_loaded)
     STEP["op"] = None
     _overlay(False)
     for p in ("mode", "angle", "radius", "visible", "visible_srf", "min_radius"):

@@ -31,7 +31,7 @@ TOOLS = {
     "surfcore.tube_flange": "mo_tube_create_metadata",
     "surfcore.variable_offset": "mo_variable_surface_offset_create_metadata",
 }
-_SKIP = {"rna_type", "sc_options_only", "sc_inputs", "sc_reopen", "sc_repick", "sc_again", "sc_applied", "update", "undo_all", "create_metadata"}
+_SKIP = {"rna_type", "sc_options_only", "sc_inputs", "sc_input_edges", "sc_reopen", "sc_repick", "sc_again", "sc_applied", "update", "undo_all", "create_metadata"}
 
 
 def _owner(ob):

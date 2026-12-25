@@ -347,7 +347,7 @@ def update_trim_history(name):
     """Create History: surfaces trimmed with curve `name` (projected) or surface `name` (intersected) are
     trimmed again from their loops before that trim. "own" (a script's trim): also when the surface itself changed; one trimmed in
     the view takes its trim along then (in Alias not compared)."""
-    from . import rebuild_display
+    from . import REPORT_KEY, rebuild_display
     from .curveedit import world
     from .importing import TRIM_KEY
     from .surfedit import cos_uv, domain, intersection_lines, natural_loop, sworld, trim_followers
@@ -360,6 +360,10 @@ def update_trim_history(name):
         if name not in [p[0] for p in h["proj"]] and name not in h["isect"] and name not in h["cos"] and not (h.get("own") and name == ob.name):
             continue
         if held(ob):                                    # (Suspend Selected)
+            continue
+        gone = [n for n in [p[0] for p in h["proj"]] + h["isect"] + h["cos"] if bpy.data.objects.get(n) is None]
+        if gone:                                        # a deleted curve: without it the trims it made would be lost
+            ob[REPORT_KEY] = f"History: input {gone[0]} is missing"
             continue
         S = sworld(ob)
         curves = []
@@ -523,7 +527,7 @@ class TrimSession:
     def open(self, context, ob):
         """Query Edit: the trim that cut `ob` (or divided it off) to be done again: the surface as before it, its curves and region
         selectors picked, its options set. The next Keep / Discard / Divide goes into the pieces there are. False: it cannot."""
-        from . import rebuild_display
+        from . import hide_object, rebuild_display
         from .importing import TRIM_KEY
         from .surfedit import STAGES_KEY
         from .units import to_units
@@ -558,7 +562,7 @@ class TrimSession:
                 del of[key]
         rebuild_display(of)
         for o in pieces:
-            o.hide_set(True)
+            hide_object(o)
         self.surfs = [of.name]
         for c in rec["curves"]:
             if c["kind"] == "COS":
@@ -577,7 +581,7 @@ class TrimSession:
         was, self.opened = self.opened, None
         if was is None:
             return
-        from . import rebuild_display
+        from . import hide_object, rebuild_display
         for n in was["used"]:
             if n in bpy.data.objects:
                 bpy.data.objects[n][USED_KEY] = True
@@ -591,7 +595,7 @@ class TrimSession:
                 elif k in o:
                     del o[k]
             if name in was["hidden"]:
-                o.hide_set(was["hidden"][name])
+                hide_object(o, was["hidden"][name])
             rebuild_display(o)
 
     def opt(self, context, key):
@@ -789,7 +793,7 @@ class TrimSession:
     def apply(self, context, mode=None):
         """Keep / Discard / Divide (mode None: each selector its own type, Mouse Defines Action).
         Returns (surfaces trimmed, new surfaces)."""
-        from . import rebuild_display
+        from . import hide_object, rebuild_display
         from .importing import TRIM_KEY
         from .surfedit import STAGES_KEY, new_surface, push_stage, sworld, trim_followers
         st = settings(context)
@@ -839,7 +843,7 @@ class TrimSession:
                 if left and st.divide_history:   # opened by Query Edit: into the pieces there are
                     o = bpy.data.objects[left.pop(0)]
                     o[TRIM_KEY] = json.dumps({"loops": [[list(map(float, p)) for p in lp] for lp in loops]})
-                    o.hide_set(again["hidden"].get(o.name, False))
+                    hide_object(o, again["hidden"].get(o.name, False))
                     rebuild_display(o)
                     trim_followers(o.name)
                     pieces.append(o.name)
@@ -1012,6 +1016,7 @@ class TrimSession:
         return done
 
     def _after_convert(self, context, ob, outers, made, msg):
+        from . import hide_object
         st = settings(context)
         if not made:
             self.message = msg or "Trim failed."
@@ -1019,7 +1024,7 @@ class TrimSession:
         snap = {"made": made, "hidden": [], "state": (list(self.surfs), [dict(c, per=dict(c["per"])) for c in self.curves],
                                                       [list(s) for s in self.selectors])}
         if not st.cv_keep_originals:             # deleted when the tool ends (Revert can still bring it back)
-            ob.hide_set(True)
+            hide_object(ob)
             snap["hidden"].append(ob.name)
             self.pending_delete.append(ob.name)
         self.undo = snap
@@ -1052,7 +1057,7 @@ class TrimSession:
         return bool(made)
 
     def revert(self, context):
-        from . import display_child, rebuild_display
+        from . import display_child, hide_object, rebuild_display
         from .importing import TRIM_KEY
         from .surfedit import STAGES_KEY, trim_followers
         snap = self.undo
@@ -1064,7 +1069,7 @@ class TrimSession:
             for nm in snap["hidden"]:
                 o = bpy.data.objects.get(nm)
                 if o is not None:
-                    o.hide_set(False)
+                    hide_object(o, False)
                 if nm in self.pending_delete:
                     self.pending_delete.remove(nm)
             self.surfs, self.curves, self.selectors = snap["state"]

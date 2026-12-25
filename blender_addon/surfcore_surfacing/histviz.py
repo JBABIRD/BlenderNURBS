@@ -21,8 +21,8 @@ right. The depth of an object is one more than the deepest of its inputs. Seen i
 alias_check/HISTORY_VISUALIZER_2027.md): All / Picked / By Layer, Search and Filter, the menus' entries. Different here: the layout (Alias draws free nodes with lines and lets them be dragged; here columns of boxes, the links written in
 the tool nodes), what Show By Layer shows (the objects of the active layer and what they are connected to), the defaults
 of View Options and Compress Outputs, the preset file's contents (JSON, extension .hpreset) and its folder (Presets
-in Surfcore's config folder). Not built: Pan With MMB, zoom and pan, dragging and aligning nodes, Node Tree Transparency
-(a popup can only draw a node dimmed or not), Hide Window on Replace (the popup closes when a button runs anyway).
+in Surfcore's config folder). A popup cannot pan, zoom or drag, and draws a node only dimmed or not: the graph with free nodes and lines,
+Pan With MMB, Node Tree Transparency and Hide Window on Replace are in histgraph.py.
 """
 import json
 import os
@@ -30,7 +30,7 @@ import re
 
 import bpy
 
-from bpy.props import BoolProperty, EnumProperty, StringProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, StringProperty
 
 PRESET_EXT = ".hpreset"
 PRESET_FORMAT = "surfcore history preset 1"
@@ -209,6 +209,11 @@ class SurfcoreHistVizSettings(bpy.types.PropertyGroup):
                                    description="Show each tool's outputs as one compressed node")
     zoom_filtered: BoolProperty(name="Zoom to Filtered Nodes", default=True,
                                 description="Show only the filtered nodes; off: the others are dimmed")
+    transparency: FloatProperty(name="Node Tree Transparency", default=0.4, min=0.0, max=1.0, subtype='FACTOR',
+                                description="How far the nodes that are not filtered are dimmed in the node graph")
+    pan_mmb: BoolProperty(name="Pan With MMB", default=False, description="Drag with the middle mouse button to pan the node graph")
+    hide_on_replace: BoolProperty(name="Hide Window on Replace", default=False,
+                                  description="Close the node graph's window when an input was replaced")
     collapsed: StringProperty(default="[]", options={'HIDDEN'})          # keys of collapsed nodes (JSON)
     collapse_all: BoolProperty(default=False, options={'HIDDEN'})
 
@@ -232,6 +237,7 @@ class SURFCORE_OT_histviz_view(bpy.types.Operator):
     bl_options = {'INTERNAL'}
 
     action: EnumProperty(items=[("RESET", "Reset", "Restore the default layout and settings"),
+                                ("FIT", "Fit Window", "Show all nodes of the node graph"),
                                 ("COLLAPSE_ALL", "Collapse All", "Collapse every node's connections to one"),
                                 ("EXPAND_ALL", "Expand All", "Show every connection of every node"),
                                 ("TOGGLE", "Collapse", "Collapse or expand this node's connections")], default="RESET")
@@ -240,16 +246,21 @@ class SURFCORE_OT_histviz_view(bpy.types.Operator):
     @classmethod
     def description(cls, context, props):
         return {"RESET": "Reset (Alias): restores the default node layout",
+                "FIT": "Fit Window (Alias): all nodes visible",
                 "COLLAPSE_ALL": "Collapse All (Alias): every node's connections collapsed to one (\"Multiple connections\")",
                 "EXPAND_ALL": "Expand All (Alias): every node expanded, as the default",
                 "TOGGLE": "Collapse or expand this node's connections"}[props.action]
 
     def execute(self, context):
+        from . import histgraph
         s = settings(context)
         if self.action == "RESET":
             for p in ("show", "filter", "fit_window", "compress_outputs", "zoom_filtered", "collapsed", "collapse_all",
                       "show_inputs", "show_outputs", "errors", "hidden_commands"):
                 s.property_unset(p)
+            histgraph.view_changed("RESET")
+        elif self.action == "FIT":
+            histgraph.view_changed("FIT")
         elif self.action in ("COLLAPSE_ALL", "EXPAND_ALL"):
             s.collapsed, s.collapse_all = "[]", self.action == "COLLAPSE_ALL"
         else:
@@ -615,7 +626,11 @@ class SURFCORE_MT_histviz_settings(bpy.types.Menu):
     def draw(self, context):
         s = settings(context)
         lay = self.layout
-        lay.prop(s, "fit_window")
+        from .histgraph import running
+        if running():                                     # the node graph: an action, as Alias; the popup: how wide it opens
+            lay.operator("surfcore.histviz_view", text="Fit Window").action = "FIT"
+        else:
+            lay.prop(s, "fit_window")
         lay.operator("surfcore.histviz_view", text="Reset").action = "RESET"
         lay.separator()
         lay.prop(s, "compress_outputs")
@@ -624,6 +639,10 @@ class SURFCORE_MT_histviz_settings(bpy.types.Menu):
         lay.separator()
         lay.label(text="View Options")
         lay.prop(s, "zoom_filtered")
+        lay.prop(s, "transparency", slider=True)
+        lay.separator()
+        lay.prop(s, "pan_mmb")
+        lay.prop(s, "hide_on_replace")
 
 
 class SURFCORE_OT_histviz_filter(bpy.types.Operator):
@@ -780,9 +799,13 @@ def register():
     for c in CLASSES:
         bpy.utils.register_class(c)
     bpy.types.WindowManager.surfcore_histviz = bpy.props.PointerProperty(type=SurfcoreHistVizSettings)
+    from . import histgraph
+    histgraph.register()
 
 
 def unregister():
+    from . import histgraph
+    histgraph.unregister()
     if hasattr(bpy.types.WindowManager, "surfcore_histviz"):
         del bpy.types.WindowManager.surfcore_histviz
     for c in reversed(CLASSES):

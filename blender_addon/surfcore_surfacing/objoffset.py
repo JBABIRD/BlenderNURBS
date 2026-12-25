@@ -223,13 +223,17 @@ HIDDEN = "sc_trimmed_away"       # on a side's offset that is hidden because its
 
 
 def show_side(ob, there):
-    """History: the offset of a side that is trimmed away is hidden, and shown again when the side is back."""
+    """History: the offset of a side that is trimmed away is hidden (its CVs and what is drawn of it), and shown again when the side is back."""
+    from . import display_child
+    both = [o for o in (ob, display_child(ob)) if o is not None]
     try:
         if not there and not ob.hide_get():
-            ob.hide_set(True)
+            for o in both:
+                o.hide_set(True)
             ob[HIDDEN] = True
         elif there and HIDDEN in ob:
-            ob.hide_set(False)
+            for o in both:
+                o.hide_set(False)
             del ob[HIDDEN]
     except RuntimeError:                                # not in this view layer
         pass

@@ -3790,9 +3790,10 @@ class SURFCORE_OT_curve_trim(_Edit, bpy.types.Operator):
     def _show_original(self, o):
         if not self.keep_originals or COS_KEY_ in o:     # Alias: not for curves on surface
             return
+        from . import hide_object
         from .picking import set_template
         if self.display_original == "INVISIBLE":
-            o.hide_set(True)
+            hide_object(o)
             o.select_set(False)
         elif self.display_original == "TEMPLATE":
             set_template(o, True)

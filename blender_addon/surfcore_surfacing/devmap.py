@@ -208,11 +208,14 @@ def _own_slots(ob, mat):
     map's colours become the active ones."""
     if SLOTS_KEY not in ob:
         ob[SLOTS_KEY] = json.dumps([[s.link, s.material.name if s.material else None] for s in ob.material_slots])
+        for i, s in enumerate(ob.material_slots):
+            if s.link == 'OBJECT' and s.material is not None:
+                ob[f"{SLOTS_KEY}_{i}"] = s.material      # (itself: nothing else may use it, and it can be renamed)
         c = ob.data.color_attributes.active_color
         if c is not None:
             ob[ACTIVE_KEY] = c.name
-        if not len(ob.material_slots):
-            ob.data.materials.append(None)
+    if not len(ob.material_slots):                       # (also when they went since: a linked copy given back, the user)
+        ob.data.materials.append(None)
     for s in ob.material_slots:
         if s.link != 'OBJECT' or s.material != mat:
             s.link = 'OBJECT'
@@ -222,12 +225,16 @@ def _own_slots(ob, mat):
 def _give_back(ob):
     """A coloured mesh gets its own materials back and loses the colours."""
     was = json.loads(ob[SLOTS_KEY])
-    for s, (link, name) in zip(ob.material_slots, was):
-        s.material = bpy.data.materials.get(name) if link == 'OBJECT' and name else None
-        s.link = link
-    if not was and len(ob.data.materials) == 1:
-        ob.material_slots[0].material = None
-        ob.material_slots[0].link = 'DATA'
+    for i, (link, name) in enumerate(was):
+        own = ob.pop(f"{SLOTS_KEY}_{i}", None)
+        if i < len(ob.material_slots):
+            s = ob.material_slots[i]
+            s.material = own or bpy.data.materials.get(name) if link == 'OBJECT' and name else None
+            s.link = link
+    for s in list(ob.material_slots)[len(was):]:         # (slots added since)
+        s.material = None
+        s.link = 'DATA'
+    if not was and len(ob.data.materials) == 1 and ob.data.materials[0] is None:
         ob.data.materials.clear()                   # (pop() leaves the object an empty slot)
     del ob[SLOTS_KEY]
     c = ob.data.color_attributes.get(COLOR_ATTR)
@@ -252,6 +259,9 @@ def colour_object(ob, scene, refs=None, d=None):
         d = distances(ob, scene, refs)
     if STATE["range"] is None or not scene.surfcore_devmap_auto:
         STATE["range"] = _range(scene, float(np.abs(d[np.isfinite(d)]).max(initial=0.0)))
+    if me.is_editmode:                               # (its colours cannot be written now: it gets them when it leaves Edit Mode)
+        STATE["sig"].pop(ob.name, None)
+        return d
     acc, ramp = STATE["range"]
     rgb = np.array(colours(np.where(np.isfinite(d), d, ramp * 2), acc, ramp, scene.surfcore_devmap_absolute,
                            scene.surfcore_devmap_bands))

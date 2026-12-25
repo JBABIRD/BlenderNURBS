@@ -2243,6 +2243,15 @@ def _(ic):
     ic.line([(30, 50), (38, 60), (56, 40)], EDT, 4)
 
 
+@icon("Show Pick Mask")
+def _(ic):
+    for y, col in ((14, CRV), (32, SRF), (50, DIM)):
+        ic.poly([(8, y - 6), (20, y - 6), (20, y + 6), (8, y + 6)], FG, 2.5)
+        ic.line(bez((28, y + 4), (36, y - 8), (46, y + 8), (56, y - 4)), col, 4)
+    for y in (14, 32):
+        ic.line([(10, y), (13, y + 4), (19, y - 5)], EDT, 3)
+
+
 @icon("Lattice Rig")
 def _(ic):
     ic.line(bez((14, 44), (24, 30), (34, 46), (48, 30)), SRF, 4)

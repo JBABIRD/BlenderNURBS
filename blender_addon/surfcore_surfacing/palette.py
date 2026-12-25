@@ -186,6 +186,7 @@ OBJECT_EDIT = [
     ("Remove From Rig", "surfcore.transformer_rig_remove", {}),
     ("Revert Transformer Rig", "surfcore.transformer_rig_revert", {}),
     ("Commit Transformer Rig", "surfcore.transformer_rig_commit", {}),
+    ("Show Pick Mask", "surfcore.transformer_rig_pick_mask", {}),
     ("Lattice Rig", "surfcore.lattice_rig", {}),
     ("Toggle Lattice Engage State", "surfcore.lattice_engage", {}),
     ("Split Lattice Edge", "surfcore.lattice_split", {}),
@@ -474,6 +475,7 @@ ALIAS_IDS["TransformerRigClamper"] = "Add Clampers"
 ALIAS_IDS["TransformerRigRemoveFromRig"] = "Remove From Rig"
 ALIAS_IDS["TransformerRigRevert"] = "Revert Transformer Rig"
 ALIAS_IDS["TransformerRigCommit"] = "Commit Transformer Rig"
+ALIAS_IDS["TransformerRigOpenPickMaskCBox"] = "Show Pick Mask"
 ALIAS_IDS["LatticeRig"] = "Lattice Rig"
 ALIAS_IDS["LatticeRigToggleEngage"] = "Toggle Lattice Engage State"
 ALIAS_IDS["LatticeRigSplitEdge"] = "Split Lattice Edge"
@@ -657,7 +659,7 @@ SHORT = {
     "Commit Lattice Rig": "Commit", "Mirror Display": "Mirdsp", "Wheel Instances": "Wheel", "Make Real Surfaces": "Mkreal", "Mirrored Copy": "Mircpy",
     "4 Point Surface": "4Ptsrf", "Transformer Rig": "Xfrig", "Add Flexible Targets": "Flex", "Add Rigid Targets": "Rigid",
     "Add Free Modifiers": "Freemod", "Add Predefined Modifiers": "Predef", "Add Constraints": "Constr", "Add Clampers": "Clamp",
-    "Remove From Rig": "Remove", "Revert Transformer Rig": "Trrevert", "Commit Transformer Rig": "Trcommit",
+    "Remove From Rig": "Remove", "Revert Transformer Rig": "Trrevert", "Commit Transformer Rig": "Trcommit", "Show Pick Mask": "Pmask",
 }
 SHORT.update({f"Blend Constraint G{_g}": f"Pt G{_g}" for _g in range(5)})
 SHORT.update({f"Blend Curve Degree {_d}": f"Deg {_d}" for _d in (1, 2, 3, 5, 7)})

@@ -108,3 +108,36 @@ Not solved:
 
 Not compared: Accurate, Boundary off, Scale Tangent, Rigid Translate / X / Y / Z (no right-click menu opened on a rigid target, three tries), rigid
 meshes, surfaces as predefined pairs or with a new shape, meshes.
+
+## Stress (2026-12-25, by its window; `transformer_rig_stress_2027.json`)
+
+A straight constraint of 140 mm, a straight modifier across it or parallel to it at 5, 10, 20, 40 mm, moved with Move and typed places.
+
+- Too much stress: the prompt line and Status say **"Failed. Stress exceeds threshold."**; the targets keep their last good shape, drawn dashed. With the
+  rig open one red arrow with the label **"Max stress"** stands at one sample. Moved back, the targets follow again.
+- Two lines that cross are no stress by themselves: 10 mm up at the crossing works (density 0.5).
+- **The rule** (twelve limits, 2.00 within 0.7 %; found by trying some 500 measures, the next best is off by 41 %): at each sample i
+  S_i = sum_j (|v_i - v_j| / r_ij) (1 / r_ij) / sum_j (1 / r_ij), over all other samples j (constraints: v = 0), r the distance before the move; **the rig fails where the largest S_i is
+  over 2.** The direction of the move does not count (15.0 to 15.6 mm along x, y and z).
+- With parallel lines the limit is in proportion to their distance (44.2 mm at 5 mm, 88.3 at 10, 173 at 20) and falls with fewer samples (17.4 mm with 6 a line).
+- Draw Modifier Sampling: black dots at the samples, yellow lines from the modifiers' samples to where they are now.
+- Not known: whether rigid targets' samples and, without a constraint, the box's corners count (Surfcore: no).
+- Number of Samples for these lines (drawn with New Edit Point Curve): 72, 143, 100, 20 ..., one a line less than floor(100 d L / E) + 1 with E from 52/53 of the
+  curve; it fits E a hair over 140, the whole length (density 0.05: 6 a line, not 5). So the 1/53 holds for the curves of the script interface (parameters 0 to 1); not solved.
+
+## Show Pick Mask (2026-12-25)
+
+Window "Transformer Rig Pick Mask", the only entry of the toolbox that works without a rig. Header "Select Target Geometry By" (Transformer Rig, Add Flexible / Rigid
+Targets), "Select Modifier Geometry By" (Free, Predefined), "Select Constraint Geometry By", "Select Geometry To Remove By"; Component (on) or Selection Sets;
+Chain Select (off); Reset, Clear All. **One mask for all tools**: Curve switched off for constraints is off for modifiers and targets too. What a tool does not take is greyed:
+
+| type | on at first | targets | modifiers | constraints | remove |
+| --- | --- | --- | --- | --- | --- |
+| Surface, Curve | yes | x | x | x | x |
+| Mesh, Subdivision Body, Subdivision Vertex | yes | x | | | x |
+| Group / Instance | no | x | x | x | x |
+| Point | no | | x | x | x |
+| Surface Isoparam, Surface Trim Edge, Curve-on-surface | no | | | x | x |
+
+The open window does not follow a change of the tool (header and greying stay until it is opened again). A target with construction history: "An active item has
+construction history. If you continue, history will be removed. Do you wish to continue?"

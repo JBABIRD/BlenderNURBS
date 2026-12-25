@@ -39,7 +39,7 @@ SKIP = {"SURFCORE_OT_pick_click", "SURFCORE_OT_mouse", "SURFCORE_OT_pick_mode", 
         "SURFCORE_OT_iso_vector", "SURFCORE_OT_isoang_vector", "SURFCORE_OT_draft_vector"}
 NO_SETTINGS = {"surfcore.pick_tool"}                  # its settings stay in the header: the window keeps the last tool's options
 CONTROL_WINDOWS = {"surfcore.transform_cv_tool"}      # tools whose settings open the window
-HIDE_PROPS = {"rna_type", "sc_options_only", "sc_inputs", "sc_reopen", "sc_repick", "sc_again"}
+HIDE_PROPS = {"rna_type", "sc_options_only", "sc_inputs", "sc_input_edges", "sc_reopen", "sc_repick", "sc_again"}
 
 _st = {"win": None,          # as_pointer() of the floating window
        "shown": None,        # key of the tool shown

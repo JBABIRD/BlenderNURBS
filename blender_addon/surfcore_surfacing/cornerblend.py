@@ -498,7 +498,7 @@ class SURFCORE_OT_corner_blend(bpy.types.Operator):
             lay.prop(self, p)
 
     def execute(self, context):
-        from . import create_cage, rebuild_display, remember_selection, sc
+        from . import create_cage, hide_object, rebuild_display, remember_selection, sc
         from .importing import _inside as inside
         from .surfedit import _make_cos, current_loops
         from .surftools import BUILD_KEY, _input_surfaces, record_retrim, retrim_inputs, surface_world
@@ -582,7 +582,7 @@ class SURFCORE_OT_corner_blend(bpy.types.Operator):
                     self.report({'WARNING'}, f"Corner Blend: {n} is not four-sided after the trim; it stays trimmed")
                     continue
                 made.append(new_surface(context, n + " converted", new[0], blend))
-                blend.hide_set(True)
+                hide_object(blend)
             note += f"; {len(made)} blend(s) converted"
         if not self.create_history or made:
             del ob[BUILD_KEY]

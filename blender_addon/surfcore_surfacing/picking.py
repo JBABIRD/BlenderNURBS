@@ -238,11 +238,18 @@ def is_templated(ob):
 out_of_reach = set()        # session ids of objects that a click goes past (Change Inputs: the object that is built)
 
 
+def rig_mask_allows(ob):
+    from .rigmask import allows
+    return allows(ob)
+
+
 def matches(ob, mode):
     api = _api()
     if out_of_reach and ob.session_uid in out_of_reach:
         return False
     if ob.get(api["DISPLAY_KEY"]) or ob.get("sc_symm_of") or on_reference_layer(ob):
+        return False
+    if not rig_mask_allows(ob):                  # Transformer Rig's Show Pick Mask, while one of its tools waits
         return False
     if mode == "REFERENCE":
         return is_reference(ob) and reference_allowed(ob, bpy.context.scene)

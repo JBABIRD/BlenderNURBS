@@ -446,12 +446,21 @@ def folded(V, T, angle):
 
 class Tree:
     """Triangles in world space, asked many times: the nearest place, the first one a ray meets. In the core, on all cores. `F`: the
-    polygon of each, whose normal then counts for all its triangles."""
+    polygon of each, whose normal then counts for all its triangles. Triangles without an area (they have no side) are left out unless there
+    are no others, so are those with a corner that is not a number."""
 
     def __init__(self, V, T, F=None):
         from . import sc
-        self.core = sc.MeshTree(*_raw(V, T))
-        n = np.cross(V[T[:, 1]] - V[T[:, 0]], V[T[:, 2]] - V[T[:, 0]])
+        a, b, c = (V[T[:, j]] for j in range(3))
+        n = np.cross(b - a, c - a)
+        with np.errstate(invalid="ignore", over="ignore"):
+            there = np.isfinite(n).all(axis=1)
+            area = there & (np.linalg.norm(n, axis=1) > 1e-6 * np.maximum(((b - a) ** 2).sum(axis=1), ((c - a) ** 2).sum(axis=1)))
+        self.at = np.flatnonzero(area if area.any() else there)              # the number of each triangle that counts
+        if len(T) and not len(self.at):
+            raise ValueError("no triangle has corners that are numbers")
+        self.core = sc.MeshTree(*_raw(V if np.isfinite(V).all() else np.where(np.isfinite(V), V, 0.0), T[self.at]))
+        n[~there] = 0.0
         if F is not None and len(F) and np.bincount(F).max() > 1:
             n = np.column_stack([np.bincount(F, n[:, j]) for j in range(3)])[F]
         self.N = n / np.maximum(np.linalg.norm(n, axis=1), 1e-300)[:, None]
@@ -459,7 +468,7 @@ class Tree:
     def nearest(self, P):
         """For every point the nearest place, the unit normal of the face there and the triangle's number."""
         q, i = self.core.nearest(np.ascontiguousarray(P, np.float64).tobytes())
-        i = np.frombuffer(i, np.uint32).astype(np.int64)
+        i = self.at[np.frombuffer(i, np.uint32).astype(np.int64)]
         return np.frombuffer(q, np.float64).reshape(-1, 3).copy(), self.N[i], i
 
     def rays(self, O, D, far=np.inf):
@@ -468,7 +477,9 @@ class Tree:
         t, i = self.core.rays(np.ascontiguousarray(O, np.float64).tobytes(), np.ascontiguousarray(D, np.float64).tobytes(), float(far))
         i = np.frombuffer(i, np.uint32).astype(np.int64)
         none = i == 0xFFFFFFFF
-        return np.where(none, -1, i), np.where(none, np.inf, np.frombuffer(t, np.float64))
+        hit = np.full(len(i), -1)
+        hit[~none] = self.at[i[~none]]
+        return hit, np.where(none, np.inf, np.frombuffer(t, np.float64))
 
     # one question, answered as Blender's BVHTree does: (place, normal, triangle, distance)
     def find_nearest(self, p):

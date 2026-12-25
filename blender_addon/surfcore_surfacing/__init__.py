@@ -62,12 +62,12 @@ from . import mmedit
 from . import extendfree
 from . import navigate
 from . import zebra as zebra_shade
-from . import accelsurf, angdev, ballcorner, bendman, blendedit, cornerblend, cos, curveedit, diagnose, edges, editpoints, evaluate, fflange, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, srfsubdiv, stitchseam, subdalign, subdsettle, subdsurf, filletradius, profileman, varoffman, twistman, latticerig, transformerrig, conformrig, surfedit, symfillet, transformcv, trimtool, tuboffset, units
+from . import accelsurf, angdev, ballcorner, bendman, blendedit, cornerblend, cos, curveedit, diagnose, edges, editpoints, evaluate, fflange, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, srfsubdiv, stitchseam, subdalign, subdsettle, subdsurf, filletradius, profileman, varoffman, twistman, latticerig, transformerrig, rigmask, conformrig, surfedit, symfillet, transformcv, trimtool, tuboffset, units
 from . import featuremod, featman, objoffset, trimedge, objeditor, objeditman
 from . import softmod, symmodel, wrapcv, conformman, rigrecord, tubeman, draftman
 from . import planeman
 from . import vecman
-from . import renames
+from . import keepsafe, renames
 from . import selsync
 from .coreload import load_native as _load_native
 from .tips import tip
@@ -173,6 +173,10 @@ def cage_array(ob):
     stored = ob.get(CV_KEY)
     if m.size == 0 and stored is not None:          # controls off: the doubles are all there is
         return np.array(stored, dtype=np.float64).reshape(-1, 3)
+    if stored is not None and len(stored) != m.size and SURF_KEY in ob:
+        d = surf_def(ob)                            # another object's mesh came into this one (Join, a linked copy's): not its CVs
+        if len(stored) == 3 * d["nu"] * d["nv"] != m.size:
+            return np.array(stored, dtype=np.float64).reshape(-1, 3)
     if stored is not None and len(stored) == m.size:
         s = np.array(stored, dtype=np.float64).reshape(-1, 3)
         same = np.all(s.astype(np.float32).astype(np.float64) == m, axis=1)
@@ -331,6 +335,13 @@ def display_material_at_creation(material=None):
 def remember_display(ob, disp):
     if _made_displays is not None and disp is not None:
         _made_displays[ob.as_pointer()] = disp
+
+
+def hide_object(ob, hide=True):
+    """Hide or show a surface or curve: its CVs' object and what is drawn of it (hiding the first alone leaves the surface in the view)."""
+    for o in (ob, display_child(ob)):
+        if o is not None:
+            o.hide_set(hide)
 
 
 def display_child(ob):
@@ -1721,6 +1732,11 @@ def on_depsgraph_update(scene, depsgraph):
         renames.seen([x for x in ids if isinstance(x, bpy.types.Object)], [x for x in ids if isinstance(x, bpy.types.Collection)])
     except Exception as e:
         print(f"surfcore: links of renamed objects failed: {e!r}")
+    if not renames._state_["undoing"]:
+        try:                                  # what Blender's own commands did to surfaces and curves (Apply, Clear Parent ...)
+            keepsafe.updated(depsgraph)
+        except Exception as e:
+            print(f"surfcore: objects changed by Blender's commands: {e!r}")
     for upd in depsgraph.updates:
         if (upd.is_updated_geometry or upd.is_updated_transform) and isinstance(upd.id, bpy.types.Object):
             ob = upd.id.original
@@ -2865,6 +2881,7 @@ def register():
     conformman.register()
     latticerig.register()
     transformerrig.register()
+    rigmask.register()
     conformrig.register()
     profileblend.register()
     shellbool.register()
@@ -2946,10 +2963,12 @@ def register():
         hl.append(_after_undo)
     _draw_handle = bpy.types.SpaceView3D.draw_handler_add(draw_combs, (), 'WINDOW', 'POST_VIEW')
     renames.register()
+    keepsafe.register()
     borders.reset_warm()                    # a timer: bpy.data cannot be read in register()
 
 
 def unregister():
+    keepsafe.unregister()
     renames.unregister()
     edges.unregister()
     units.unregister()
@@ -3034,6 +3053,7 @@ def unregister():
     shellbool.unregister()
     profileblend.unregister()
     conformrig.unregister()
+    rigmask.unregister()
     transformerrig.unregister()
     latticerig.unregister()
     twistman.unregister()

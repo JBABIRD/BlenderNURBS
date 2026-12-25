@@ -1067,6 +1067,21 @@ class SURFCORE_OT_info_toggle(bpy.types.Operator):
         return {'FINISHED'}
 
 
+def pick_names(context, names):
+    """Pick these objects (those that are there and visible) in place of what is picked. Returns how many (0: the picks stay)."""
+    from . import remember_selection
+    obs = [bpy.data.objects[n] for n in names if n in bpy.data.objects]
+    obs = [o for o in obs if o.name in context.view_layer.objects and o.visible_get()]
+    if obs:
+        for o in context.selected_objects:
+            o.select_set(False)
+        for o in obs:
+            o.select_set(True)
+        context.view_layer.objects.active = obs[0]
+        remember_selection(context.view_layer)
+    return len(obs)
+
+
 class SURFCORE_OT_history_viz_pick(bpy.types.Operator):
     """Pick from the History Visualizer: the picked objects' inputs, outputs, or one object"""
     bl_idname = "surfcore.history_viz_pick"
@@ -1086,7 +1101,6 @@ class SURFCORE_OT_history_viz_pick(bpy.types.Operator):
         return self.execute(context)
 
     def execute(self, context):
-        from . import remember_selection
         if self.what == "ONE":
             names = [self.name]
         elif self.what == "CONNECTED":
@@ -1096,18 +1110,11 @@ class SURFCORE_OT_history_viz_pick(bpy.types.Operator):
             ins, outs = dependency_map()
             table = ins if self.what == "INPUTS" else outs
             names = sorted({n for o in _picked(context) for n in table.get(o.name, [])})
-        obs = [bpy.data.objects[n] for n in names if n in bpy.data.objects]
-        obs = [o for o in obs if o.name in context.view_layer.objects and o.visible_get()]
-        if not obs:
+        n = pick_names(context, names)
+        if not n:
             self.report({'INFO'}, f"History Visualizer: nothing to pick ({self.what.lower()})")
             return {'CANCELLED'}
-        for o in context.selected_objects:
-            o.select_set(False)
-        for o in obs:
-            o.select_set(True)
-        context.view_layer.objects.active = obs[0]
-        remember_selection(context.view_layer)
-        self.report({'INFO'}, f"History Visualizer: {len(obs)} object(s) picked")
+        self.report({'INFO'}, f"History Visualizer: {n} object(s) picked")
         return {'FINISHED'}
 
 
@@ -1360,6 +1367,8 @@ class SURFCORE_OT_history_replace(bpy.types.Operator):
             self.report({'WARNING'}, f"Replace Selected Inputs: {err}")
             return {'CANCELLED'}
         self.report({'INFO'}, "Replace Selected Inputs: " + ", ".join(f"{a} -> {b}" for a, b in pairs.items()))
+        from .histgraph import replaced
+        replaced(context)
         return {'FINISHED'}
 
 
@@ -1411,6 +1420,9 @@ class SURFCORE_OT_history_visualizer(bpy.types.Operator):
         row.separator()
         row.menu("SURFCORE_MT_histviz_settings", text="Settings")
         row.menu("SURFCORE_MT_histviz_more", text="More")
+        row.separator()
+        row.operator_context = 'INVOKE_DEFAULT'
+        row.operator("surfcore.histviz_graph", text="Node Graph", icon='NODETREE')
         draw_graph(lay, context)
 
 
@@ -1604,6 +1616,7 @@ class SURFCORE_MT_windows(bpy.types.Menu):
         lay.operator_context = 'INVOKE_DEFAULT'
         lay.operator("surfcore.information_window", text="Information Window...")
         lay.operator("surfcore.history_visualizer", text="History Visualizer...")
+        lay.operator("surfcore.histviz_graph", text="History Visualizer: Node Graph")
 
 
 def _header_menu(self, context):

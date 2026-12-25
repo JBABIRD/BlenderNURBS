@@ -18,6 +18,7 @@ they appear (after an import with that add-on, or when a .blend file is opened),
 picked and edited; name, layer, group, colour, material and visibility stay.
 """
 import json
+import re
 
 import bpy
 from bpy.app.handlers import persistent
@@ -80,9 +81,22 @@ def set_display_material(ob, mat):
     disp = display_child(ob)
     if disp is None:
         return
-    if diagnostic_shade_on(bpy.context.scene):
-        return                                  # Zebra / Isophotes on: it shows when they are switched off
+    if diagnostic_shade_on(bpy.context.scene):  # Zebra / Isophotes on: it shows when they are switched off
+        if len(disp.material_slots) and disp.material_slots[0].link == 'OBJECT' and len(disp.data.materials):
+            disp.data.materials[0] = mat
+        return
     show_material(disp, mat)
+
+
+def _ours(m):
+    """One of Surfcore's own materials (also under the name it got when it was appended from another file)?"""
+    return re.sub(r"\.\d{3,}$", "", m.name) in SURFCORE_MATERIALS
+
+
+def own_material(disp):
+    """The material a display carries under a diagnostic shade, None for the plain surface material."""
+    m = disp.data.materials[0] if disp.type == 'MESH' and len(disp.data.materials) else None
+    return m if m is not None and not _ours(m) else None
 
 
 def show_material(disp, mat):
@@ -90,8 +104,12 @@ def show_material(disp, mat):
     its own material: changing a mesh's materials walks every object of the file (2.6 ms at 60 000 objects, Blender 5.2: a
     shade took 83 s on 29 496 surfaces). The displays of pictures (symmdisp.py: a node group shows their mesh) carry the
     shade in the mesh."""
+    if disp.library is not None or disp.data.library is not None:
+        return                                  # (linked from another file: read only)
     mats, slots = disp.data.materials, disp.material_slots
-    own = mats[0] if len(mats) == 1 else None
+    if len(slots) and slots[0].link == 'OBJECT' and slots[0].material is not None and not _ours(slots[0].material):
+        mats[0] = slots[0].material             # the user's own on the object's slot: the shade takes that place
+    own = mats[0] if len(mats) else None
     if own is not None and own != mat and mat.name in SURFCORE_MATERIALS[1:] and len(slots) and PICTURED_KEY not in disp:
         s = slots[0]
         if s.link != 'OBJECT' or s.material != mat:
@@ -102,11 +120,10 @@ def show_material(disp, mat):
         if s.link == 'OBJECT':
             s.material = None
             s.link = 'DATA'
-    if own is not None:
+    if len(mats):
         if own != mat:
             mats[0] = mat
     else:
-        mats.clear()
         mats.append(mat)
 
 
@@ -127,6 +144,10 @@ def display_material_for(disp, zebra):
     """The material a display child should show: Zebra, else its cage's colour material, else the
     plain Surfcore surface."""
     from . import surface_material
+    if not zebra:                               # (its own first: the user may have given it another, or a new name, in Blender)
+        m = own_material(disp)
+        if m is not None:
+            return m
     if not zebra and disp.parent is not None:
         m = bpy.data.materials.get(disp.parent.get(COLOR_MAT_KEY, ""))
         if m is not None:
@@ -138,7 +159,7 @@ def object_color(ob):
     """(rgb sRGB 0..1, name) for export, or None: the first own material (on the object or its
     displayed surface), else a non-white object colour. A surface's colour material (sc_color_material) comes
     first: while a diagnostic shade is on, the display carries the shade's material instead."""
-    m = bpy.data.materials.get(ob.get(COLOR_MAT_KEY, "") or "")
+    m = next((x for x in map(own_material, _displays(ob)) if x is not None), None) or bpy.data.materials.get(ob.get(COLOR_MAT_KEY, "") or "")
     if m is not None:
         return material_rgb(m), m.name
     for o in [ob] + _displays(ob):

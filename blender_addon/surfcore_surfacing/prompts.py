@@ -230,10 +230,10 @@ PICKS = {
     "surfcore.transformer_rig_predefined_modifier": (lambda c, s, m, p: c + s >= 2, "pairs of shapes: the targets go from the first to the second",
                                                      "pick the origin, then the destination of each pair"),
     "surfcore.transformer_rig_constraint": (lambda c, s, m, p: c + s >= 1, "parts of the targets that must not change",
-                                            "pick curves or surfaces"),
+                                            "pick curves, surfaces or edges, also the targets' own (Pick > Edge)"),
     "surfcore.transformer_rig_clamper": (lambda c, s, m, p: c + s + m + p >= 1, "regions that must not change",
                                          "click on geometry outside the region to change"),
-    "surfcore.transformer_rig_remove": (lambda c, s, m, p: c + s + m + p >= 1, "parts taken out of the rig", "pick parts of the rig"),
+    "surfcore.transformer_rig_remove": (lambda c, s, m, p: c + s + m + p >= 1, "parts taken out of the rig", "pick parts of the rig (edges with Pick > Edge)"),
     "surfcore.lattice_rig": (lambda c, s, m, p: c + s >= 1, "geometry deformed by a lattice of points",
                              "pick the surfaces and curves to deform"),
     "surfcore.object_to_plane": (lambda c, s, m, p: c + s + m >= 1, "the distance of objects to a plane",
@@ -328,7 +328,8 @@ def need_of(op):
 
 EDGE_TOOLS = {"surfcore.draft", "surfcore.multi_blend", "surfcore.rail", "surfcore.curve_duplicate", "surfcore.square",
               "surfcore.mesh_project_curve", "surfcore.mesh_project_normal", "surfcore.skin", "surfcore.angular_deviation",
-              "surfcore.fillet_flange", "surfcore.tube_flange", "surfcore.subdiv_align_surface"}          # tools that also take picked surface edges as curves
+              "surfcore.fillet_flange", "surfcore.tube_flange", "surfcore.subdiv_align_surface",
+              "surfcore.transformer_rig_constraint", "surfcore.transformer_rig_remove"}          # tools that also take picked surface edges as curves
 EDGE_SIDES = {"surfcore.blend_surface", "surfcore.profile_blend"}       # tools that take a picked edge for its surface
 
 
@@ -387,7 +388,8 @@ def prompt_text(label, op, context):
     c, s = input_counts(op, context)
     if op in PICKS:
         have = "Enter/Space: run" if _enough(op, context) else f"{len([o for o in context.selected_objects if not o.get('sc_display')])} picked"
-        return f"{label}: {n[3]}.   ► {n[4][0].upper() + n[4][1:]} ({have})   Esc: cancel"
+        from .rigmask import note
+        return f"{label}: {n[3]}.   ► {n[4][0].upper() + n[4][1:]} ({have}){note(op)}   Esc: cancel"
     if n[0] is None:
         have = f"{c + s} picked"
     else:
@@ -479,7 +481,8 @@ def new_tool(context):
             area.tag_redraw()
 
 
-NOT_TOOLS = {"surfcore.toggle_cplane", "surfcore.visual_clip", "surfcore.mirror_display"}   # display switches
+NOT_TOOLS = {"surfcore.toggle_cplane", "surfcore.visual_clip", "surfcore.mirror_display",   # display switches
+             "surfcore.transformer_rig_pick_mask", "surfcore.transformer_rig_pick_mask_set"}                                      # (what the waiting tool picks)
 
 
 def starts_tool(cls):
@@ -652,6 +655,14 @@ _box_pick = [False, set()]   # a box pick ran (it eats the mouse release, so the
 def _box_done(context):
     """After a box pick: what it added counts as the latest picks (pick order, e.g. Align's master)."""
     _box_pick[0] = False
+    from .rigmask import allows
+    out = [o for o in context.selected_objects if o.name not in _box_pick[1]
+           and not allows(o.parent if o.get("sc_display") and o.parent is not None else o)]
+    if out:                                         # Transformer Rig's Show Pick Mask leaves these types out
+        from . import remember_selection
+        for o in out:
+            o.select_set(False)
+        remember_selection(context.view_layer)
     new = [o for o in context.selected_objects if o.name not in _box_pick[1] and not o.get("sc_display")]
     if new:
         from .surftools import note_picked
@@ -661,9 +672,12 @@ def _box_done(context):
 _UI_REGIONS = {'UI', 'TOOLS', 'HEADER', 'TOOL_HEADER', 'HUD', 'ASSET_SHELF', 'ASSET_SHELF_HEADER', 'FOOTER'}
 
 
+covered = []                 # functions (region, x, y): a window drawn over the view lies there (histgraph.covers)
+
+
 def _viewport_at(context, event):
     """(window, area, region) of the 3D viewport under the mouse, or None when the mouse is over
-    something else (also the sidebar, toolbar, headers and the options window drawn over the viewport)."""
+    something else (also the sidebar, toolbar, headers and the windows drawn over the viewport)."""
     win = context.window
     for area in win.screen.areas:
         if area.type != 'VIEW_3D':
@@ -675,6 +689,8 @@ def _viewport_at(context, event):
                 return None
         for region in area.regions:
             if region.type == 'WINDOW' and region.x <= event.mouse_x < region.x + region.width                     and region.y <= event.mouse_y < region.y + region.height:
+                if any(f(region, event.mouse_x - region.x, event.mouse_y - region.y) for f in covered):
+                    return None
                 return win, area, region
     return None
 
@@ -810,12 +826,30 @@ def not_finite(op):
     return out
 
 
+def _edges_again(self, context):
+    """The picked edges of a tool's first run, picked again: the undo took them away like the selection (found 2026-12-25: every option
+    changed after edges had been picked while the tool waited did nothing)."""
+    from .edges import picked, set_picked
+    from .surftools import note_keys
+    kept = json.loads(self.sc_input_edges) if self.sc_input_edges else {"edges": [], "order": []}
+    edges = [tuple(e) for e in kept["edges"]]
+    if edges and self.sc_inputs == "[]":                # (what was selected before the tool is no input)
+        for o in context.selected_objects:
+            o.select_set(False)
+        from . import remember_selection
+        remember_selection(context.view_layer)
+    if picked(context.scene) != edges:
+        set_picked(context.scene, edges)
+    note_keys(kept["order"])
+
+
 def _remember_inputs(cls):
     """The options window at the bottom left re-runs the tool after an undo, and the undo also
-    restores the selection from before the picks. So the tool keeps the names of its inputs
+    restores the selection from before the picks. So the tool keeps the names of its inputs (and its edges)
     and picks them again itself when it is re-run with changed options."""
     ann = dict(cls.__dict__.get("__annotations__", {}))
     ann["sc_inputs"] = bpy.props.StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'})
+    ann["sc_input_edges"] = bpy.props.StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'})
     cls.__annotations__ = ann
     orig = cls.execute
 
@@ -835,8 +869,12 @@ def _remember_inputs(cls):
             obs = [o for o in obs if o is not None]
             if obs:
                 _repick(context, obs)
+            _edges_again(self, context)
         else:
+            from .edges import picked
             self.sc_inputs = json.dumps([o.name for o in _picked_inputs(context)])
+            edges = picked(context.scene)
+            self.sc_input_edges = json.dumps({"edges": edges, "order": _pick_keys(context)}) if edges else ""
         return orig(self, context)
 
     execute.__doc__ = orig.__doc__
@@ -880,7 +918,7 @@ def _options_go(self, context, idn):
     kw = {}
     for p in props:
         name = p.identifier
-        if name in {"rna_type", "sc_options_only", "sc_inputs"} or p.is_hidden or p.is_readonly \
+        if name in {"rna_type", "sc_options_only", "sc_inputs", "sc_input_edges"} or p.is_hidden or p.is_readonly \
                 or p.type == 'POINTER':
             continue
         v = getattr(self, name)

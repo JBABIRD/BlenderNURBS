@@ -1674,13 +1674,16 @@ def update_history(name):
             continue
         if held(g):                                     # (Suspend Selected)
             continue
-        if _unchanged(g, spec):                         # (touched only)
+        if _unchanged(g, spec):                         # (touched only, or back again after an error)
+            g.pop("sc_report", None)
             continue
         if any(bpy.data.objects.get(n) is None for n in [*spec["curves"], spec["surfaces"][0]]):
             continue
         error = rebuild(g, spec)
         if error:
             g["sc_report"] = f"History: {error}"
+        else:
+            g.pop("sc_report", None)
 
 
 reopened = None         # Query Edit has opened the tool: {"groups", "first"}; it gives back "error" and the groups "done"

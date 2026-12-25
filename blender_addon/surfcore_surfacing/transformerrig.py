@@ -44,7 +44,8 @@ fit) / Accurate (Adaptive) = Minimum Degree 5, spans halved where the fit is far
 settings of each rig (rigs saved before: Hull Shape with Boundary, as built).
 
 Draw Modifier Sampling / Draw Clamp Visualization: dots at the samples (sampling_points) and at the targets' CVs (red clamped,
-green free, as the help's dots), as last written. Not built: Stress, Show Pick Mask (the help does not say what it masks).
+green free, as the help's dots), as last written. Show Pick Mask: rigmask.py. Stress: rigstress.py (over Alias' threshold
+the targets stay as they were, a red arrow shows where).
 
 Rigs with "rule": "ALIAS2027" (every new one) work as measured in Alias 2027.1 (alias_check/TRANSFORMER_RIG_2027.md): the warp (r^3 kernels
 only), samples evenly by arc length, the region of interest and its clamp points (still_field), rigid groups (rig_field).
@@ -99,17 +100,21 @@ def rigs():
     return [o for o in bpy.data.objects if KEY in o]
 
 
+_worked = [0]                 # session id of the rig a tool worked on last
+
+
 def current(context):
-    """The rig the toolbox works on: the active object if it is a rig or a part of one, else the newest rig."""
+    """The rig the toolbox works on: the active object if it is a rig or a part of one, else the one worked on last, else the newest
+    (bpy.data.objects goes by names: its last one may be any)."""
     act = context.view_layer.objects.active
     if is_rig(act):
         return act
+    found = rigs()
     if act is not None:
-        for r in rigs():
+        for r in found:
             if act.name in parts(data(r)):
                 return r
-    found = rigs()
-    return found[-1] if found else None
+    return next((r for r in found if r.session_uid == _worked[0]), max(found, key=lambda r: r.session_uid, default=None))
 
 
 def parts(d):
@@ -866,6 +871,7 @@ def _alias_field(d, vals_c, vals_d, slopes, density, most, scale):
         if Q:
             field = warp(*_dedupe(np.vstack([C] + Q), np.vstack([D] + W), 1e-7 * size))
             field.motions, field.rigid = motions, (np.vstack(Q), np.vstack(W))
+    field.samples = (C, D)                                  # (for the stress)
     return field, count
 
 
@@ -948,6 +954,8 @@ _stats = {}                   # rig name: (Number of Samples, Status)
 _waiting = set()              # Auto Update off: rigs changed since the last Go
 _clamp_view = {}              # Draw Clamp Visualization: target name: (world points, clamped mask) as last written
 _sample_view = {}             # Draw Modifier Sampling: rig name: {"modifier", "constraint", "clamper", "box", "rigid"} world points
+_stress = {}                  # rig name: [(place, move, arrow length)] of the largest stress, when it is over Alias' threshold (rigstress.py)
+_moves = {}                   # rig name: (samples, moves) of its modifiers, for Draw Modifier Sampling
 _sample_lines = {}            # rig name: (the rigid targets' samples, their moves) of its last evaluation
 
 
@@ -1225,6 +1233,9 @@ def apply(rig):
         raise
     _stats[rig.name] = (ns, "Done" if field is not None else "No modifiers")
     _sample_view[rig.name] = sampling_points(d)
+    if _find_stress(rig, d, field):                    # (as Alias: the targets stay as they were last)
+        _stats[rig.name] = (ns, FAILED)
+        return ns
     for n in d["flexible"]:
         _clamp_view.pop(n, None)
     flex = [(bpy.data.objects.get(n), (k, T if k == "M" else _as(k, T))) for n, (k, T) in d["flexible"].items()]
@@ -1268,6 +1279,27 @@ def apply(rig):
         P = _world_of(n, kind, T)
         _put(o, kind, T, None if field is None else motions[n](P) if n in motions else rigid_motion(P, P + field(P), mode))
     return ns
+
+
+FAILED = "Failed. Stress exceeds threshold."          # (Alias' words)
+
+
+def _find_stress(rig, d, field):
+    """True when the rig's stress is over Alias' threshold (rigstress.py): its place is noted for the red arrow. Rigs made before
+    Alias' rule (as_alias) have none."""
+    from .rigstress import THRESHOLD, pull, stress
+    _stress.pop(rig.name, None)
+    _moves.pop(rig.name, None)
+    P, V = getattr(field, "samples", (None, None))
+    if P is None:
+        return False
+    on = np.abs(V).max(axis=1) > 0
+    _moves[rig.name] = (P[on], V[on])
+    most, i = stress(P, V)
+    if most <= THRESHOLD:
+        return False
+    _stress[rig.name] = [(P[i], pull(P, V, i), 0.08 * rig_size(d))]
+    return True
 
 
 def _trim_shrink(rig, d):
@@ -1369,6 +1401,7 @@ class _Tool:
 
     def _done(self, context, rig, d, what):
         _save(rig, d)
+        _worked[0] = rig.session_uid
         if setting("show_original", False, context.scene) and not setting("show_all", False, context.scene):
             hide_changed(context.scene)               # new targets hidden too
         if not auto_update(context.scene, rig) and not self.go:
@@ -1380,6 +1413,9 @@ class _Tool:
             ns = apply(rig)
         except Exception as e:                    # e.g. a singular set of samples
             self.report({'WARNING'}, f"{self.bl_label}: the rig could not be evaluated ({e})")
+            return {'FINISHED'}
+        if rig.name in _stress:
+            self.report({'WARNING'}, f"{self.bl_label}: {what}; {FAILED} The targets stay as they were; move the modifiers less, or farther from the constraints")
             return {'FINISHED'}
         self.report({'INFO'}, f"{self.bl_label}: {what}; {ns} samples")
         return {'FINISHED'}
@@ -1450,6 +1486,7 @@ class SURFCORE_OT_transformer_rig(_Tool, bpy.types.Operator):
              "min_degree_adaptive": [self.adaptive_degree_u, self.adaptive_degree_v],
              "effort": self.fitting_effort, "effort_value": self.effort_value}
         _save(rig, d)
+        _worked[0] = rig.session_uid
         self.report({'INFO'}, f"Transformer Rig: {len(obs)} flexible target(s); add modifiers (Add Free Modifiers)")
         return {'FINISHED'}
 
@@ -1553,8 +1590,30 @@ class SURFCORE_OT_transformer_rig_predefined_modifier(_Tool, bpy.types.Operator)
         return self._done(context, rig, d, f"{len(pairs)} predefined modifier pair(s)" + (f", {alone} pick(s) without a partner left out" if alone else ""))
 
 
+def _edges_picked(context):
+    """{"surface|edge": (surface, edge)} of the picked edges (Pick > Edge)."""
+    from .edges import edge_key, picked
+    return {edge_key(e): e for e in picked(context.scene) if bpy.data.objects.get(e[0]) is not None}
+
+
+def _edge_shape(d, name, edge):
+    """The curve (world) along an edge of a surface; of a target of the rig along its shape before the rig, which the rig starts from."""
+    from . import trimedge
+    from .edges import edge_curve
+    from .surftools import surface_world
+    base = d["flexible"].get(name) or d["rigid"].get(name)
+    S = _as("S", base[1]) if base else surface_world(name)
+    if trimedge.is_trim(edge):
+        ob = bpy.data.objects[name]
+        edge, uv = trimedge.find(ob, edge, S)
+        if trimedge.is_trim(edge):
+            return trimedge._along(S, uv, trimedge.loops_of(ob), trimedge._tolerances()[0])[0]
+    return edge_curve(S, edge)
+
+
 class SURFCORE_OT_transformer_rig_constraint(_Tool, bpy.types.Operator):
-    """Add Constraints (Alias): curves or surfaces where the targets must not change; they delimit the modification"""
+    """Add Constraints (Alias): curves, surfaces or edges (Pick > Edge, also of the targets) where the targets must not change; they
+    delimit the modification"""
     bl_idname = "surfcore.transformer_rig_constraint"
     bl_label = "Add Constraints"
     continuity: EnumProperty(name="Continuity", items=CONTINUITY, default="POSITION",
@@ -1566,13 +1625,21 @@ class SURFCORE_OT_transformer_rig_constraint(_Tool, bpy.types.Operator):
             return {'CANCELLED'}
         d = data(rig)
         obs = [o for o in _cv_targets(_picked(context)) if o.name not in parts(d) or o.name in d["constraints"]]
-        if not obs:
-            self.report({'INFO'}, "Add Constraints: pick curves or surfaces")
+        edges = _edges_picked(context)
+        if not obs and not edges:
+            self.report({'INFO'}, "Add Constraints: pick curves, surfaces or edges")
             return {'CANCELLED'}
+        try:
+            shapes = {key: _edge_shape(d, *e) for key, e in edges.items()}
+        except ValueError as e:                       # (a trim edge that is no longer there)
+            self.report({'WARNING'}, f"Add Constraints: {e}")
+            return {'CANCELLED'}
+        for key, T in shapes.items():
+            d["constraints"][key] = ["C", T, self.continuity]
         for o in obs:
             kind, T = d["constraints"][o.name][:2] if o.name in d["constraints"] else _tuple(o)
             d["constraints"][o.name] = [kind, T, self.continuity]
-        return self._done(context, rig, d, f"{len(obs)} constraint(s)")
+        return self._done(context, rig, d, f"{len(obs) + len(edges)} constraint(s)")
 
 
 def clamp_at(context, region, rv3d, mouse):
@@ -1748,7 +1815,7 @@ class SURFCORE_OT_transformer_rig_remove(_Tool, bpy.types.Operator):
         if rig is None:
             return {'CANCELLED'}
         d = data(rig)
-        names = {o.name for o in _picked(context)} & parts(d)
+        names = {o.name for o in _picked(context)} & parts(d) | _edges_picked(context).keys() & d["constraints"].keys()
         if not names:
             self.report({'INFO'}, "Remove From Rig: pick parts of the rig")
             return {'CANCELLED'}
@@ -1796,7 +1863,7 @@ def _end(context, rig):
     _waiting.discard(rig.name)
     _stats.pop(rig.name, None)
     _lines.pop(rig.name, None)
-    for kept in (_sample_view, _sample_lines):
+    for kept in (_sample_view, _sample_lines, _stress, _moves):
         kept.pop(rig.name, None)
     _show_again(context, targets(data(rig)))
     bpy.data.objects.remove(rig)
@@ -2040,6 +2107,7 @@ CLAMPER_RGBA = (1.0, 0.25, 0.85, 1.0)      # and its pink clamp points
 
 SAMPLE_RGBA = {"modifier": (0.0, 0.0, 0.0, 1.0), "constraint": (0.0, 0.0, 0.0, 1.0), "clamper": (1.0, 0.4, 0.8, 1.0),
                "rigid": (0.0, 0.0, 0.0, 1.0), "box": (0.6, 0.6, 0.6, 1.0)}   # (as Alias 2027.1; the box is Surfcore's)
+MOVE_RGBA = (0.95, 0.75, 0.2, 1.0)         # Alias' yellow lines from the modifiers' samples to where they went
 RIGID_RGBA = (0.4, 0.95, 0.05, 1.0)        # Alias' green: rigid targets' labels, lines from the samples to where they went
 CLAMP_RGBA = ((0.3, 0.9, 0.3, 1.0), (0.95, 0.15, 0.15, 1.0))   # Alias' help: green free, red clamped
 
@@ -2058,10 +2126,11 @@ def _draw_points(scene, obs):
                 if len(P):
                     sh.uniform_float("color", SAMPLE_RGBA[key])
                     batch_for_shader(sh, 'POINTS', {"pos": [tuple(map(float, p)) for p in P]}).draw(sh)
-            Q, W = _sample_lines.get(ob.name, ((), ()))
-            if len(Q):
+            for (Q, W), rgba in ((_moves.get(ob.name, ((), ())), MOVE_RGBA), (_sample_lines.get(ob.name, ((), ())), RIGID_RGBA)):
+                if not len(Q):
+                    continue
                 line = gpu.shader.from_builtin('UNIFORM_COLOR')
-                line.uniform_float("color", RIGID_RGBA)
+                line.uniform_float("color", rgba)
                 batch_for_shader(line, 'LINES', {"pos": [tuple(map(float, x)) for p, m in zip(Q, W) for x in (p, p + m)]}).draw(line)
         if clamp and data(ob).get("roi", False):
             for n in data(ob)["flexible"]:
@@ -2073,11 +2142,27 @@ def _draw_points(scene, obs):
     gpu.state.point_size_set(1.0)
 
 
+def _draw_stress(obs):
+    """Alias' red arrow, pointing to where the stress is largest."""
+    from .objeditman import view_axis
+    from .rigstress import arrows
+    toward = view_axis(bpy.context.region_data)
+    sh = gpu.shader.from_builtin('POLYLINE_UNIFORM_COLOR')
+    vp = gpu.state.viewport_get()
+    gpu.state.depth_test_set('NONE')
+    for ob in obs:
+        sh.uniform_float("viewportSize", (vp[2], vp[3]))
+        sh.uniform_float("lineWidth", 2.0)
+        sh.uniform_float("color", LABEL_RGBA)
+        P = arrows(_stress[ob.name], toward)
+        batch_for_shader(sh, 'LINES', {"pos": [tuple(map(float, p)) for p in P]}).draw(sh)
+
+
 def constraint_labels(rig):
     """Alias' labels on a rig's constraints: [("Pos" or "Tan", the middle of the constraint)]."""
     out = []
     for name, (kind, T, cont) in ((n, c[:3]) for n, c in data(rig)["constraints"].items()):
-        ob = bpy.data.objects.get(name)
+        ob = bpy.data.objects.get(name) or bpy.data.objects.get(name.rpartition("|")[0])         # (an edge: "surface|edge")
         if ob is not None and ob.visible_get():
             out.append(("Tan" if cont == "TANGENT" else "Pos", samples(kind, T, [0.5] if kind == "C" else [(0.5, 0.5)])[0][0]))
     return out
@@ -2094,7 +2179,7 @@ def _rough(ob):
 def rig_labels(rig):
     """Every label of a rig as Alias draws them: [(text, point, colour)]: constraints Pos / Tan, rigid groups Rigid(n), clamp points."""
     d = data(rig)
-    out = [(text, p, LABEL_RGBA) for text, p in constraint_labels(rig)]
+    out = [(text, p, LABEL_RGBA) for text, p in constraint_labels(rig)] + [("Max stress", p, LABEL_RGBA) for p, _m, _l in _stress.get(rig.name, ())]
     if not as_alias(d):
         return out
     for g, (_mode, names) in rigid_groups(d).items():
@@ -2135,6 +2220,7 @@ def _draw_view():
         obs = [o for o in scene.objects if is_rig(o)]
         if obs:
             _draw_points(scene, obs)
+            _draw_stress([o for o in obs if o.name in _stress])
         if not show_original(scene):
             return
     except (AttributeError, ReferenceError):
