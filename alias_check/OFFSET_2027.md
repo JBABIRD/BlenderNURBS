@@ -690,7 +690,7 @@ its runs, its flat copy right. No rule found; a negative distance gives the othe
 Surfcore v0.423.0: `surfcore.object_offset` (objoffset.py), palette Object Edit > Offset. Smoke test "Object offset".
 Not built: Curve Break Connection, Curve Cutting Radius, Curve Loop Cutting, Normal Mode, the group. A closed curve or
 one with corners is offset as by Curve & COS Offset. Max. Spans Factor above 1 is read as "at most this many times the
-original's spans" and was not compared, nor were Geometry average and rational curves and surfaces.
+original's spans" and was compared on 2026-12-26 (last section of this file); not compared were Geometry average and rational curves and surfaces.
 
 ### Curves with corners, cusps, double knots (2026-12-16 evening; offset_corners_2027.json; distance 10 mm, Explicit Control on)
 
@@ -783,3 +783,20 @@ Surfcore (until v0.465.0: a surface with the crease's CVs moved along one side's
   (247, 4) (289.24797, 35.68598) (341.85695, 14.64238), equal.
 - Not compared: Create Wall with Both Sides or trimmed, Keep Continuity with several spans at the edge (plain fit without weights there), cusps in the other
   modes, connected and closed curves with this rule.
+
+## Object Edit > Offset: more spans on surfaces (Alias 2027.1, 2026-12-26, offset_spans_2027.json)
+
+Bicubic one-span patches (16 mm CV grid), Explicit Control off or Max. Spans Factor above 1, 10 / 20 / 40 mm, 13 runs:
+
+- The offset is the usual one (normals fitted at degree + 1 steps per span) on a refined surface: with Alias' knots every CV within 5e-5 mm.
+- While a sample is more than 0.01 mm off, one span is halved, the one the worst sample lies in. Kept: 0.0084 mm; halved: 0.0102 mm. Before, Surfcore ignored
+  both options for surfaces (0.016 mm off at 10 mm, 0.065 at 40 mm on this patch; now within 0.01).
+- The factor limits the spans of a direction: 4 at 40 mm gives 2 x 4 spans, 2 gives 1 x 2 (Alias stops there although U could still be halved: when the direction it chose is full, it ends).
+- Not found: which direction is halved. Longer side of the piece (on the surface, on the offset, in u / v), turning of the normals, bow of the edges,
+  sum or spread of the errors, the better result of the two: each gives Alias' knots at 10 mm, none on all seven patches. Surfcore takes the longer side;
+  its knots agree with Alias at 10 mm and differ by up to 3 spans a direction at 20 and 40 mm on six of the seven patches, always within the same 0.01 mm. Alias also leaves
+  halves that no measured error asks for (V .125 and .0625 at 40 mm). On the strongest saddle Alias stops at 0.0147 mm although its worst span (1/8) could be halved; Surfcore goes on to 0.008 mm there. Surfcore does not halve spans below 1/128 of the range (Alias' smallest).
+- Curves (8 runs, 5 mm, factor 1.5 to 20, and Explicit Control off): Alias' knots every time. The factor is the largest number of spans as a multiple of the
+  original's (1.5 x 3 = 4). The split rule of 2026-12-16 holds, but Alias now goes on to 0.01 mm (8 and 27 spans; 0.1 mm gave 6 and 15), with the
+  factor and with Explicit Control off alike. The tool has no such option, so the limit probably is
+  Construction Options > Curve Fit Distance (0.01 mm today; what it was on 2026-12-16 was not recorded, and it was not changed for a test). Surfcore takes the scene's position tolerance (0.01 mm by default; spec key "fit"); older histories keep 0.1 mm.

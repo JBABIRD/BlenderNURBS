@@ -10,8 +10,8 @@ Bezier curve of degree continuity + 1 (g + 1): CVs 0..g at O + X_k t0 with gaps 
 Factor), X_g = D, the continuity CVs lifted off the tangent line to follow the surface's curvature at O; the last
 CV is p + Normal Distance x n. Along the curve the surface keeps the curve's degree and knots (Alias: degree 3,
 1 span from a 1-span edge). Alias' defaults (prefs mo_accelerated_surface_*): Length 20 mm (shift 2.0 cm), Normal
-Distance 5 mm (offset 0.5 cm), G2, Form Factor 5 (shape 5.0). Not matched: Form Factor below 1 (Alias then
-shortens the CVs by a factor that depends on the Normal Distance).
+Distance 5 mm (offset 0.5 cm), G2, Form Factor 5 (shape 5.0). The CVs on the tangent line stop short of the
+curve where the last leg, up to p + h n, would be shorter than the ratio asks for (`reach`).
 """
 import json
 
@@ -30,7 +30,7 @@ def _unit(v):
 
 def section_spacing(g, f):
     """Alias' CV places along the tangent at O, as fractions of D (0 at O, 1 at the curve): gaps in the ratio
-    f^(-1/g) (f = Form Factor; 1: even). Recorded on a flat plate: G2 f 5 -> 0.690983 (1 - 1/(1+sqrt 5)), G3 f 2 ->
+    f^(-1/g) (f = Form Factor; 1: even; then times `reach`). Recorded on a flat plate: G2 f 5 -> 0.690983 (1 - 1/(1+sqrt 5)), G3 f 2 ->
     0.412599, 0.740079, G1 -> 1."""
     f = max(float(f), 1e-6)
     if g <= 1:
@@ -41,6 +41,19 @@ def section_spacing(g, f):
     return [(1.0 - r ** k) / (1.0 - r ** g) for k in range(g + 1)]
 
 
+def reach(g, f, D, h):
+    """How far toward the curve CV g comes, as a fraction of D (Alias 2027.1): the last leg, from CV g to the end at height h over the curve, is at
+    least f^(-1/g) times the gap before it: 1 when it is with CV g on the curve, else as far as makes it equal."""
+    if D <= 0.0:
+        return 1.0
+    fr = section_spacing(g, f)
+    gap = max(float(f), 1e-6) ** (-1.0 / g) * (fr[g] - fr[g - 1]) * D
+    if gap <= abs(h):
+        return 1.0
+    a, c = D * D - gap * gap, D * D + h * h     # a s^2 - 2 D^2 s + c = 0: the root in 0 .. 1
+    return c / (D * D + np.sqrt(max(D ** 4 - a * c, 0.0)))
+
+
 def accelerated_surface(sc, S, crv, opts, tol, stations=41):
     """(SurfT, contact (u, v) list, contact points O) of the Accelerated Surface along `crv` on S."""
     from .fflange import _fit_tracks
@@ -48,7 +61,9 @@ def accelerated_surface(sc, S, crv, opts, tol, stations=41):
     m = g + 1
     L = float(opts.get("length", 20.0))
     h = float(opts.get("normal_distance", 5.0))
-    fr = section_spacing(g, opts.get("form", 5.0))
+    form = float(opts.get("form", 5.0))
+    fr = section_spacing(g, form)
+    short = opts.get("rule") == "ALIAS2027B"     # (histories made before 2026-12-26 always reach the curve)
     side = -1.0 if opts.get("flip") else 1.0
     if L < 0.0:
         side, L = -side, -L
@@ -145,7 +160,7 @@ def accelerated_surface(sc, S, crv, opts, tol, stations=41):
         t0 = p - o
         t0 = _unit(t0 - no * float(t0 @ no))     # the surface's tangent at O toward the curve
         D = float((p - o) @ t0)
-        Xk = [D * a for a in fr]
+        Xk = [D * a * (reach(g, form, D, h) if short else 1.0) for a in fr]
         # the surface's normal curvature along t0 at O (from a nearby point on it)
         eps = 0.05 * max(D, 1e-9)
         q1, _n1 = on_surface(o + eps * t0)
@@ -292,7 +307,7 @@ class SURFCORE_OT_accelerated_surface(bpy.types.Operator):
             self.report({'INFO'}, "Accelerated Surface: pick a curve on a surface (or a curve and its surface), or a surface edge (Pick > Edge)")
             return {'CANCELLED'}
         opts = {"length": self.length, "normal_distance": self.normal_distance, "continuity": self.continuity,
-                "form": self.form, "flip": self.flip}
+                "form": self.form, "flip": self.flip, "rule": "ALIAS2027B"}
         if self.explicit:
             opts["explicit"] = [self.u_degree, self.u_spans]
         made, notes = [], []

@@ -64,3 +64,17 @@ and 0.629 at 60 degrees b 0.5 (the exception row): close, not exact.
   degree-5 arc IS the normal G1 Tangent section: `G1_TANGENT_TABLE`'s 280 sections within 5e-8 (2e-7 at 178 degrees). Tangent 3: arms 1, f, 1 (one row, f 0.5).
 - Curvature 6: arms 1, (1 + f) / 2, f, f, (1 + f) / 2, 1; directions: those of the degree-5 section's three inner arms (0, half, whole sweep) raised as a
   hodograph: 30.36 degrees = atan(2 - sqrt 2). Symmetric Fillet's degree 7 (22.5, 45, 67.5) is the same once more.
+
+## V Degree by section type (2026-12-26, API, fillet_degrees_2027.json)
+
+| Section | V Degree Alias takes |
+| --- | --- |
+| G1 Tangent, G1 Circular | 3 to 6 (1, 2 and 7: Alias builds nothing) |
+| Lead | always 3 |
+| Bias, G3 Curvature | always 7 |
+| G2 Curvature | 5 to 7 |
+| Chamfer | 1 to 7 |
+| Curvature-Arc | 5 only |
+
+Surfcore follows this in new fillets. Not explained: Bias on the 75 degree corner is 0.045 mm off. Along: Alias halves spans where it needs them,
+Surfcore takes fewer, evenly spread ones for the same tolerance (left so); Uniform Spans is not limited by Maximum Spans.

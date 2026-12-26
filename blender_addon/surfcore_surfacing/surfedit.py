@@ -1828,6 +1828,113 @@ def clamped_surface(S):
             None if w is None else [float(x) for x in H[..., 3].reshape(-1)])
 
 
+def _one_sided(k, d, t, left):
+    """The basis functions of degree d and their first derivatives at t, in the span to the left or right of it."""
+    n = len(k) - d - 1
+    s = max(j for j in range(d, n) if k[j] < k[j + 1] and (k[j] < t if left else k[j] <= t) or j == d)
+    rows = [np.eye(1, len(k) - 1, s)[0]]
+    for q in range(1, d + 1):
+        N, M = rows[-1], np.zeros(len(k) - 1 - q)
+        for i in range(s - q, s + 1):
+            a, b = k[i + q] - k[i], k[i + q + 1] - k[i + 1]
+            M[i] = (N[i] * (t - k[i]) / a if a > 0 else 0.0) + (N[i + 1] * (k[i + q + 1] - t) / b if b > 0 else 0.0)
+        rows.append(M)
+    N, D = rows[d - 1], np.zeros(n)
+    for i in range(n):
+        a, b = k[i + d] - k[i], k[i + d + 1] - k[i + 1]
+        D[i] = d * ((N[i] / a if a > 0 else 0.0) - (N[i + 1] / b if b > 0 else 0.0))
+    return rows[d], D
+
+
+def nonrational_surface(S, tol, angle):
+    """Rebuild Surface, Non-rational, as Alias 2027.1 (alias_check/REBUILD_SURFACE_2027.md): a bicubic surface that has the original's places,
+    first derivatives and twist at the ends of equal parts of its spans (double knots between them). As many parts as keep the tangents, a
+    third and two thirds along each part, within `angle` degrees and the middles within tol; both directions the same when the weights
+    change in both; a direction without weights that is cubic already keeps its spans, one of another degree gets two parts."""
+    S = clamped_surface(S)
+    du, dv, ku, kv, nu, nv, pts, w = S
+    if w is None or max(w) - min(w) <= 1e-12 * max(w):
+        return S
+    W = np.asarray(w, dtype=np.float64).reshape(nu, nv, 1)
+    H = np.concatenate([np.asarray(pts, dtype=np.float64).reshape(nu, nv, 3) * W, W], axis=2)
+
+    def samples(k, d, ts, left=False):
+        B, D = zip(*(_one_sided(k, d, float(t), left) for t in ts))
+        return np.array(B), np.array(D)
+
+    def points(U, V):
+        """Places and the derivatives u, v, uv at the parameters of the basis rows U and V."""
+        A, Au, Av, Auv = (np.einsum('ai,bj,ijk->abk', p, q, H) for p, q in ((U[0], V[0]), (U[1], V[0]), (U[0], V[1]), (U[1], V[1])))
+        P = A[..., :3] / A[..., 3:]
+        Pu, Pv = (Au[..., :3] - Au[..., 3:] * P) / A[..., 3:], (Av[..., :3] - Av[..., 3:] * P) / A[..., 3:]
+        return P, Pu, Pv, (Auv[..., :3] - Auv[..., 3:] * P - Au[..., 3:] * Pv - Av[..., 3:] * Pu) / A[..., 3:]
+
+    def parts(axis):
+        """Parts per span along the axis."""
+        k, d, k2, d2 = (ku, du, kv, dv) if axis == 0 else (kv, dv, ku, du)
+        brk, brk2 = sorted(set(k[d:len(k) - d])), sorted(set(k2[d2:len(k2) - d2]))
+        T = W[..., 0] if axis == 0 else W[..., 0].T
+        if np.ptp(T / T[:1], axis=0).max() <= 1e-12:
+            return brk, [1 if d == 3 else 2] * (len(brk) - 1), False
+        other = samples(k2, d2, sorted({a + (b - a) * f for a, b in zip(brk2, brk2[1:]) for f in (0.0, 0.25, 0.5, 0.75, 1.0)}))
+
+        def along(ts, left=False):
+            r = points(samples(k, d, ts, left), other) if axis == 0 else points(other, samples(k, d, ts, left))
+            return (r[0], r[1]) if axis == 0 else (r[0].transpose(1, 0, 2), r[2].transpose(1, 0, 2))
+
+        def good(a, b, n):
+            h = (b - a) / n
+            t0 = a + h * np.arange(n)
+            (p0, d0), (p1, d1) = along(t0), along(t0 + h, True)
+            for x in (1 / 3, 0.5, 2 / 3):
+                p, g = along(t0 + x * h)
+                if x == 0.5:
+                    q = 0.5 * (p0 + p1) + h * (d0 - d1) / 8
+                    if np.linalg.norm(p - q, axis=2).max() > tol:
+                        return False
+                else:
+                    q = (6 * x * x - 6 * x) * (p0 - p1) / h + (3 * x * x - 4 * x + 1) * d0 + (3 * x * x - 2 * x) * d1
+                    c, s = (g * q).sum(2), np.linalg.norm(np.cross(g, q), axis=2)
+                    if np.degrees(np.arctan2(s, c)).max() > angle:
+                        return False
+            return True
+        return brk, [next((n for n in range(2, 65) if good(a, b, n)), 64) for a, b in zip(brk, brk[1:])], True
+    (bu, cu, vary_u), (bv, cv, vary_v) = parts(0), parts(1)
+    if vary_u and vary_v:
+        m = max(cu + cv)
+        cu, cv = [m] * len(cu), [m] * len(cv)
+
+    def cells(brk, cnt):
+        t = np.array([a + (b - a) * i / n for a, b, n in zip(brk, brk[1:], cnt) for i in range(n)] + [brk[-1]])
+        return t, np.diff(t)
+    (tu, hu), (tv, hv) = cells(bu, cu), cells(bv, cv)
+    U = [np.stack(q, axis=1).reshape(-1, nu) for q in zip(samples(ku, du, tu[:-1]), samples(ku, du, tu[1:], True))]    # start, end of every part
+    V = [np.stack(q, axis=1).reshape(-1, nv) for q in zip(samples(kv, dv, tv[:-1]), samples(kv, dv, tv[1:], True))]
+    P, Pu, Pv, Puv = points(U, V)
+
+    def bezier(P, D, h):
+        """Cubic Bezier CVs of the parts (first axis) from places and derivatives at their ends."""
+        n = len(h)
+        P, D = P.reshape(n, 2, *P.shape[1:]), D.reshape(n, 2, *D.shape[1:]) * (h / 3.0).reshape(n, 1, *[1] * (P.ndim - 1))
+        return np.stack([P[:, 0], P[:, 0] + D[:, 0], P[:, 1] - D[:, 1], P[:, 1]], axis=1).reshape(4 * n, *P.shape[2:])
+    Q, Qv = bezier(P, Pu, hu), bezier(Pv, Puv, hu)
+    G = bezier(Q.transpose(1, 0, 2), Qv.transpose(1, 0, 2), hv).transpose(1, 0, 2)
+
+    def join(t, h, G):
+        """One B-spline along the first axis: a double knot where the parts meet with one derivative, else a triple one."""
+        kn, keep, eps = [t[0]] * 4, [0, 1], 1e-9 * (np.abs(G - G[:1, :1]).max() + 1e-300)
+        for i in range(1, len(h)):
+            a = 4 * i
+            smooth = np.abs((G[a - 1] - G[a - 2]) / h[i - 1] - (G[a + 1] - G[a]) / h[i]).max() * min(h[i - 1], h[i]) < eps
+            kn += [t[i]] * (2 if smooth else 3)
+            keep += [a - 2, a + 1] if smooth else [a - 2, a, a + 1]
+        return [float(x) for x in kn + [t[-1]] * 4], G[keep + [len(G) - 2, len(G) - 1]]
+    ku1, G = join(tu, hu, G)
+    kv1, G = join(tv, hv, G.transpose(1, 0, 2))
+    G = G.transpose(1, 0, 2)
+    return (3, 3, ku1, kv1, G.shape[0], G.shape[1], [tuple(map(float, q)) for q in G.reshape(-1, 3)], None)
+
+
 def polynomial_surface(S, rel_tol=1e-7):
     """A rational surface (an imported cylinder, cone, sphere ...) as a non-rational one on the same parameters, for
     the core's Align and Freeform Blend, which need a non-rational master: per direction in which the weights change
@@ -1968,12 +2075,12 @@ class SURFCORE_OT_surface_rebuild(_SEdit, bpy.types.Operator):
     """Rebuild Surface (Alias): Reduce spans (default) removes knots while the surface stays within the Tolerance;
     Uniform rebuild / Rebuild: even knots (Change Number of CVs, Change Surf. Degree); Del multi-knots: repeated
     knots made simple; Match knots: the knots of the last picked surface; Non-rational: a rational surface
-    refitted without weights. Rebuild Direction U and V / V Only / U Only. Keep Originals makes a new surface"""
+    as a cubic one without weights. Rebuild Direction U and V / V Only / U Only. Keep Originals makes a new surface"""
     bl_idname = "surfcore.surface_rebuild"
     bl_label = "Rebuild Surface"
     rebuild_type: EnumProperty(name="Rebuild Type", default="REDUCE", items=[
         ("REBUILD", "Rebuild", "New spans and degrees, even knots (as Uniform rebuild; not compared with Alias)"),
-        ("NONRATIONAL", "Non-rational", "A rational surface refitted without weights, within the Tolerance"),
+        ("NONRATIONAL", "Non-rational", "A rational surface as a cubic one without weights, within the Tolerance and Continuity Angle"),
         ("REDUCE", "Reduce spans", "Remove knots while the surface stays within the Tolerance"),
         ("DEL_MULTI", "Del multi-knots", "Repeated interior knots become simple"),
         ("UNIFORM", "Uniform rebuild", "Even knots (and optionally new spans and degrees), as Alias"),
@@ -1982,7 +2089,7 @@ class SURFCORE_OT_surface_rebuild(_SEdit, bpy.types.Operator):
     tolerance: FloatProperty(name="Tolerance", default=0.001, min=1e-9, unit='LENGTH', precision=4,
                              description="Reduce spans / Non-rational: largest change of the surface (Alias: 1 mm)")
     continuity_angle: FloatProperty(name="Continuity Angle", default=0.1, min=0.0, max=90.0, precision=4,
-                                    description="Non-rational: largest change of the normal at the edges (degrees)")
+                                    description="Non-rational: largest change of the tangents (degrees)")
     direction: EnumProperty(name="Rebuild Direction", default="UV", items=[
         ("UV", "U and V", ""), ("V", "V Only", ""), ("U", "U Only", "")])
     change_cvs: BoolProperty(name="Change Number of CVs", default=False)
@@ -2042,16 +2149,7 @@ class SURFCORE_OT_surface_rebuild(_SEdit, bpy.types.Operator):
             kv1 = [v0 + (float(x) - b0) / (b1 - b0) * (v1 - v0) for x in ref[3]]
             r = rebuild_surface_on(S, "UV", ref[0], ku1, ref[1], kv1)
             return (r[0], r[1], [float(x) for x in ref[2]], [float(x) for x in ref[3]], *r[4:])
-        # NONRATIONAL
-        if S[7] is None or all(abs(float(x) - 1.0) <= 1e-12 for x in S[7]):
-            return S
-        su, sv = max(len(set(ku)) - 1, 1), max(len(set(kv)) - 1, 1)
-        for _ in range(8):
-            r = _sc().surface_rebuild(S, du, dv, su, sv)
-            if surface_deviation(S, r) <= self.tolerance:
-                return r
-            su, sv = su * 2, sv * 2
-        return r
+        return nonrational_surface(S, self.tolerance, self.continuity_angle)
 
     def execute(self, context):
         ss = picked_surfaces(context)
@@ -3176,7 +3274,8 @@ class SURFCORE_OT_planarize_hull(_SEdit, bpy.types.Operator):
 
 
 class SURFCORE_OT_smooth_hull(_SEdit, bpy.types.Operator):
-    """Smooth Hull: even out the CVs as Alias' Smooth does (the corners stay; Fixed Edges: the whole boundary)"""
+    """Smooth Hull: even out the CVs as Alias' Smooth does (the corners stay; Fixed Edges: the whole boundary); with hulls picked (Pick >
+    Hull, Controls ON) only these CV rows, each as a curve"""
     bl_idname = "surfcore.smooth_hull"
     bl_label = "Smooth Hull"
     factor: FloatProperty(name="Smoothing Factor", default=0.2, min=0.0, max=1.0,
@@ -3205,6 +3304,8 @@ class SURFCORE_OT_smooth_hull(_SEdit, bpy.types.Operator):
                                 description="The original hull drawn in green (Alias' pref mo_vsrsmooth_proxy_display: "
                                             "on)")
 
+    sc_edit_mode = True                                        # (prompts.prepare: runs in Edit Mode on picked hulls)
+
     def draw(self, context):
         lay = self.layout
         for p in ("factor", "iterations", "undo", "smooth_u", "smooth_v", "fixed_edges"):
@@ -3218,6 +3319,8 @@ class SURFCORE_OT_smooth_hull(_SEdit, bpy.types.Operator):
     def execute(self, context):
         from .hullsmooth import smooth_net
         made, olds, devs = [], [], []
+        if context.mode == 'EDIT_MESH':
+            return self._rows(context)
         if not (self.smooth_u or self.smooth_v):
             self.report({'INFO'}, "Smooth: switch on Smooth U or Smooth V")
             return {'CANCELLED'}
@@ -3246,6 +3349,43 @@ class SURFCORE_OT_smooth_hull(_SEdit, bpy.types.Operator):
         if devs:
             self.report({'INFO'}, f"Smooth: maximum deviation is {_mm(max(devs))}")
         return r
+
+    def _rows(self, context):
+        """The CV rows picked in Edit Mode, each smoothed alone by the curve rule: its ends and all other CVs stay (Alias 2027.1,
+        alias_check/SMOOTH_2027.md)."""
+        import bmesh
+        from mathutils import Vector
+        from . import is_surface, surf_def
+        from .hullsmooth import smooth_rows
+        found = 0
+        for ob in context.objects_in_mode:
+            if not is_surface(ob):
+                continue
+            S = surf_def(ob)
+            nu, nv = S["nu"], S["nv"]
+            bm = bmesh.from_edit_mesh(ob.data)
+            bm.verts.ensure_lookup_table()
+            sel = [v.index for v in bm.verts if v.select]
+            if len(bm.verts) != nu * nv or len(sel) < 2:
+                continue
+            H = np.array([tuple(v.co) for v in bm.verts], dtype=np.float64)
+            W = None if S.get("w") is None else np.array(S["w"], dtype=np.float64)
+            for dirn, idx in hull_lines(sel, nu, nv):
+                ids = [idx * nv + j for j in range(nv)] if dirn == "U" else [i * nv + idx for i in range(nu)]
+                d, kn = (S["dv"], S["kv"]) if dirn == "U" else (S["du"], S["ku"])
+                Q = H[ids]
+                for _ in range(self.iterations):
+                    Q = smooth_rows(d, kn, Q, self.factor, None if W is None else W[ids])
+                H[ids] = H[ids] + (Q - H[ids]) * self.undo
+                found += 1
+                for i in ids:
+                    bm.verts[i].co = Vector(tuple(H[i]))
+            bmesh.update_edit_mesh(ob.data, loop_triangles=True, destructive=False)
+        if not found:
+            self.report({'INFO'}, "Smooth: pick a hull (Pick > Hull, Controls ON) or, in Object Mode, surfaces")
+            return {'CANCELLED'}
+        self.report({'INFO'}, f"Smooth: {found} CV row(s)")
+        return {'FINISHED'}
 
 
 def edge_patch(s, H):

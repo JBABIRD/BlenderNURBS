@@ -1219,16 +1219,17 @@ def _sblend_surface(link):
     if link.get("crown") and link["la"] == link["lb"] == "G0":
         (A, ea), (B, eb) = trimedge.sides(a.name, link["edge_a"], b.name, link["edge_b"])
         res = _crowned_g0_blend(A, ea, B, eb, link["crown"])
-    elif any(x in link for x in ("flow", "range", "form_factor", "explicit")):      # the options beyond Alias' defaults
+    elif any(x in link for x in ("flow", "range")) or (link.get("rule") != "ALIAS2027B" and any(x in link for x in ("form_factor", "explicit"))):
         from .freeform import freeform_blend
         from .fflange import _tol
         from .surfedit import polynomial_surface
         (A, ea), (B, eb) = trimedge.sides(a.name, link["edge_a"], b.name, link["edge_b"],
-                                          flow=link.get("rule") == "ALIAS2027" and link["la"] == link["lb"] == "G1")
+                                          flow=link.get("rule") == "ALIAS2027B" or
+                                          (link.get("rule") == "ALIAS2027" and link["la"] == link["lb"] == "G1"))
         res, part_a, part_b, notes = freeform_blend(sc, polynomial_surface(A), ea, polynomial_surface(B), eb, link, _tol())
     else:
         res = trimedge.blend_surface(a.name, link["edge_a"], b.name, link["edge_b"], link["la"], link["lb"], link.get("ta", 1.0),
-                                     link.get("tb", 1.0), link.get("rule"))
+                                     link.get("tb", 1.0), link.get("rule"), link.get("explicit"), link.get("form_factor"), notes)
     return res, part_a, part_b, notes
 
 
@@ -2340,7 +2341,7 @@ class SURFCORE_OT_blend_surface(bpy.types.Operator):
         if "AUTO" in (ea, eb):
             ea, eb = trimedge.facing(a, b, ea, eb)
         link = {"a": a.name, "edge_a": ea, "b": b.name, "edge_b": eb, "la": self.continuity_a,
-                "lb": self.continuity_b, "ta": self.tangent_a, "tb": self.tangent_b, "rule": "ALIAS2027"}
+                "lb": self.continuity_b, "ta": self.tangent_a, "tb": self.tangent_b, "rule": "ALIAS2027B"}
         if self.continuity_a == self.continuity_b == "G0":
             from .surftools import crown_spec
             cr = crown_spec(self)

@@ -428,7 +428,7 @@ fn surface_change_degree(surface: SurfT, direction: &str, degree: usize) -> PyRe
 
 /// Alias' fillet section as Bezier CVs in the oblique frame of its two tangent lines (corner at 0, contacts
 /// at (1, 0) and (0, 1), `theta` = the corner angle between the lines): kind "G1_TANGENT" (form factor) or
-/// "G2_CURVATURE" (form factor, two CVs on each tangent line).
+/// "G2_CURVATURE" (form factor, two CVs on each tangent line). "G1_TANGENT:V3" ...: Explicit Control's V Degree (`section_of`).
 #[pyfunction]
 fn fillet_section_shape(kind: &str, form: f64, theta: f64) -> PyResult<Vec<(f64, f64)>> {
     match kind {
@@ -436,7 +436,14 @@ fn fillet_section_shape(kind: &str, form: f64, theta: f64) -> PyResult<Vec<(f64,
         "G1_TANGENT_ARC" => Ok(surfcore::build::arc_g1_shape(form, theta)),
         "G1_CIRCULAR_ARC" => Ok(surfcore::build::arc_circular_shape(theta)),
         "G2_CURVATURE" => Ok(surfcore::build::curvature_shape(form, 2, theta)),
-        _ => Err(pyo3::exceptions::PyValueError::new_err(format!("unknown section kind {kind}"))),
+        _ => {
+            if let Some((k, n)) = kind.split_once(":V").and_then(|(k, n)| Some((k.split_once('_')?.1, n.parse::<usize>().ok()?))) {
+                if surfcore::fillet_sections::has_degree(k, n) {
+                    return Ok(surfcore::fillet_sections::degree_shape(k, n, form, theta));
+                }
+            }
+            Err(pyo3::exceptions::PyValueError::new_err(format!("unknown section kind {kind}")))
+        }
     }
 }
 

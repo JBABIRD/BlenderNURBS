@@ -92,11 +92,11 @@ def draft_family():
             ok = off_srf(D, Pc) < 1e-5
             Sw = se.sworld(base)
             dev = []
-            for p in Pc:                    # the surface leaves along the base's normal: the point 10 mm up it is on the draft
+            for p in Pc:                    # the surface leaves along the base's normal: the point 10 mm up it is on the draft (within Alias' 0.1 degrees)
                 u, v, _d = sc.surface_closest(Sw, tuple(p))
                 n = np.array(sc.surface_eval(Sw, [(u, v)])[1][0])
                 dev.append(min(off_srf(D, [p + 10 * k * n]), off_srf(D, [p - 10 * k * n])))
-            case(f"Draft Normal from a curve on surface ({nm}): curve on it, leaves along the normal", ok and max(dev) < 1e-3,
+            case(f"Draft Normal from a curve on surface ({nm}): curve on it, leaves along the normal", ok and max(dev) < 0.0175,
                  (off_srf(D, Pc), max(dev)))
         else:
             case(f"Draft Normal from a curve on surface ({nm}): one surface", False, r)

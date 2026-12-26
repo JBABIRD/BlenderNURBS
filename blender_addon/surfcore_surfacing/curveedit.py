@@ -1912,37 +1912,40 @@ PRINCIPAL = {"XY": (2, 0), "YZ": (0, 1), "XZ": (1, 0)}     # plane -> (normal ax
 
 
 def planarize_plane(P, kind, lock_ends, view=None, cplane_frame=None, principal="XY"):
-    """(origin, normal) of the plane Curve Planarize projects onto.
+    """(origin, normal) of the plane Curve Planarize projects onto, as Alias 2027.1 (alias_check/PLANARIZE_2027.md).
 
-    The plane is a principal plane (Best: the one the CVs spread least across; Axis: the chosen one),
-    the view plane, or the construction plane. With Lock Ends it is turned about its first axis until it
-    holds both end CVs (Alias 2027: Best on a curve near XY gives the plane through the ends that contains
-    the X axis, checked on two curves, alias_check/PLANARIZE_2027.md)."""
+    Best: the CVs' least-squares plane; with Lock Ends the plane through the two end CVs and the CVs' middle. Axis: the principal plane
+    through that middle. View: the plane through both ends that is seen edge on. User Defined Plane: the construction plane, with Lock Ends
+    turned about its first axis until it holds both ends (not compared)."""
     P = np.asarray(P, dtype=np.float64)
+    c, d = P.mean(axis=0), P[-1] - P[0]
+    size = float(np.ptp(P, axis=0).max()) or 1.0
+
+    def across(v):
+        """The normal of the plane through the ends that also holds v (None: v runs along them)."""
+        n = np.cross(d, v)
+        s = float(np.linalg.norm(n))
+        return n / s if s > 1e-9 * size * max(float(np.linalg.norm(v)), 1e-300) else None
+    if kind == "AXIS":
+        return c, np.eye(3)[PRINCIPAL[principal][0]]
     if kind == "VIEW" and view is not None:
-        n0 = np.asarray(view[0], dtype=np.float64)
-        first = np.asarray(view[1], dtype=np.float64)
-    elif kind == "USER" and cplane_frame is not None:
+        n = across(np.asarray(view[0], dtype=np.float64))
+        if n is not None:
+            return P[0], n
+    if kind == "USER" and cplane_frame is not None:
         n0, first = np.asarray(cplane_frame[0], dtype=np.float64), np.asarray(cplane_frame[1], dtype=np.float64)
-    else:
-        if kind == "AXIS":
-            a, f = PRINCIPAL[principal]
-        else:
-            a = int(np.argmin(np.ptp(P, axis=0)))
-            f = {2: 0, 0: 1, 1: 0}[a]
-        n0, first = np.eye(3)[a], np.eye(3)[f]
-    n0 = n0 / np.linalg.norm(n0)
-    if lock_ends and len(P) >= 2:
-        d = P[-1] - P[0]
-        if np.linalg.norm(d) > 1e-12:
-            n = np.cross(first, d)
-            if np.linalg.norm(n) < 1e-9 * np.linalg.norm(d):       # the ends lie along the first axis
-                n = np.cross(np.cross(n0, first), d)
-            if np.linalg.norm(n) > 1e-12:
-                n = n / np.linalg.norm(n)
-                return P[0], (n if np.dot(n, n0) >= 0 else -n)
-        return P[0], n0
-    return P.mean(axis=0), n0
+        n0 = n0 / np.linalg.norm(n0)
+        if not lock_ends:
+            return c, n0
+        n = across(first)
+        if n is None:
+            n = across(np.cross(n0, first))
+        return P[0], n0 if n is None else n
+    if lock_ends:
+        n = across(c - P[0])
+        if n is not None:
+            return P[0], n
+    return c, np.linalg.svd(P - c)[2][2]
 
 
 class SURFCORE_OT_curve_planarize(_Edit, bpy.types.Operator):
@@ -1950,12 +1953,12 @@ class SURFCORE_OT_curve_planarize(_Edit, bpy.types.Operator):
     bl_idname = "surfcore.curve_planarize"
     bl_label = "Curve Planarize"
     plane: EnumProperty(name="Default Projection Plane", items=[
-        ("BEST", "Best", "The principal plane the curve is closest to"),
+        ("BEST", "Best", "The plane the curve is closest to"),
         ("AXIS", "Axis", "A principal plane (XY, YZ, XZ)"),
         ("USER", "User Defined Plane", "The construction plane"),
-        ("VIEW", "View", "The plane of the view")], default="BEST")
+        ("VIEW", "View", "The plane through both ends that is seen edge on: the curve becomes a line in this view")], default="BEST")
     lock_ends: BoolProperty(name="Lock Ends", default=True,
-                            description="The end CVs stay; the plane is turned to hold them")
+                            description="Best and User Defined Plane: the end CVs stay; the plane is turned to hold them")
     principal: EnumProperty(name="Principal Plane", items=[("XY", "XY", ""), ("YZ", "YZ", ""), ("XZ", "XZ", "")],
                             default="XY")
     keep_originals: BoolProperty(name="Keep Originals", default=True,
@@ -1966,7 +1969,8 @@ class SURFCORE_OT_curve_planarize(_Edit, bpy.types.Operator):
     def draw(self, context):
         lay = self.layout
         lay.prop(self, "plane")
-        lay.prop(self, "lock_ends")
+        if self.plane in ("BEST", "USER"):
+            lay.prop(self, "lock_ends")
         if self.plane == "AXIS":
             lay.prop(self, "principal")
         lay.prop(self, "keep_originals")
@@ -3526,7 +3530,11 @@ def trim_to_fillet(a, b, ua, ub, nrm):
 
 def fillet_curve(a, b, opts, nrm, near):
     """Curve Fillet between the curves a and b with the tool's options (a dict: an operator's or a history's).
-    Returns (fillet, parameter of the contact on a, on b)."""
+    Returns (fillet, parameter of the contact on a, on b). Rule "ALIAS2027": Alias' sections (curvefillet.py); histories without it
+    keep Surfcore's first construction."""
+    if opts.get("rule") == "ALIAS2027":
+        from .curvefillet import fillet
+        return fillet(a, b, opts, nrm, near)
     sec = opts["section"]
 
     def build(r):
@@ -3701,48 +3709,75 @@ def cut_curves(cs, spec, pieces, cuts, last):
 
 
 class SURFCORE_OT_curve_fillet(_Edit, bpy.types.Operator):
-    """Curve Fillet: an arc tangent to two picked curves (optionally trimming them); as Alias, degree 5, one span,
-    the radius is the Center Radius (the radius of curvature in the middle of the fillet)"""
+    """Curve Fillet: a fillet between two picked curves (optionally trimming them) with Alias' section types; degree 5, one span,
+    set by the radius of curvature in its middle, by its contacts, or by both"""
     bl_idname = "surfcore.curve_fillet"
     bl_label = "Fillet Curves"
     need = 2
     section: EnumProperty(name="Section Type", items=[
-        ("CHAMFER", "G0 Chamfer", "A straight line between the contacts of the circle of the radius (not compared "
-                                  "with Alias)"),
-        ("CIRCULAR", "G1 Circular", "Alias' circular section on the circle of the radius (as Surface Fillet's)"),
-        ("TANGENT", "G1 Tangent", "Alias' default: the radius is the Center Radius (the radius of curvature in "
-                                  "the middle of the fillet)"),
-        ("G2", "G2 Curvature", "Curvature continuous with both curves, degree 5; the radius is the Center Radius "
-                               "(not compared with Alias)"),
-        ("G3", "G3 Curvature", "Also the curvature derivative continuous with both curves, degree 7; the radius is "
-                               "the Center Radius (not compared with Alias)")], default="TANGENT")
-    form: FloatProperty(name="Form Factor", default=1.0, min=0.1, max=2.0,
-                        description="G2 Curvature: the ratio of the inner to the outer CV arms (Alias' default 1.0)")
-    curvature_side: EnumProperty(name="Curvature Side", items=[
-        ("BOTH", "Both", "G2 Curvature takes the curvature of both curves (Alias' default)"),
-        ("SIDE1", "Side 1", "Only the first curve's curvature; at the second the fillet's curvature is 0"),
-        ("SIDE2", "Side 2", "Only the second curve's curvature")], default="BOTH")
+        ("CHAMFER", "G0 Chamfer", "A straight line between the contacts of the circle of the Tangent Offset"),
+        ("CIRCULAR", "G1 Circular", "Alias' circular section on the circle of the Tangent Offset (as Surface Fillet's)"),
+        ("TANGENT", "G1 Tangent", "Tangent to both curves (Alias' default)"),
+        ("G2", "G2 Curvature", "Curvature continuous with both curves"),
+        ("G3", "G3 Curvature", "Also the change of curvature continuous with both curves, degree 7"),
+        ("ARC", "G2 Curvature/Arc", "Curvature continuous with both curves, an arc in the middle")], default="TANGENT")
     construction: EnumProperty(name="Construction Type", items=[
         ("RADIUS", "Radius", "The fillet is set by its radius (Alias' default)"),
-        ("CHORD", "Chord", "The fillet is set by the distance between its contacts (Chord Length)")], default="RADIUS")
-    chord: FloatProperty(name="Chord Length", default=0.01, min=1e-6, unit='LENGTH',
-                         description="Construction Type Chord: the straight distance between the two contacts, or "
-                                     "with Specify Tangent Offset the distance of each contact from the corner of "
-                                     "the tangent lines (Alias' default 10 mm)")
-    specify: EnumProperty(name="Specify", items=[
+        ("CHORD", "Chord", "The fillet is set by the distance between its contacts")], default="RADIUS")
+    size: EnumProperty(name="Specify", items=[
+        ("OFFSET", "Tangent Offset", "The radius of the ball that touches both curves at the contacts"),
+        ("CENTER", "Center Radius", "The fillet's smallest radius of curvature (Alias' default)"),
+        ("BOTH", "Both", "Both lengths are given, the Form Factor follows from them")], default="CENTER")
+    radius: FloatProperty(name="Center Radius", default=0.005, min=1e-6, unit='LENGTH',
+                          description="The fillet's smallest radius of curvature (Alias' default 5 mm)")
+    offset: FloatProperty(name="Tangent Offset", default=0.01, min=1e-6, unit='LENGTH',
+                          description="The radius of the ball that touches both curves at the contacts; G0 Chamfer and G1 Circular "
+                                      "always take this one (Alias' default 10 mm)")
+    specify: EnumProperty(name="Chordal Type", items=[
         ("CHORDAL", "Chordal Length", "The straight distance between the contacts (Alias' default)"),
-        ("TANGENT_OFFSET", "Tangent Offset", "The distance from the corner where the tangent lines at the contacts "
+        ("TANGENT_OFFSET", "Tangent Length", "The distance from the corner where the tangent lines at the contacts "
                                              "meet to each contact (the mean of the two)")], default="CHORDAL")
-    radius: FloatProperty(name="Radius", default=0.005, min=1e-6, unit='LENGTH',
-                          description="G1 Tangent: the Center Radius, the fillet's radius of curvature in its middle; "
-                                      "G1 Circular / G0 Chamfer: the circle's radius (Alias' default 5 mm)")
+    chord: FloatProperty(name="Chord Length", default=0.01, min=1e-6, unit='LENGTH',
+                         description="Construction Type Chord: the length that Chordal Type names (Alias' default 10 mm)")
+    form: FloatProperty(name="Form Factor", default=1.0, min=0.1, max=2.0,
+                        description="The ratio of the inner to the outer CV arms: small values draw the fillet into the corner "
+                                    "(Alias' default 1.0)")
+    arc_range: FloatProperty(name="Arc Range", default=1.0, min=0.0, max=1.0,
+                             description="G2 Curvature/Arc: how much of the section is the arc (Alias' default 1.0)")
+    curvature_side: EnumProperty(name="Curvature Side", items=[
+        ("BOTH", "Both", "The curvature of both curves is taken (Alias' default)"),
+        ("SIDE1", "Side 1", "Only the first curve's curvature"),
+        ("SIDE2", "Side 2", "Only the second curve's curvature")], default="BOTH")
+    explicit: BoolProperty(name="Explicit Control", default=False, description="Set the fillet's degree (Alias: off)")
+    degree: IntProperty(name="Degree", default=5, min=1, max=7,
+                        description="The fillet's degree: G1 3 to 6, G2 Curvature 5 to 7, G0 Chamfer any; the nearest one the "
+                                    "section has is taken (Alias' default 5)")
     trim: BoolProperty(name="Trim", default=False)        # Alias: originals are not trimmed
     history: BoolProperty(name="Create History", default=True,
                           description="The fillet follows when one of the two curves changes (Alias default); with Trim the "
                                       "curves are trimmed again")
     sc_view: VIEW_PROP
 
-    OPTIONS = ("section", "form", "curvature_side", "construction", "chord", "specify", "radius")
+    OPTIONS = ("section", "form", "curvature_side", "construction", "chord", "specify", "radius", "size", "offset", "arc_range")
+    DEGREES = {"TANGENT": (3, 6), "CIRCULAR": (3, 6), "G2": (5, 7), "CHAMFER": (1, 7)}
+
+    def draw(self, context):
+        col = self.layout.column()
+        col.use_property_split = True
+        col.use_property_decorate = False
+        sec, chord = self.section, self.construction == "CHORD"
+        own = sec not in ("CHAMFER", "CIRCULAR")
+        rows = ["construction", "section"]
+        rows += ["specify", "chord"] if chord else (["size"] if own else [])
+        if not chord:
+            rows += [n for n, on in (("radius", own and self.size != "OFFSET"), ("offset", not own or self.size != "CENTER")) if on]
+        if own and (chord or self.size != "BOTH"):
+            rows.append("form")
+        rows += {"ARC": ["arc_range"], "G2": ["curvature_side"], "G3": ["curvature_side"]}.get(sec, [])
+        if sec in self.DEGREES:
+            rows += ["explicit"] + (["degree"] if self.explicit else [])
+        for n in rows + ["trim", "history"]:
+            col.prop(self, n)
 
     def execute(self, context):
         cs = self.curves(context)
@@ -3752,7 +3787,9 @@ class SURFCORE_OT_curve_fillet(_Edit, bpy.types.Operator):
         a, b = world(cs[0]), world(cs[1])
         nrm = _plane_normal((1, [], list(a[2]) + list(b[2]), None), context, self)
         near = fillet_near(cs, (a, b))
-        opts = {k: getattr(self, k) for k in self.OPTIONS}
+        opts = {"rule": "ALIAS2027", **{k: getattr(self, k) for k in self.OPTIONS}}
+        lo, hi = self.DEGREES.get(self.section, (5, 5))
+        opts["degree"] = min(max(self.degree, lo), hi) if self.explicit else 5
         try:
             arc, ua, ub = fillet_curve(a, b, opts, nrm, near)
         except ValueError as e:

@@ -25,8 +25,16 @@ from bpy.props import BoolProperty, EnumProperty, FloatProperty
 from .curveedit import VIEW_PROP, _side, basis_matrix
 
 CURVE_STEPS = 6                 # steps per span (Alias 2027.1: degree 2, 3 and 5)
-SPLIT_MM = 0.1                  # Explicit Control off: spans are split above this (Alias' results: 0.09 .. 0.12)
+SPLIT_MM = 0.1                  # histories without the key "fit": spans are split above this (Alias on 2026-12-16)
 MAX_SPANS = 200
+SMALLEST = 1.001 / 128          # of the surface's range: spans this small are not halved any more (Alias' smallest in 13 results: 1 / 128)
+
+
+def fit_tolerance(scene):
+    """How far off an offset with added spans may be: the scene's position tolerance (0.01 mm), as Alias, whose limit is no option of the
+    tool: 0.1 mm on 2026-12-16, 0.01 mm on 2026-12-26 for the same curves (surfaces: 0.0084 kept, 0.0102 split)."""
+    from .units import mm_per_unit
+    return max(float(getattr(scene, "surfcore_tol_position", 0.0)), 0.001 / mm_per_unit(scene))
 
 
 def _sc():
@@ -239,15 +247,63 @@ def show_side(ob, there):
         pass
 
 
-def offset_surface(S, dist):
-    """(offset surface, deviation): the original's degrees, knots and weights."""
+def offset_surface(S, dist, tol=None, factor=None):
+    """(offset surface, deviation): the original's degrees, knots and weights. tol given (Max. Spans Factor above 1, Explicit Control off):
+    while a sample is farther than tol off, the span it lies in is halved, one at a time, up to factor x the original's spans each way (None:
+    no such limit); Alias 2027.1 fits the refined surface by the same rule (exact). Which of the two directions it halves was not found; here
+    the one in which the piece is longer at the worst sample."""
+    if tol is not None:
+        from . import sc
+        from .surfedit import surface_insert
+        first = [len(set(k)) - 1 for k in S[2:4]]
+        most = [MAX_SPANS if factor is None else max(int(round(n * factor)), 1) for n in first]
+        seen = {}
+        while True:
+            out, dev, (u, v) = _offset_fit(S, dist, seen)
+            if dev <= tol:
+                return out, dev
+            cuts = []
+            for x, k in ((u, S[2]), (v, S[3])):
+                b = sorted(set(float(t) for t in k))
+                j = min(max(int(np.searchsorted(b, x + 1e-9 * (b[-1] - b[0]))) - 1, 0), len(b) - 2)
+                cuts.append((b[j], b[j + 1]))
+            sides = [[(t, v) for t in np.linspace(*cuts[0], 9)], [(u, t) for t in np.linspace(*cuts[1], 9)]]
+            size = [np.linalg.norm(np.diff(sc.surface_eval(S, [tuple(map(float, q)) for q in L])[0], axis=0), axis=1).sum() for L in sides]
+            way = int(size[1] >= size[0])
+            if len(set(S[2 + way])) - 1 >= most[way] or cuts[way][1] - cuts[way][0] < SMALLEST * (S[2 + way][-1] - S[2 + way][0]):
+                return out, dev
+            S = surface_insert(S, "UV"[way], 0.5 * sum(cuts[way]))
+    return _offset_fit(S, dist)[:2]
+
+
+def _normals_again(S, us, vs, seen):
+    """_normals on a grid that has the last one's lines and more: only the new lines are evaluated."""
+    if not seen:
+        N = _normals(S, us, vs)
+    else:
+        N = np.empty((len(us), len(vs), 3))
+        ou, ov = (np.array([bool(np.min(np.abs(b - x)) < 1e-12 * (b[-1] - b[0])) for x in a]) for a, b in ((us, seen["us"]), (vs, seen["vs"])))
+        if ou.sum() != len(seen["us"]) or ov.sum() != len(seen["vs"]):
+            N = _normals(S, us, vs)
+        else:
+            N[np.ix_(ou, ov)] = seen["N"]
+            if not ou.all():
+                N[~ou] = _normals(S, us[~ou], vs)
+            if not ov.all():
+                N[np.ix_(ou, ~ov)] = _normals(S, us[ou], vs[~ov])
+    seen.update(us=us, vs=vs, N=N)
+    return N
+
+
+def _offset_fit(S, dist, seen=None):
+    """(offset surface on S's own degrees, knots and weights, deviation, (u, v) of the worst sample)."""
     du, dv, ku, kv, nu, nv, pts, w = S
     ku, kv = [float(x) for x in ku], [float(x) for x in kv]
     if not (_clamped(du, ku) and _clamped(dv, kv)):
         raise ValueError("a closed (periodic) surface: use Surface Offset")
     us = _steps(sorted(set(ku)), du + 1)
     vs = _steps(sorted(set(kv)), dv + 1)
-    N = _normals(S, us, vs)
+    N = _normals(S, us, vs) if seen is None else _normals_again(S, np.asarray(us), np.asarray(vs), seen)
     if w is None or max(w) - min(w) <= 1e-12 * max(w):
         Lu, Lv = np.linalg.pinv(basis_matrix(ku, du, us)), np.linalg.pinv(basis_matrix(kv, dv, vs))
         X = np.einsum("iu,uvk,jv->ijk", Lu, N, Lv)
@@ -261,8 +317,9 @@ def offset_surface(S, dist):
         F = (A @ X).reshape(len(us), len(vs), 3)
         X = X.reshape(nu, nv, 3)
     Q = np.asarray(pts, dtype=np.float64).reshape(nu, nv, 3) + dist * X
-    dev = abs(dist) * float(np.linalg.norm(F - N, axis=2).max())
-    return (du, dv, ku, kv, nu, nv, [tuple(map(float, q)) for q in Q.reshape(-1, 3)], w), dev
+    E = np.linalg.norm(F - N, axis=2)
+    i, j = np.unravel_index(E.argmax(), E.shape)
+    return (du, dv, ku, kv, nu, nv, [tuple(map(float, q)) for q in Q.reshape(-1, 3)], w), abs(dist) * float(E[i, j]), (us[i], vs[j])
 
 
 def _peaks(k, deg):
@@ -658,7 +715,7 @@ def build_curves(crv, spec):
         with old_rule(spec.get("rule") != RULE if "tool" in spec else _OLD[0]):
             return [tolerance_offset(crv, spec["distance"], axis, spec["split"])[0]], "closed: as Curve & COS Offset"
     factor = spec.get("max_factor", 1.0) if spec.get("explicit", True) else None
-    tol = None if factor is not None and factor <= 1.0 else spec["split"]
+    tol = None if factor is not None and factor <= 1.0 else spec.get("fit", spec["split"])
     dist, axis = spec["distance"], spec["axis"]
     link, cut = spec.get("link", "LINEAR"), spec.get("cut_loops", True)
     fillet = [spec.get("cut_radius", 0.0), 0.01 * spec["split"], 0]
@@ -745,11 +802,11 @@ class SURFCORE_OT_object_offset(bpy.types.Operator):
     copy_cos: BoolProperty(name="Copy curves on surfaces", default=True,
                            description="The original's curves on surface are copied onto the offset (Alias default)")
     explicit: BoolProperty(name="Explicit Control", default=True,
-                           description="The offset keeps the original's number of spans (Alias default); off: curves get "
-                                       "more spans until they are within 0.1 mm")
+                           description="The offset keeps the original's number of spans (Alias default); off: more spans "
+                                       "until it is within the scene's position tolerance (0.01 mm)")
     max_factor: FloatProperty(name="Max. Spans Factor", default=1.0, min=1.0, max=20.0,
                               description="Explicit Control: at most this many times the original's spans, added only "
-                                          "where a curve is more than 0.1 mm off (1: none; not compared with Alias)")
+                                          "where it is farther off than the scene's position tolerance (1: none)")
     normal_mode: EnumProperty(name="Normal Mode", default="OFF", items=[
         ("OFF", "Off", "Surfaces: the normals fitted on the surface's own CVs (Alias default)"),
         ("NUV", "NUV", "Surfaces: every CV moves along the surface's normal at its own place; the edges' ends keep their "
@@ -799,6 +856,7 @@ class SURFCORE_OT_object_offset(bpy.types.Operator):
             crv = world(o)
             spec = {"tool": "OBJOFFSET_CURVE", "rule": "ALIAS2027B", "curves": [o.name], "surfaces": [], "distance": self.distance,
                     "plane": self.plane, "axis": list(curve_axis(crv, self.plane, view)), "split": split,
+                    "fit": fit_tolerance(context.scene),
                     "explicit": self.explicit, "max_factor": self.max_factor, "link": self.link,
                     "cut_loops": self.cut_loops}
             if self.cut_radius > 0.0:
@@ -820,6 +878,8 @@ class SURFCORE_OT_object_offset(bpy.types.Operator):
             spec = {"tool": "OBJOFFSET", "curves": [], "surfaces": [o.name], "distance": self.distance}
             if self.normal_mode != "OFF":
                 spec["normal_mode"] = self.normal_mode
+            elif not self.explicit or self.max_factor > 1.0:
+                spec.update(fit=fit_tolerance(context.scene), max_factor=self.max_factor if self.explicit else None)
             S = surface_world(o.name)
             creases = crease_places(S)              # Alias: a surface for each side of a crease, each its exact offset
             pieces = [(i, j) for i in range(len(creases[0]) + 1) for j in range(len(creases[1]) + 1)]

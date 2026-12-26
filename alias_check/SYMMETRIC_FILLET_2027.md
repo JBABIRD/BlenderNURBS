@@ -143,3 +143,8 @@ Options restored (Explicit Control off, degree 5, Modify range off 0 .. 1); the 
 
 Surfcore v0.335.0: symfillet.section_cvs_n, symmetric_fillet_line(rng=, explicit=); smoke tests.
 
+## 2026-12-26: section types and V Degree over the control window
+
+The V Degree field takes 3 to 6 with G1, 5 to 7 with G2; G3 has no field. "G1 circular" takes the Form Factor: its section is Surface Fillet's
+G1 Tangent (V 3, 4, 5, 6 exact). G2 with V 6 exact. Surfcore raised the
+degree-5 section to every other degree before (V 3 and 4 were built as 5).

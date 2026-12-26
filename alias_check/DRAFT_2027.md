@@ -104,5 +104,26 @@ Rules found:
   fixed: 0.005 mm; Surfcore's build (the fitted long draft's rulings, ends free) about 0.006 mm.
 
 Surfcore v0.304.0 builds Explicit Control (Explicit / Maximum, Maximum Spans/Deg as Maximum), the Single Surface
-parameter and the crown's normal this way. Smoke test "Draft Explicit Alias". Not compared: Radial, Intersect Flanges,
-Flip Surface, Type Normal, Crown Absolute / Shape / Position / End, a curve not normal to the pull (2D Rotation).
+parameter and the crown's normal this way. Smoke test "Draft Explicit Alias". Not compared then: Radial, Intersect
+Flanges, Flip Surface, Type Normal, Crown Absolute / Shape / Position / End, 2D Rotation (all but the first two: below).
+
+## From surface edges, both types (2026-12-26, draft_edge_2027.json: 22 cases, length 10, a bicubic patch)
+
+- Type Normal: the ruling n cos a + (n x tangent) sin a, the far row fitted like Type Draft's (1 span at 0 degrees, 2 at 20); Surfcore used the
+  flange's fit (4 spans, 0.004 mm off). Crown works in Type Normal too (0.01 mm).
+- Double Sided and Flip Surface: every ruling reversed, one straight line through the edge, in both types. Surfcore's second Type Normal draft
+  was tilted to the same side (6.4 mm off), and its "Flip side" only mirrored the tilt (that is Alias' Flip Angle).
+- Crown Absolute with Shape 1.5 (Alias takes 2 as 1.5), Position 0.4 / -0.3, Crown Flip: exact with the existing rule (0.001 mm).
+- Crown Type End: the crowned section of the same chord length, turned about the edge until it leaves along the draft: turn = atan(4 h / L)
+  (h 2, L 10: 38.66 degrees). Surfcore moved only the far CV (7.2 mm off). Recorded with shape 1, position 0 only; others by the same turn.
+- 2D Rotation on a rising edge: exact.
+- Length Mode Projected from an edge: the ruling is so long that its end is Length away from the surface the edge belongs to (closest point, the
+  surface carried on past its edges in its own shape when the draft tilts away from it): 10.0000 at the ends in seven surfaces, both types,
+  angles 0 / 10 / 20 / 30. The second side of Double Sided is as long as the first. Surfcore divided by the cosine (0.83 mm off at a slope of 0.31);
+  free curves keep that (as recorded above), and so do curves on a surface in Type Draft (not recorded).
+
+Not found:
+- The side a positive angle tilts to from an edge: on patches along the axes always toward -X / -Y, whichever end of u or v the edge is and whichever way
+  u and v run; on patches turned by 30, 60, 100, 135, 240, 300 degrees toward the patch, by 150 and 200 away from it. Not the pick's place either.
+  Surfcore keeps tilting away from the patch; Flip Angle gives the other side.
+Still not compared: Radial, Intersect Flanges, manipulators.

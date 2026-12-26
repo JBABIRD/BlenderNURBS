@@ -75,3 +75,9 @@ diagonal: the interior block's inverse can not be made symmetric by any diagonal
 of about 10); (2) the six edit points (u = 0 .. 5) smoothed with an umbrella Laplacian (factor 0.05 .. 1, 1 .. 5
 times), the cubic re-interpolated on the same knots with the end derivatives kept (best 0.61 per entry: Alias moves
 CV 1 strongly toward CV 0, row 1 = 0.342 CV0 + 0.391 CV1 + ..., so the end tangent is not kept).
+
+## A picked CV row (2026-12-26, smooth_rows_2027.json)
+
+A hull picked on a rational bicubic surface (6 x 6 CVs, uneven knots), one press at 0.2: only that row moves, by the curve rule on the
+rational basis (9e-7 mm), its two end CVs and all other rows stay; Fixed edges changes nothing for an inner row. Surfcore: the same tool in Edit Mode.
+Whole surfaces picked at an edge did not change in three tries (the pick, probably); rational whole surfaces stay unrecorded.

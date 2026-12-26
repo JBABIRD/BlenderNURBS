@@ -29,3 +29,11 @@ on 0.5 (case 1: u 0.334898 .. 0.665102, v 0.396811 .. 0.603189, i.e. 244.697 mm 
 
 Surfcore v0.197.0: the margin and the orientation as above (smoke test: both cases' CVs within 2.4e-5 mm). Not
 compared: planes facing Y (Surfcore then takes u from X), several outer curves.
+
+## 2026-12-26: seven cases (set_planar_2027.json): axes, knots, several curves
+
+- v runs along world Y for a plane facing mostly Z, along X for one facing Y, along Z for one facing X.
+- Knots (open until now): centred on 0.5; one unit is 1.65 x (dx + dy + dz of the curves' bounding box) along both.
+- Several outer curves give one plane with several regions; a curve inside a hole is an island.
+
+CVs, knots and the area left by the trim as Alias (rule key "ALIAS2027"; older planes keep knots 0 .. 1 and their axes).

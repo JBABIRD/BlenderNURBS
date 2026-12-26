@@ -73,3 +73,15 @@ z - 0.5 (knots u 0 1 1.5 1.5 2 3, v 0 1 2 3).
 
 Surfcore v0.163.0: Match knots without a direction (both from the last picked surface; Alias' separate U / V
 references not offered). Smoke test: Del multi-knots and Match knots against these CVs.
+
+## Non-rational: the rule (2026-12-26, rebuild_nonrational_2027.json)
+
+"Non-rational cubic rebuild: Surface went from 1 patch to 8 patches". Five surfaces: a quarter cylinder, rational patches of degree 3 and 2, one with two
+spans, one without weights (comes back unchanged).
+- Bicubic; every span is cut into equal parts, and each part has the original's place, first derivatives and twist at its corners (double
+  knots between parts). Every CV within 1e-4 mm.
+- Parts: a direction without weights that is cubic already stays whole, a straight one gets 2 (3 at Tolerance 0.01). Else the fewest whose tangents, a
+  third and two thirds along each part, are within the Continuity Angle and whose places are within the Tolerance: the cylinder's arc takes 2, 4 and
+  7 parts at 1, 0.1 and 0.02 degrees. Weights changing in both directions: the same number in both (5 x 5).
+- Not explained: the other three surfaces keep their numbers (5 x 5, 2 x 2, 3 + 2) at every angle and tolerance tried (0.02 to 1 degrees, 0.01 and 1 mm).
+  Surfcore follows the options there.

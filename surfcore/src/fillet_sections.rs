@@ -294,8 +294,8 @@ fn to_shape(q: &[P2]) -> Vec<P2> {
     out
 }
 
-/// Alias' circular section of degree 3, 5 ([`crate::arc::fillet_arc`]) or 6 for a unit circle turning by `sweep`: 3
-/// the cubic with legs 4/3 tan(sweep / 4); 6 with curvature 1 at both ends and in the middle, the middle on the circle, legs as the degree
+/// Alias' circular section of degree 3, 4, 5 ([`crate::arc::fillet_arc`]) or 6 for a unit circle turning by `sweep`: 3
+/// the cubic with legs 4/3 tan(sweep / 4); 4 the middle on the circle, legs as below; 6 with curvature 1 at both ends and in the middle, the middle on the circle, legs as the degree
 /// 5 arc's (sweep / n times the same series).
 fn circle_polygon(sweep: f64, n: usize) -> Vec<P2> {
     let (ct, st) = (sweep.cos(), sweep.sin());
@@ -310,9 +310,13 @@ fn circle_polygon(sweep: f64, n: usize) -> Vec<P2> {
         let l = 4.0 / 3.0 * (0.25 * sweep).tan();
         return vec![(1.0, 0.0), (1.0, l), mirror((1.0, l)), mirror((1.0, 0.0))];
     }
-    let a = sweep / 6.0 * crate::arc::fillet_leg_factor(sweep);
-    let h = 1.2 * a * a;
+    let a = sweep / n as f64 * crate::arc::fillet_leg_factor(sweep);
     let m = ((0.5 * sweep).cos(), (0.5 * sweep).sin());
+    if n == 4 {
+        let r = (16.0 - 2.0 * m.0 - 8.0 * (m.0 + a * m.1)) / 6.0;
+        return vec![(1.0, 0.0), (1.0, a), (m.0 * r, m.1 * r), mirror((1.0, a)), mirror((1.0, 0.0))];
+    }
+    let h = 1.2 * a * a;
     let cvs = |s: f64| {
         let half = [(1.0, 0.0), (1.0, a), (1.0 - h, s)];
         // the middle on the circle: (2 P0 + 12 P1 + 30 P2) . m + 20 r = 64
@@ -338,12 +342,12 @@ fn circle_polygon(sweep: f64, n: usize) -> Vec<P2> {
 
 /// The degrees across that have a section of their own under Explicit Control (the others raise the section).
 pub fn has_degree(kind: &str, n: usize) -> bool {
-    matches!((kind, n), ("CIRCULAR" | "TANGENT", 3 | 6) | ("CURVATURE", 6 | 7))
+    matches!((kind, n), ("CIRCULAR" | "TANGENT", 3 | 4 | 6) | ("CURVATURE", 6 | 7))
 }
 
 /// Alias' section of degree `n` (see [`has_degree`]) under Explicit Control. CIRCULAR: [`circle_polygon`]. TANGENT: that
 /// polygon with its edges made shorter or longer, evenly from 1 at the ends to `form` in the middle (n = 5 that way is
-/// [`crate::build::g1_tangent_shape`]); degree 3 has the arms 1, form, 1 (measured at Form Factor 0.5). CURVATURE: two
+/// [`crate::build::g1_tangent_shape`]); degree 3 has the arms 1, form, 1, degree 4 the arms 1, form, form, 1. CURVATURE: two
 /// arms on each tangent line, the others turning as the raised directions of the degree 5 section's three inner arms,
 /// lengths evenly from 1 to `form` (degree 7 measured on Symmetric Fillet).
 pub fn degree_shape(kind: &str, n: usize, form: f64, theta: f64) -> Vec<P2> {
@@ -367,6 +371,7 @@ pub fn degree_shape(kind: &str, n: usize, form: f64, theta: f64) -> Vec<P2> {
             e.into_iter().map(unit).collect()
         }
         "TANGENT" if n == 3 => vec![dir(0.0), dir(0.5 * sweep), dir(sweep)],
+        "TANGENT" if n == 4 => circle_polygon(sweep, 4).windows(2).map(|w| unit(add(w[1], w[0], -1.0))).collect(),
         _ => circle_polygon(sweep, n).windows(2).map(|w| add(w[1], w[0], -1.0)).collect(),
     };
     let mut q = vec![(0.0, 0.0)];

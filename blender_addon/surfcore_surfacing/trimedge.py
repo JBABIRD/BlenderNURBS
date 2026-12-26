@@ -717,13 +717,26 @@ def _straight_over(sc, A, xa, B, xb, *how):
 REFINE = (1, 4, 8, 16, 32, 64)
 
 
-def blend_surface(a, ea, b, eb, la, lb, ta, tb, rule=None):
+def blend_surface(a, ea, b, eb, la, lb, ta, tb, rule=None, explicit=None, form_factor=None, notes=None):
     """Freeform Blend between two picked edges. Its tangent lengths follow the chord per control point along the edge (Alias'
     rule), which is only tangent with control points enough: with a trim edge spans are added along it until the asked
     tangent is within the scene's tolerance at the trim edges. Natural edges keep their spans, as Alias. rule "ALIAS2027": the
-    tangents of a G1 / G1 blend as Alias 2027.1 (alias_check/FREEFORM_BLEND_2027.md); None: older histories."""
+    tangents of a G1 / G1 blend as Alias 2027.1 (alias_check/FREEFORM_BLEND_2027.md); "ALIAS2027B": every continuity as there, with
+    Explicit Control and Form Factor (blendrule.py); None: older histories."""
     from . import sc
     from .surfedit import polynomial_surface
+    if rule == "ALIAS2027B":
+        from . import blendrule
+        (A, xa), (B, xb) = sides(a, ea, b, eb, flow=True)
+        A, B = polynomial_surface(A), polynomial_surface(B)
+        if _both_ends(A, xa) is None or _both_ends(B, xb) is None:              # (two closed edges: by the core, below)
+            tol = _tolerances()
+            R, said = blendrule.build(sc, A, xa, B, xb, la, lb, ta, tb, (is_trim(ea) and xa == "V0", is_trim(eb) and xb == "V0"), tol[0], tol[1],
+                                      explicit, form_factor)
+            if notes is not None:
+                notes.extend(said)
+            return R
+        rule = "ALIAS2027"
     trims = [(n, e, s) for n, e, s, lv in ((a, ea, "V0", la), (b, eb, "V1", lb)) if is_trim(e) and lv != "G0"]
     trimmed = is_trim(ea) or is_trim(eb)
     new = rule == "ALIAS2027" and la == lb == "G1"

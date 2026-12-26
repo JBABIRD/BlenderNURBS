@@ -19,4 +19,12 @@ least across (XY here) and, with Lock Ends, turns it about its first axis (X for
 until it holds both ends. Surfcore reproduces both tests to 4 decimals (tangent, ends, arc length
 299.9087 / 319.6436).
 
-Not recorded: curves closest to YZ or XZ, Lock Ends off, Axis, View, User Defined Plane.
+Not recorded then: curves closest to YZ or XZ, Lock Ends off, Axis, View (all below), User Defined Plane.
+
+## 2026-12-26: seven cases (planarize_2027.json), the rule replaced
+
+- Best without Lock Ends: the least-squares plane of the CVs.
+- Best with Lock Ends: the plane through both end CVs and the centroid of the CVs.
+- Axis: the principal plane (XY / YZ / XZ) through the centroid. View: the plane through both ends that is seen edge on. Lock Ends is greyed in both.
+
+Every CV within 2e-5 mm; the principal-plane rule above was up to 15 mm off. The two tests above follow the new rule as well.

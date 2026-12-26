@@ -972,6 +972,16 @@ def _planar_from_a(P, da, chord):
     return P - np.outer((P - np.asarray(da[0], dtype=np.float64)) @ n, n)
 
 
+def _meet(ta, tb, chord):
+    """Do the lines from the two blend points along ta and against tb meet in one corner between them?"""
+    L = float(np.linalg.norm(chord))
+    ta, tb = ta / np.linalg.norm(ta), tb / np.linalg.norm(tb)
+    if np.linalg.norm(np.cross(ta, tb)) < 1e-6:
+        return False
+    (a, b), *_ = np.linalg.lstsq(np.column_stack([ta, tb]), chord, rcond=None)
+    return bool(a > 0.0 and b > 0.0 and np.linalg.norm(a * ta + b * tb - chord) < 1e-4 * L)
+
+
 def ffcurve_build(link):
     """(degree, knots, CVs, side-1 piece, side-2 piece) of an Alias Freeform Curve Blend link."""
     _B, _m, sc = _root()
@@ -995,8 +1005,14 @@ def ffcurve_build(link):
     lv = {"G0": 0, "G1": 1, "G2": 2, "G3": 3}
     sa = float(link.get("ta", 1.0))
     sb = sa if link.get("lock", True) else float(link.get("tb", 1.0))
-    P = ffcurve_cvs((da[0], sga * da[1], da[2]), (db[0], sgb * db[1], db[2]), lv[link["la"]], lv[link["lb"]],
-                    sa, sb, link.get("form_factor") if link.get("control") == "FORM_FACTOR" else None)
+    ga, gb = lv[link["la"]], lv[link["lb"]]
+    form = link.get("form_factor") if link.get("control") == "FORM_FACTOR" else None
+    if link.get("rule") == "ALIAS2027":
+        # Connect runs straight at the other point: no more than G1 there (Alias)
+        ga, gb = (min(g, 1) if link.get(n) == "CONNECT" else g for g, n in ((ga, "align_a"), (gb, "align_b")))
+        if form is not None and ga and gb and not _meet(da[1], db[1], chord):
+            raise ValueError("Form Factor: the tangents at the blend points do not run towards a common corner (use Shape)")
+    P = ffcurve_cvs((da[0], sga * da[1], da[2]), (db[0], sgb * db[1], db[2]), ga, gb, sa, sb, form)
     if link.get("planar"):          # Alias' Planar: built from side 1's blend point, every CV on one plane
         P = _planar_from_a(P, da, chord)
     n = len(P) - 1
@@ -1134,6 +1150,7 @@ class SURFCORE_OT_ffblend_click(bpy.types.Operator):
             fb = (u - lo) / (hi - lo) if hi > lo else 0.0
         link = ffblend_link(a, self.fa, b, fb, self.continuity_a, self.continuity_b)
         link.update({"align_a": self.align_a, "align_b": self.align_b, "planar": self.planar})
+        link["rule"] = "ALIAS2027"
         link.update({"flip_a": self.flip_a, "flip_b": self.flip_b, "control": self.control, "lock": self.lock,
                      "ta": self.shape_a, "tb": self.shape_b, "form_factor": self.form_factor})
         import sys

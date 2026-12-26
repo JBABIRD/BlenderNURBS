@@ -240,6 +240,10 @@ def _curve_fillet(sp):
     from . import to_world
     from .curveedit import _at, _sc, _state_curve, world
     o, rt = {"trim": bool(sp.get("retrim")), "sc_view": sp["view"]}, sp.get("retrim") or {}
+    if sp.get("rule") is None:                          # (the radius was the ball's there for these two; G1 Tangent had no Form Factor)
+        o.update(offset=sp["radius"], **({"form": 1.0} if sp["section"] == "TANGENT" else {}))
+    else:
+        o.update(degree=sp["degree"], explicit=sp["degree"] != 5)
     where = {}                                          # (the pick's place on the curve as it is now, uncut)
     for n, f in zip(sp["curves"], sp["near"]):
         src = bpy.data.objects.get(n)

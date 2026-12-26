@@ -51,6 +51,15 @@ Results (always 1 span, non-rational):
   tangent so that the blend's third derivative has NO normal part (it is not matched to the curve's: dk/ds at
   the ends is -2.6e-5 against the curve's -4.9e-4 and 0 against 4.7e-4).
 
-Not measured: Alignment Connect, Flip, Planar, Rebuild, multi-span inputs (where "0.5" lies), 3D (non-planar)
+Not measured here (Connect, Planar, space curves: below): Flip, Rebuild, multi-span inputs (where "0.5" lies), 3D (non-planar)
 inputs, Form Factor with parallel tangents, unlocked Shape controls with different values, dragging the blend
 points. The test objects were deleted, the camera restored, and every option was set back to its default.
+
+## Curves in space (2026-12-26, freeform_curve_blend_2027.json, 10 cases)
+
+- Alignment Connect holds at most G1 (G2 / G3 on such a side build as G1). Surfcore now too (rule key "ALIAS2027").
+- Form Factor is refused where the two tangents do not meet in a common corner: the blend is built as without it.
+- Planar changed nothing with G1 / G2 sides in space. Surfcore's Planar follows the help and was left.
+- Five of ten cases exact. In the others Alias takes unequal handles for G1 / G1: 18.269 and 8.223 mm where the arc's handle is 19.553 (16 pairs of
+  lines, twisted ones too, follow the arc; lines with the same tangents as the curves give 19.23 and 7.26). It depends on the curves, not only
+  on ends and tangents; rule not found.

@@ -515,7 +515,7 @@ DRAFT_ANGLE_TOL = 0.1           # degrees: Alias' tangent tolerance, used by Mul
 
 
 def draft_alias(sc, crv, pull, angle, length, side, ang_tol=DRAFT_ANGLE_TOL, max_spans=256, per_span=40,
-                degree=None, spans=None, refine=True, v_degree=1, rot3d=False, vary=None, direction=None):
+                degree=None, spans=None, refine=True, v_degree=1, rot3d=False, vary=None, direction=None, away=None):
     """Multi-Surface Draft as Alias 2027.1 (alias_check/DRAFT_2027.md): degree of the curve along, 1 across.
     The far edge is a least-squares fit (ends fixed) of the exact tilted edge on the curve's knots; every
     span whose rulings leave the exact draft direction by more than `ang_tol` degrees is bisected (in the
@@ -532,7 +532,9 @@ def draft_alias(sc, crv, pull, angle, length, side, ang_tol=DRAFT_ANGLE_TOL, max
     Variable (not compared with Alias): vary = {"angle", "length"}: the values at the curve's end, linear in its arc length from
     `angle` / `length` at its start ("projected", a function of the angle that gives the tilt: the lengths are along the direction);
     or "angle_at" / "length_at": the value as a function of the fraction of the arc length (the manipulators, draftman.py).
-    direction(point, tangent, angle in radians): other rulings than the pull's (Type Normal)."""
+    direction(point, tangent, angle in radians): other rulings than the pull's (Type Normal).
+    away = (surface, distance, way): Length Mode Projected from a surface (Alias 2027.1, exact): every ruling so long that its end is the
+    distance off the surface, carried on past its edges; way -1: as long as the ruling on the other side of the curve."""
     from .curveedit import basis_matrix
     pc, kn, cps, w = crv
     if w is not None and any(abs(x - 1.0) > 1e-12 for x in w):
@@ -559,6 +561,8 @@ def draft_alias(sc, crv, pull, angle, length, side, ang_tol=DRAFT_ANGLE_TOL, max
         return v0 + (vary.get(key, v0) - v0) * f
 
     def lengths(ts):
+        if away and not vary:
+            return away.at(np.asarray(ts, dtype=np.float64))[:, None]
         if not vary:
             return length
         out = np.array(value(np.asarray(ts), length, "length"), dtype=np.float64)
@@ -587,6 +591,34 @@ def draft_alias(sc, crv, pull, angle, length, side, ang_tol=DRAFT_ANGLE_TOL, max
         o = np.cross(d, tg)
         o = o / np.linalg.norm(o) if np.linalg.norm(o) > 1e-12 else perp
         return np.array(r[0]), d * ca + o * sa * side
+
+    if away and not vary:
+        import types
+        X, off, way = away
+        for e in ("U0", "U1", "V0", "V1"):
+            try:
+                X = sc.surface_extend(X, e, 4.0 * abs(length))
+            except ValueError:
+                pass
+
+        def reach_at(t):
+            """The length at which the ruling's end is `off` from the surface."""
+            q, r = ruling(t)
+            r, x0, x1 = r * way, 0.0, abs(length)
+            f0, f1 = -off, sc.surface_closest(X, tuple(map(float, q + x1 * r)))[2] - off
+            for _ in range(30):
+                if abs(f1 - f0) < 1e-300:
+                    break
+                x0, x1, f0 = x1, min(max(x1 - f1 * (x1 - x0) / (f1 - f0), 0.2 * abs(length)), 5.0 * abs(length)), f1
+                f1 = sc.surface_closest(X, tuple(map(float, q + x1 * r)))[2] - off
+                if abs(f1) < 1e-10 * max(off, 1e-300):
+                    break
+            return x1
+        kns = sorted(set(kn[pc:len(kn) - pc]))
+        laws = [np.polynomial.chebyshev.Chebyshev.interpolate(lambda ts: np.array([reach_at(t) for t in ts]), 16, domain=[t0, t1])
+                for t0, t1 in zip(kns, kns[1:])]
+        away = types.SimpleNamespace(at=lambda ts: np.array([laws[min(max(int(np.searchsorted(kns, t, side="right")) - 1, 0), len(laws) - 1)](t)
+                                                             for t in ts]))
 
     if uniform:                                           # Explicit Control: uniform spans in the curve's parameter
         inner = [a + (b - a) * i / max(1, int(spans)) for i in range(1, max(1, int(spans)))]
@@ -1228,7 +1260,7 @@ def crown_spec(op):
           else op.crown_absolute, "flip": bool(op.crown_flip)}
     shape, pos = getattr(op, "crown_shape", 1.0), getattr(op, "crown_position", 0.0)   # tools without them: 1, 0
     if getattr(op, "crown_type", "CENTRAL") == "END":
-        cr["type"] = "END"
+        cr["type"], cr["rule"] = "END", "ALIAS2027"         # (without the key: the far CV set off the ruling, before 2026-12-26)
     if abs(shape - 1.0) > 1e-9:
         cr["shape"] = round(float(shape), 6)
     if abs(pos) > 1e-9:
@@ -1499,7 +1531,9 @@ def crown_surface(S, cr, near=None, inside=None, sc=None, skin=False):
     the CVs equal to 1e-4 mm over shapes 0.1 .. 6 and positions -0.5 .. 1). Crown Type End (Multi-Surface Draft, Alias 2023 help:
     "The first CV follows the draft angle, and the height of the crown is measured from the last CV relative to the
     draft angle"): the section's CVs stay on the ruling except the last, set the crown height off it (near: a point
-    on the curve's side, to tell the rows apart). inside: for a fillet's chamfer, the direction toward the rolling
+    on the curve's side, to tell the rows apart); with "rule" ALIAS2027 the crowned section of the draft's length turned
+    about the curve until it leaves it at the draft angle (alias_check/DRAFT_2027.md, exact at shape 1, position 0; the
+    others not recorded). inside: for a fillet's chamfer, the direction toward the rolling
     ball at the middle row; Alias lifts the crown away from it, toward the corner (Flip: toward the ball).
     sc given (Multi-Surface Draft, as Alias 2027.1, alias_check/DRAFT_2027.md): each CV's lift is along the ruled
     surface's normal (Su x Sv) at the closest point of the first row's CV on that row's curve (within 4e-4 mm of
@@ -1580,7 +1614,15 @@ def crown_surface(S, cr, near=None, inside=None, sc=None, skin=False):
         h = cr["value"] * width if cr["mode"] == "PROPORTIONAL" else cr["value"]
         if cr.get("flip"):
             h = -h
-        if end:                                 # Crown Type End: only the last CV off the ruling, by the height
+        if end and cr.get("rule") == "ALIAS2027":   # as Alias 2027.1 (alias_check/DRAFT_2027.md): the crowned section of the
+            along = across / max(width, 1e-300)     # same chord, turned about the curve until it leaves it at the draft angle
+            legs = [x * width for x in ((x1, x2) if cubic else (c,))]
+            lift = 4.0 * h / 3.0 if cubic else 2.0 * h
+            ln = math.hypot(legs[0], lift) or 1e-300
+            cs_, sn = legs[0] / ln, lift / ln
+            e1, e2 = along * cs_ - nrm * sn, along * sn + nrm * cs_
+            out[i] = [A[i]] + [A[i] + e1 * x + e2 * lift for x in legs] + [A[i] + e1 * width]
+        elif end:                               # Crown Type End: only the last CV off the ruling, by the height
             inner = ([A[i] + across * x1, A[i] + across * x2] if cubic else [A[i] + across * c])
             out[i] = [A[i]] + inner + [B[i] + nrm * h]
         elif cubic:                             # a cubic Bezier's middle is 3/4 of its centre CVs' lift
@@ -1759,6 +1801,9 @@ def _compute(spec):
         ex = spec.get("explicit") or {}
         ex_alias = "span_mode" in ex            # Explicit Control as Alias 2027.1 (v0.304.0): in the fit itself
         rot3d = spec.get("rot") == "3D"         # drafts made before v0.304.0: 2D Rotation (their old build)
+        off = None                              # Length Mode Projected from an edge: the distance from its surface
+        if spec.get("away") and bound is None:
+            off = (surfs[0], abs(length) * math.cos(math.radians(spec["angle"])), spec["away"])
 
         def one(pull):
             S_ = None
@@ -1768,9 +1813,9 @@ def _compute(spec):
                     S_ = draft_alias(sc, crv, pull, spec["angle"], length, spec["side"],
                                      max_spans=int(ex["max_spans"]) if mx else 256, degree=ex["degree"],
                                      spans=1 if mx else int(ex["spans"]), refine=mx, v_degree=ex["v_degree"],
-                                     rot3d=rot3d, vary=vary)
+                                     rot3d=rot3d, vary=vary, away=off)
                 else:
-                    S_ = draft_alias(sc, crv, pull, spec["angle"], length, spec["side"], rot3d=rot3d, vary=vary)
+                    S_ = draft_alias(sc, crv, pull, spec["angle"], length, spec["side"], rot3d=rot3d, vary=vary, away=off)
             if S_ is None:
                 S_ = sc.surface_draft(crv, tuple(pull), spec["angle"], length, spec["side"])
             if bound is not None:
@@ -1800,13 +1845,19 @@ def _compute(spec):
         else:
             crv = curves[0]
         crv, vary = _draft_input(sc, crv, spec, lambda a: 90.0 - np.abs(a))
-        if vary:
+        as_alias = spec.get("rule") == "ALIAS2027"          # (Type Normal since 2026-12-26; without it the core's flange as before)
+        if vary or as_alias:
             def direction(p, tg, ang):
                 cu, cv, _d = sc.surface_closest(surfs[0], tuple(map(float, p)))
                 n = np.array(sc.surface_eval(surfs[0], [(cu, cv)])[1][0])
                 o = np.cross(n, tg)
                 return o / np.linalg.norm(o) * spec["side"] * math.cos(ang) + n * math.sin(ang)
-            return draft_alias(sc, crv, (0.0, 0.0, 1.0), spec["angle"], spec["length"], 1.0, vary=vary, direction=direction), ""
+            S = draft_alias(sc, crv, (0.0, 0.0, 1.0), spec["angle"], spec["length"], 1.0, vary=vary, direction=direction,
+                            away=(surfs[0], abs(spec["length"]) * math.sin(math.radians(abs(spec["angle"]))), spec["away"]) if spec.get("away") else None)
+            if not as_alias:
+                return S, ""
+            S = S or sc.surface_flange(crv, surfs[0], spec["angle"], spec["length"], spec["side"])
+            return crown_surface(S, spec["crown"], near=crv[2][0], sc=sc) if spec.get("crown") else S, ""
         return sc.surface_flange(crv, surfs[0], spec["angle"], spec["length"], spec["side"]), ""
     if tool == "FFLANGE":
         return _fillet_flange(sc, curves[0], surfs[0], spec), ""
@@ -1843,11 +1894,16 @@ def _compute(spec):
         from .objoffset import crease_piece, crease_places, offset_surface, offset_surface_nuv
         from .importing import TRIM_KEY                   # (trims at the same (u, v), as Alias; Surface Offset: the foot)
         o = bpy.data.objects.get(spec["surfaces"][0])
+
+        def offset_any(S):
+            if spec.get("normal_mode") == "NUV":
+                return offset_surface_nuv(S, spec["distance"])
+            return offset_surface(S, spec["distance"], spec.get("fit"), spec.get("max_factor"))
         if spec.get("piece") is not None:                 # one side of a crease (Alias cuts there)
             own, loops = crease_piece(surfs[0], spec["creases"], spec["piece"], json.loads(o[TRIM_KEY])["loops"] if o is not None and TRIM_KEY in o else None)
-            s, _dev = (offset_surface_nuv if spec.get("normal_mode") == "NUV" else offset_surface)(own, spec["distance"])
+            s, _dev = offset_any(own)
             return s, "", loops or UNTRIM
-        s, _dev = (offset_surface_nuv if spec.get("normal_mode") == "NUV" else offset_surface)(surfs[0], spec["distance"])
+        s, _dev = offset_any(surfs[0])
         return s, CREASED_LATER + ": Query Edit cuts it there" if any(crease_places(surfs[0])) else "", json.loads(o[TRIM_KEY])["loops"] if o is not None and TRIM_KEY in o else UNTRIM
     if tool == "OFFSET":
         if spec.get("tolerance") is None:                 # surfaces made before v0.33: the old fit
@@ -1972,7 +2028,7 @@ def _compute(spec):
         if spec.get("offset"):                  # Extrude's end cap: the profile moved by the extrusion vector
             v = tuple(map(float, spec["offset"]))
             curves = [(c[0], c[1], [tuple(p[i] + v[i] for i in range(3)) for p in c[2]], c[3]) for c in curves]
-        return _planar(sc, curves)
+        return _planar(sc, curves, spec.get("rule"))
     if tool == "EXTRUDE":
         return sc.surface_extrude(curves[0], tuple(spec["vector"])), ""
     if tool == "EXTRUDEPATH":                   # Alias' Extrude along a path (v0.253.0)
@@ -3853,20 +3909,26 @@ def closed_polygons(polys):
     return out
 
 
-def _planar(sc, curves):
+def _planar(sc, curves, rule=None):
     """Set Planar: a plane bounded by closed planar curves, or by open ones that meet end to end; the largest loop is
     the outer boundary."""
     allp = np.vstack([np.array(sc.curve_polyline(c, 96)) for c in curves])
     centre, nrm = sc.best_plane([tuple(p) for p in allp])
     centre, nrm = np.array(centre), np.array(nrm)
     # Alias 2027.1 (alias_check/SET_PLANAR_2027.md): the normal is the one the largest curve runs clockwise
-    # about; v follows world Y projected into the plane, u = v x normal (planes facing Y: u from X)
+    # about; v follows a world axis projected into the plane, u = v x normal: Y on a plane facing mostly Z, X on one facing mostly Y, Z on one
+    # facing mostly X (without the rule: Y, planes facing Y take u from X)
     polys = closed_polygons([np.array(sc.curve_polyline(c, 96)) for c in curves])
     areas = [float(np.dot(np.sum(np.cross(P, np.roll(P, -1, axis=0)), axis=0), nrm)) for P in polys]
     if areas[int(np.argmax(np.abs(areas)))] > 0:
         nrm = -nrm
     Y = np.array([0.0, 1.0, 0.0])
-    if abs(nrm @ Y) < 0.9:
+    if rule == "ALIAS2027":
+        e2 = np.eye(3)[(int(np.argmax(np.abs(nrm))) + 2) % 3]
+        e2 = e2 - nrm * (e2 @ nrm)
+        e2 /= np.linalg.norm(e2)
+        e1 = np.cross(e2, nrm)
+    elif abs(nrm @ Y) < 0.9:
         e2 = Y - nrm * (Y @ nrm)
         e2 /= np.linalg.norm(e2)
         e1 = np.cross(e2, nrm)
@@ -3909,11 +3971,17 @@ def _planar(sc, curves):
     lo, hi = lo - pad, hi + pad
     c = lambda x, y: tuple(map(float, centre + e1 * x + e2 * y))
     surf = sc.bezier_surface(2, 2, [c(lo[0], lo[1]), c(lo[0], hi[1]), c(hi[0], lo[1]), c(hi[0], hi[1])])
+    at, size = np.zeros(2), np.ones(2)
+    if rule == "ALIAS2027":                     # Alias' parameters: 0.5 in the middle, one unit = 1.65 x the sides of the curves' box added up
+        size = (hi - lo) / (1.65 * float(np.ptp(allp, axis=0).sum()))
+        at = 0.5 - 0.5 * size
+        kn = [[float(a)] * 2 + [float(a + b)] * 2 for a, b in zip(at, size)]
+        surf = (*surf[:2], *kn, *surf[4:])
     loops = []
     for p in closed_polygons([np.array(sc.curve_polyline(c, 24)) for c in curves]):
         p = p - centre
         uv = np.stack([(p @ e1 - lo[0]) / (hi[0] - lo[0]), (p @ e2 - lo[1]) / (hi[1] - lo[1])], axis=1)
-        loops.append([list(map(float, q)) for q in uv])
+        loops.append([list(map(float, q)) for q in at + uv * size])
     area = lambda l: abs(sum(l[k][0] * l[k - 1][1] - l[k - 1][0] * l[k][1] for k in range(len(l)))) / 2
     loops.sort(key=area, reverse=True)
     if len(curves) > 1 and area(loops[-1]) < 1e-9:
@@ -6000,7 +6068,10 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
     miter_mode: EnumProperty(name="Corners", default="TRIM_CONVERT", items=[
         ("TRIM", "Trim", "The extended surfaces, trimmed at their intersection"),
         ("TRIM_CONVERT", "Trim Convert", "Untrimmed surfaces that end there")])
-    flip: bpy.props.BoolProperty(name="Flip side", default=False)
+    flip: bpy.props.BoolProperty(name="Flip side", default=False,
+                                 description="The tilt on the other side of the curve, as Flip Angle (shown when a script or an older draft has it on)")
+    flip_surface: bpy.props.BoolProperty(name="Flip Surface", default=False,
+                                         description="The surface on the other side of the curve: every ruling reversed")
     flip_angle: bpy.props.BoolProperty(name="Flip Angle", default=False,
                                        description="Switches positive and negative draft angles (Alias option)")
     angle_calc: EnumProperty(name="Angle Calculation", default="ROT3D", items=[
@@ -6010,7 +6081,7 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
                                  "(the same for a curve in a plane normal to the pull)")])
     length_mode: EnumProperty(name="Length Mode", items=[
         ("DEFAULT", "Default", "The surface is built to Length (Alias' default)"),
-        ("PROJECTED", "Projected", "Length is the offset from the curve along the pull direction; with a draft "
+        ("PROJECTED", "Projected", "Length is the offset from the curve along the pull direction, from an edge the distance off its surface; with a draft "
                                    "angle the surface is longer (Length / cos angle)")], default="DEFAULT")
     to_surface: bpy.props.BoolProperty(name="To Surface", default=False,
                                        description="The length comes from a bounding surface (the picked surface, or "
@@ -6059,7 +6130,9 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
     def draw(self, context):
         lay = self.layout
         for p in ("draft_type", "pull", "pull_vector", "angle", "flip_angle", "angle_calc", "to_surface", "length",
-                  "length_mode", "flip", "double_sided", "single_surface", "explicit_control"):
+                  "length_mode", "flip", "flip_surface", "double_sided", "single_surface", "explicit_control"):
+            if p == "flip" and not self.flip:
+                continue
             if p == "pull_vector" and self.pull != "VECTOR" or p == "single_surface" and not self.double_sided:
                 continue
             if self.draft_type == "NORMAL" and p in ("pull", "pull_vector", "single_surface", "explicit_control",
@@ -6094,8 +6167,7 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
         if self.intersect_flanges:
             lay.row().prop(self, "miter_mode", expand=True)
         lay.prop(self, "chain_select")
-        if self.draft_type == "DRAFT":
-            draw_crown(self, lay)
+        draw_crown(self, lay)
 
     def execute(self, context):
         from .edges import picked
@@ -6153,9 +6225,12 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
                         "length": length, "side": flip * way.get(g[0].name, 1.0), "fit": "ALIAS", "rot": rot}
             return {"tool": "DRAFT", "curves": [], "surfaces": [g[0].name], "edge": g[1], "pull": pl,
                     "angle": ang, "length": length,
-                    "side": _edge_draft_side(g[0], g[1], pull) * flip, "fit": "ALIAS", "rot": rot}
+                    "side": _edge_draft_side(g[0], g[1], pull) * flip, "fit": "ALIAS", "rot": rot,
+                    **({"away": sgn} if self.length_mode == "PROJECTED" else {})}
         single = self.double_sided and self.single_surface
         signs = (1.0, -1.0) if self.double_sided and not single else (1.0,)
+        if self.flip_surface:                   # Alias: the draft Double Sided puts on the other side
+            signs = tuple(-s for s in signs)
         groups = [[c, sg] for c in cs for sg in signs] + [[bpy.data.objects[n], e, sg] for n, e in edges for sg in signs]
         cr = crown_spec(self)
         sp0 = (lambda g: {**spec_for(g), "crown": cr}) if cr else spec_for
@@ -6258,15 +6333,18 @@ def _draft_corners(self, context, groups, specs):
 
 
 def _draft_normal(self, context, cs, edges, flip):
-    """Multi-Surface Draft Type Normal (Alias 2027 help, not compared in Alias): the core's flange along the surface
-    normal under a curve on surface or a picked edge, the draft angle tilting it (flange angle 90 - angle); Double
-    Sided adds the one against the normal. Free curves are refused (Alias: Flange from Curve off)."""
+    """Multi-Surface Draft Type Normal (as Alias 2027.1, alias_check/DRAFT_2027.md): along the surface normal under a
+    curve on surface or a picked edge, the draft angle tilting it (flange angle 90 - angle), fitted as Type Draft;
+    Double Sided adds the one with every ruling reversed, Flip Surface builds that one, the crown as in Type Draft. Free curves are refused (Alias: Flange from Curve off)."""
     from .surfedit import COS_KEY
     ang = -self.angle if self.flip_angle else self.angle
     length = self.length
     if self.length_mode == "PROJECTED":
         length = self.length / max(math.cos(math.radians(ang)), 1e-6)
     signs = (1.0, -1.0) if self.double_sided else (1.0,)
+    if self.flip_surface:
+        signs = tuple(-s for s in signs)
+    crown = crown_spec(self)
     groups, free = [], []
     turn, found, meets = {}, {}, []
     if self.chain_select and cs:                # Chain Select: the tangent curves too, each drafted on its own, all on one side
@@ -6297,10 +6375,11 @@ def _draft_normal(self, context, cs, edges, flip):
         return {'CANCELLED'}
 
     def spec_for(g):
-        sp = {"tool": "FLANGE", "angle": g[-1] * (90.0 - ang), "length": length, "side": flip}
+        sp = {"tool": "FLANGE", "angle": g[-1] * (90.0 - ang), "length": length, "side": flip * g[-1], "rule": "ALIAS2027",
+              **({"crown": crown} if crown else {}), **({"away": g[-1]} if self.length_mode == "PROJECTED" else {})}
         if g[0].name in turn:                   # a member of a chain: along the run's normal, to the run's side
             n_sign, s_sign = turn[g[0].name]
-            sp.update(angle=sp["angle"] * n_sign, side=flip * s_sign)
+            sp.update(angle=sp["angle"] * n_sign, side=sp["side"] * s_sign)
         if isinstance(g[1], str):
             return {**sp, "curves": [], "surfaces": [g[0].name], "edge": g[1]}
         return {**sp, "curves": [g[0].name], "surfaces": [g[1].name]}
@@ -6467,7 +6546,9 @@ SECTIONS = [
 BALL_SECTIONS = ("G1_CIRCULAR", "G0_CHAMFER", "LEAD", "BIAS")
 # Explicit Control's V Degree with a section of its own (Alias 2027.1, alias_check/FILLET_SECTIONS_2027.md; G2 7:
 # Symmetric Fillet); other degrees above the section's raise it
-V_DEGREES = {"G1_CIRCULAR": (3, 6), "G1_TANGENT": (3, 6), "G2_CURVATURE": (6, 7)}
+V_DEGREES = {"G1_CIRCULAR": (3, 4, 6), "G1_TANGENT": (3, 4, 6), "G2_CURVATURE": (6, 7)}
+# the V Degrees that count for the other sections; any other one leaves the section as it is (Alias 2027.1, FILLET_SECTIONS_2027.md)
+V_RAISED = {"G0_CHAMFER": range(1, 10), "G1_CIRCULAR": range(6, 10), "G1_TANGENT": range(6, 10), "G2_CURVATURE": range(6, 10)}
 
 
 TRIM_TYPE_ITEMS = [
@@ -6548,8 +6629,8 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
                                              description="Set the degrees and the spans along yourself (Alias: off)")
     u_degree: IntProperty(name="U Degree (along)", default=5, min=1, max=9)
     v_degree: IntProperty(name="V Degree (across)", default=5, min=1, max=9,
-                          description="Degree across; at least the section's (5, G3 and Bias: 7), G1 Circular and "
-                                      "G1 Tangent also 3")
+                          description="Degree across: G1 Circular and G1 Tangent from 3, G2 Curvature from 5, G0 Chamfer any; "
+                                      "Lead (3), Bias and G3 (7), Curvature-Arc (5) keep theirs, as in Alias")
     uniform: bpy.props.BoolProperty(name="Uniform Spans", default=False,
                                     description="A fixed number of spans along each surface instead of the fewest within tolerance")
     spans: IntProperty(name="Spans", default=1, min=1, max=100)
@@ -6600,9 +6681,20 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
             return f"{name}:{self.bias_factor:.7g}"
         if name in ("G2_CURVATURE", "G3_CURVATURE") and self.curvature != "BOTH":
             name = f"{name}_{self.curvature}"
-        if self.explicit_control and self.construction == "RADIUS" and self.v_degree in V_DEGREES.get(name, ()):
+        if self.explicit_control and self.construction == "RADIUS" and self.v_degree in V_DEGREES.get(name.split("_SIDE")[0], ()):
             return f"{name}:V{self.v_degree}"
         return name
+
+    def _across(self, name=None):
+        """Explicit Control's V Degree for the core: the section's own one where Alias keeps that."""
+        name = name or self.section
+        if self.v_degree in V_RAISED.get(name, ()) or self.v_degree in V_DEGREES.get(name, ()):
+            return self.v_degree
+        return {"LEAD": 3, "BIAS": 7, "G3_CURVATURE": 7}.get(name, 5)
+
+    def _most(self):
+        """Maximum Spans; Uniform Spans' own number is not held back by it (Alias)."""
+        return max(self.max_spans, self.spans) if self.uniform else self.max_spans
 
     def _shape(self, name=None):
         """The section's shape value for the core: the Knee Ratio for Lead and Bias, else the Form Factor."""
@@ -6869,7 +6961,7 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
                 if vs not in BALL_SECTIONS and self.variable_specify == "CENTER":
                     extra["kind"] = "CENTER"
                 if ex:
-                    extra["explicit"] = [self.u_degree, self.v_degree, self.spans if self.uniform else 0, self.max_spans]
+                    extra["explicit"] = [self.u_degree, self._across(vs), self.spans if self.uniform else 0, self._most()]
                 cr = crown_spec(self) if vs == "G0_CHAMFER" else None
                 if cr:
                     extra["crown"] = cr
@@ -6900,9 +6992,9 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
         ex = self.explicit_control
         opts = {"section": self._section(), "radius": self.center_radius if center else self.radius, "center": center,
                 "form": self._shape(), "surface_type": self.surface_type,
-                "degree_along": self.u_degree if ex else 5, "degree_across": self.v_degree if ex else 0,
+                "degree_along": self.u_degree if ex else 5, "degree_across": self._across() if ex else 0,
                 "spans_along": self.spans if ex and self.uniform else 0,
-                "max_spans": self.max_spans if ex else 24, "flow": self.flow_spec()}
+                "max_spans": self._most() if ex else 24, "flow": self.flow_spec()}
         cr = crown_spec(self) if self.section == "G0_CHAMFER" else None
         if cr:
             opts["crown"] = cr
@@ -6940,9 +7032,9 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
             radii = [[0.0, self.radius]] + self._mids(context) + [[1.0, self.end_radius]]
         opts = {"section": sec, "radius": radii[0][1], "center": False, "form": self._shape(vs),
                 "surface_type": self.surface_type,
-                "degree_along": self.u_degree if ex else 5, "degree_across": self.v_degree if ex else 0,
+                "degree_along": self.u_degree if ex else 5, "degree_across": self._across(vs) if ex else 0,
                 "spans_along": self.spans if ex and self.uniform else 0,
-                "max_spans": self.max_spans if ex else 24, "flow": self.flow_spec(), "radii": radii}
+                "max_spans": self._most() if ex else 24, "flow": self.flow_spec(), "radii": radii}
         if kind:
             opts["kind"] = kind
         if constant:
@@ -8125,7 +8217,7 @@ class SURFCORE_OT_set_planar(_CurveTool, bpy.types.Operator):
                 cs = chained(context, cs)
                 edges = [e for r in runs(context, edges, True) for e in r]
             names = list(dict.fromkeys(n for n, _e in edges))
-            spec = {"tool": "PLANAR", "curves": [o.name for o in cs], "surfaces": names,
+            spec = {"tool": "PLANAR", "rule": "ALIAS2027", "curves": [o.name for o in cs], "surfaces": names,
                     "inputs": [["C", o.name] for o in cs] + [["E", n, e] for n, e in edges]}
             r = self.run(context, lambda _g: spec, "planar", [[bpy.data.objects[names[0]]]])
             if r == {'FINISHED'}:
@@ -8134,7 +8226,7 @@ class SURFCORE_OT_set_planar(_CurveTool, bpy.types.Operator):
         if on:                                  # the tangent runs through the picked curves (curveedit.chain_runs); not compared with Alias
             from .curveedit import chained
             cs = chained(context, cs)
-        return self.run(context, lambda g: {"tool": "PLANAR", "curves": [o.name for o in g]}, "planar", [cs])
+        return self.run(context, lambda g: {"tool": "PLANAR", "rule": "ALIAS2027", "curves": [o.name for o in g]}, "planar", [cs])
 
 
 def _bernstein(n, t):

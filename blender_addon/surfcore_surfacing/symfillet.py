@@ -135,6 +135,17 @@ def section_cvs_n(pa, pb, ea, eb, form, deg, on_line):
     return [pa] + list(pa + np.cumsum(dirs * (fac * a)[:, None], axis=0))
 
 
+def degree_section(section, deg):
+    """The section with Explicit Control's V Degree in its name where Alias has one of its own for it (Alias 2027.1, 2026-12-26); histories
+    made before have the plain name: G1 Circular raised from degree 5, G2 Curvature of degree 6 by `section_cvs_n`."""
+    return f"{section}:V{deg}" if deg in {"G1_CIRCULAR": (3, 4, 6), "G2_CURVATURE": (6,)}.get(section, ()) else section
+
+
+def _least(section):
+    """The lowest degree across."""
+    return int(section.split(":V")[1]) if ":V" in section else 7 if section == "G3_CURVATURE" else 5
+
+
 def _elevate(P, to):
     P = np.asarray(P, dtype=np.float64)
     while len(P) - 1 < to:
@@ -159,6 +170,11 @@ def section_poly(pa, pb, c, r, section, form, ka=None, kb=None, deg=None):
         raise ValueError("the surfaces are parallel here: no fillet")
     mid /= nm
     half = 0.5 * np.arccos(np.clip(ra @ rb, -1.0, 1.0))
+    if ":V" in section:                         # Explicit Control's degree as Alias builds it (`degree_section`)
+        from . import sc
+        K = c + mid * (r / np.cos(half))
+        kind = section.replace("G1_CIRCULAR", "G1_TANGENT")         # (Symmetric Fillet's G1 Circular takes the Form Factor)
+        return np.array([K + x * (pa - K) + y * (pb - K) for x, y in sc.fillet_section_shape(kind, form, float(np.pi - 2.0 * half))])
     if section == "G1_CIRCULAR":
         P = np.array(g1_circular_cvs(pa, pb, c, r, form))
         if deg is not None and deg > 5:
@@ -314,7 +330,7 @@ def symmetric_fillet_line(sc, A, uv_line, B, section="G2_CURVATURE", form=0.5, f
         uv_line = np.column_stack([np.interp(ts, sl, uvl[:, 0]), np.interp(ts, sl, uvl[:, 1])])
     du, dv_sec, max_su = (5, None, None) if explicit is None else (int(explicit[0]), int(explicit[1]), int(explicit[2]))
     if dv_sec is not None:
-        dv_sec = max(dv_sec, 7 if section == "G3_CURVATURE" else 5)
+        dv_sec = max(dv_sec, _least(section))
     uvc, P = _resample(sc, A, uv_line, stations)
     N = np.array(sc.surface_eval(A, [tuple(map(float, p)) for p in uvc])[1])
     # Alias: the fillet lies on the side of A's normal (its blue arrow), Flip Fillet the other side;
@@ -371,7 +387,7 @@ def run_build(sc, run, spec, more, loops):
     size = run.set.size + B.size + run.length
     du, dv, max_su = spec.get("explicit") or (5, None, 100)
     if dv is not None:
-        dv = max(int(dv), 7 if section == "G3_CURVATURE" else 5)
+        dv = max(int(dv), _least(section))
     match = [section == "G2_CURVATURE" and dv in (None, 5) and curvature in ("BOTH", x) for x in ("SIDE1", "SIDE2")]
     size = min(size, 4.0 * (run.set.size + B.size))
 
@@ -464,8 +480,8 @@ class SURFCORE_OT_symmetric_fillet_line(bpy.types.Operator):
     explicit: BoolProperty(name="Explicit Control", default=False,
                            description="Set the fillet's degrees and the most spans along (Alias: off)")
     u_degree: IntProperty(name="(Length) U Degree", default=5, min=1, max=9)
-    v_degree: IntProperty(name="(Section) V Degree", default=5, min=5, max=9,
-                          description="Degree across (G2 at least 5, G3 at least 7, as Alias)")
+    v_degree: IntProperty(name="(Section) V Degree", default=5, min=3, max=9,
+                          description="Degree across (G1 at least 3, G2 at least 5, G3 at least 7, as Alias)")
     max_spans: IntProperty(name="Maximum Spans", default=100, min=1, max=100)
     modify_range: BoolProperty(name="Modify range", default=False,
                                description="Build the fillet over part of the tangent line only (Alias: off)")
@@ -504,7 +520,7 @@ class SURFCORE_OT_symmetric_fillet_line(bpy.types.Operator):
         rng, ex = self._flow()
         n_a = len({s for _c, s in run})
         try:
-            spec = base_spec("SYMFILLETLINE", run, others, n_a=n_a, section=self.section, form=self.form, flip=self.flip,
+            spec = base_spec("SYMFILLETLINE", run, others, n_a=n_a, section=self._section(), form=self.form, flip=self.flip,
                              curvature=self.curvature, range=list(rng) if rng else None, explicit=list(ex) if ex else None,
                              surface_type=self.surface_type, chain_select=self.chain_select)
             made, res = make(context, spec, [(k, "piece", 0, f"symfillet {run[0][1].name}") for k in members(spec, result(sc, spec))], self.bl_label)
@@ -527,6 +543,9 @@ class SURFCORE_OT_symmetric_fillet_line(bpy.types.Operator):
         self.report({'WARNING'} if missed else {'INFO'}, msg + (f"; not trimmed: {', '.join(missed)}" if missed else ""))
         filletcheck.warn(self, made)
         return {'FINISHED'}
+
+    def _section(self):
+        return degree_section(self.section, self.v_degree) if self.explicit else self.section
 
     def _flow(self):
         rng = (self.range_start, self.range_end) if self.modify_range else None
@@ -602,7 +621,7 @@ class SURFCORE_OT_symmetric_fillet_line(bpy.types.Operator):
         uv = cos_uv(crv, A)
         try:
             rng, ex = self._flow()
-            F, uvb, uva, (r0, r1) = symmetric_fillet_line(sc, SA, uv, SB, self.section, self.form, self.flip,
+            F, uvb, uva, (r0, r1) = symmetric_fillet_line(sc, SA, uv, SB, self._section(), self.form, self.flip,
                                                           curvature=self.curvature, rng=rng, explicit=ex)
         except (ValueError, ZeroDivisionError) as e:
             self.report({'WARNING'}, f"Symmetric Fillet: {e}")
@@ -612,7 +631,7 @@ class SURFCORE_OT_symmetric_fillet_line(bpy.types.Operator):
         rebuild_display(ob)
         # history (Alias: Create History on): the fillet follows the line and the surfaces
         ob[BUILD_KEY] = json.dumps({"tool": "SYMFILLETLINE", "curves": [crv.name], "surfaces": [A.name, Bo.name],
-                                    "section": self.section, "form": self.form, "flip": self.flip,
+                                    "section": self._section(), "form": self.form, "flip": self.flip,
                                     "curvature": self.curvature, "range": list(rng) if rng else None,
                                     "explicit": list(ex) if ex else None})
         from .surftools import contact_curves, record_retrim, trim_choice

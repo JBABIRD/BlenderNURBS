@@ -124,6 +124,27 @@ fn explicit_degrees_as_alias() {
     }
 }
 
+/// Degree 4 at five corner angles (Alias 2027.1 over the API, 2026-12-26, radius 10 mm): the arm and the third CV's distance along each side.
+#[test]
+fn degree_four_as_alias() {
+    // (corner angle, kind, form, contact to corner, first arm, height of the third CV over the floor)
+    let rows = [
+        (30.0f64, "CIRCULAR", 0.5, 37.32050808, 7.04203758, 6.56195962), (60.0, "CIRCULAR", 0.5, 17.32050808, 5.48461644, 3.99987811),
+        (90.0, "CIRCULAR", 0.5, 10.0, 4.03008238, 2.16387409), (120.0, "CIRCULAR", 0.5, 5.77350269, 2.64817783, 0.93491542),
+        (150.0, "CIRCULAR", 0.5, 2.67949192, 1.31274373, 0.22977091), (30.0, "TANGENT", 0.3, 37.32050808, 18.31175159, 4.11958367),
+        (60.0, "TANGENT", 1.7, 17.32050808, 4.14566812, 4.45236874), (90.0, "TANGENT", 0.3, 10.0, 7.09687972, 1.05227361),
+        (120.0, "TANGENT", 1.7, 5.77350269, 1.96883371, 1.13813567), (150.0, "TANGENT", 0.3, 2.67949192, 2.04636097, 0.10643883),
+    ];
+    for (a, kind, form, d, arm, h) in rows {
+        let th = a.to_radians();
+        let sh = degree_shape(kind, 4, form, th);
+        assert_eq!(sh.len(), 5);
+        let (m, n) = (sh[1], sh[2]);
+        let e = ((1.0 - m.0.max(m.1)) * d - arm).abs().max((n.0.min(n.1) * d * th.sin() - h).abs());
+        assert!(e < 2e-6, "{a} {kind} {form}: {e} {sh:?}");
+    }
+}
+
 fn v(x: f64, y: f64, z: f64) -> Vec3 {
     Vec3::new(x, y, z)
 }

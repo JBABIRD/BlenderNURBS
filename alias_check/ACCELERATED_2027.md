@@ -31,7 +31,7 @@ Found:
   2 - sqrt 2; G3 f 2: gaps 2^(-1/3) apart; f 1: even.
 - Form Factor below 1: the gaps keep the ratio f^(-1/g), but CV g stops short of p by a factor that depends on
   the Normal Distance (G2 f 0.5: 0.702377 of the f >= 1 places with h 10, 0.584914 with h 5; G3 f 0.5:
-  0.964282 with h 10). Rule not found.
+  0.964282 with h 10). Rule: see the end.
 
 ## Curved plate (CVs (1100 + 40 i, -460 + 80/3 j, 2 (i in 1, 2) + 1 (j in 1, 2)), the edge x = 1100, defaults)
 
@@ -50,7 +50,7 @@ along the curve from the section through the curve's end.
 Surfcore v0.306.0 (accelsurf.py, the same rule: geometric spacing, curvature lift at O, last CV p + h n, the
 edge's degree and knots along, end stations slid until O is on the surface, the side into the surface on an edge):
 the flat cases with f >= 1 exact (1e-6), the curved plate's 16 CVs within 0.0057 mm (CV 2's place along the
-tangent: Alias 19.99358, Surfcore D = 19.99931; rule not found). Not matched: Form Factor below 1. Not built: Flow
+tangent: Alias 19.99358, Surfcore D = 19.99931; rule not found). Form Factor below 1: see the end. Not built: Flow
 Control, Bezier, Surface Type, Short Edge Tolerance. (Since 2026-12-26 edges are picked themselves with Pick > Edge,
 natural and trim edges.)
 
@@ -69,3 +69,11 @@ The CVs on the line keep the ratio 1 + sqrt 2 (X2 / X1 = 2.41421 in every run) b
 
 (G3 f 0.5 h 10: s = 0.964282.) Not the rule: monotone curvature, the smallest curvature maximum over s, a
 geometric progression continued into the last leg.
+
+**Rule found (2026-12-26).** The last leg, from CV g to the end at p + h n, is never shorter than f^(-1/g) times the gap before it: CV g sits on the
+curve when that holds there (s = 1), else s makes the last leg exactly that long. All six rows above within 5e-7, G1 with f 0.5 too (CV 1 at
+6.97559 of 20, last leg 13.9512 = 2 x that). It is not tied to a Form Factor below 1: f 1 with Normal Distance 5 stops 5.4 mm short as well.
+
+On a curved bicubic patch (accelerated_form_2027.json, G2, f 0.5 and 1) the end rows are within 0.08 mm, the inner rows within 0.28 mm (0.2 of it along the
+edge: Alias spreads the start line's CVs evenly there; not looked into). Surfcore: accelsurf.reach, history rule "ALIAS2027B".
+Before: up to 5.4 mm off.

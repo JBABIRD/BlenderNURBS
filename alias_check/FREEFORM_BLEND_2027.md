@@ -101,5 +101,18 @@ slanted: 1 span. Surfcore: degree 5, fewest spans within the scene's tolerances 
 
 Largest distance of Alias' surface from Surfcore's, before / after (mm): facing 0.153 / 0.003, away 0.041 / 0.005, trim 1.494 / 0.017,
 slanted 2.877 / 0.043. In the core: `TangentLaw` in align.rs; new histories hold `"rule": "ALIAS2027"`, older ones keep the chord's third and
-the rows square to a trim edge. Only for G1 on both sides: G2 / G3 were not compared and stay as they were. Flow, Modify Range, Form Factor
+the rows square to a trim edge. That was for G1 on both sides only (G2 / G3: below). Flow, Modify Range, Form Factor
 and Explicit Control (freeform.py) take the arc's length at the two ends too (facing with Explicit Control on: 0.0005 mm from Alias).
+
+## G2 / G3, Shape, Form Factor, trim edges (2026-12-26, freeform_blend_2027.json: 39 cases)
+
+Degree across max(3, gA + gB + 1) (G0 / G0: 1). Rule of the free rows (blendrule.py, rule key "ALIAS2027B"):
+- Tangents that meet in a common corner, the shorter arm at least 0.9 of the arc's: conic handles k = 2 w / (2 w + 1), w = chord / (a + b).
+  Both tangents toward the other side: chord / 3 / cos^2(turn / 4). Else chord / 3. One side G0: chord / 3 projected onto the tangent. Times Shape.
+- Form Factor F: k = (gA + gB + 1) / 3 x 2 w / (F + 2 gA w), w = cos(half the turn); refused on S-shaped parts, as in Alias.
+- Between the ends the handle's length runs linearly along the hull; along a trim edge every station has its own; a trim edge is degree 3 along.
+
+Largest CV distance before / after (mm): G2 / G1 0.80 / 0.0006 to 0.067, G2 / G2 0.475 / 0.0008, G3 / G1 2.3 / 0.04 to 0.185, Shape other than 1
+2.8 / 0.002, Form Factor and corners up to 0.5 / 0.03 or less, G2 at a slanted trim edge 0.12.
+Open: the 4th CVs of G3 / G3 (0.64 to 0.72), the inner row of G1 / G0 (0.5), G2 at a trim edge (0.12). The Form Factor's ratio of handles is
+exact only for a corner with equal sides.
