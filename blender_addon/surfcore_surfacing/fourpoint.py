@@ -147,7 +147,7 @@ class SURFCORE_OT_four_point_surface(bpy.types.Operator):
     def _snap(self, context, event, hit):
         from .curves import snap
         area, region = hit
-        rv3d = area.spaces.active.region_3d
+        rv3d = region.data
         mouse = (event.mouse_x - region.x, event.mouse_y - region.y)
         with context.temp_override(area=area, region=region):
             p, _what = snap(bpy.context, region, rv3d, mouse, event.alt, event.ctrl,

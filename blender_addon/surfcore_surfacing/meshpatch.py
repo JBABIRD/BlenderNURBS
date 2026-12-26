@@ -723,7 +723,7 @@ class SURFCORE_OT_mesh_patch_click(_Step, bpy.types.Operator):
 
     def look(self, context, mouse):
         """The direction of sight, towards the middle of the points; the sections are cut along it."""
-        rv = self.area.spaces.active.region_3d
+        rv = self.region.data
         if rv.is_perspective:
             eye = np.array(rv.view_matrix.inverted().translation)
             self.view = _unit(np.mean(self.ends, axis=0) - eye)
@@ -776,7 +776,7 @@ class SURFCORE_OT_mesh_patch_click(_Step, bpy.types.Operator):
                 self.prompt(context)
             return {'RUNNING_MODAL'}
         if self.ends:
-            rv = self.area.spaces.active.region_3d
+            rv = self.region.data
             d = np.linalg.norm(project(np.array(self.ends, float), rv.perspective_matrix, self.region.width, self.region.height)
                                - np.array(mouse, float), axis=1)
             if np.nanmin(d) <= 12.0:

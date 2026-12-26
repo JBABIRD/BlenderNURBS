@@ -113,6 +113,10 @@ class Sheet:
             raise ValueError("a reference surface has no area")
         self.H = np.dstack([P * W[..., None], W])
         self.rational = np.ptp(W) > 1e-12 * abs(W).max()
+        s, t = (x.ravel() for x in np.meshgrid(np.linspace(0.03, 0.97, 9), np.linspace(0.03, 0.97, 9)))
+        D = self.at(s, t, 1)
+        if np.linalg.norm(np.cross(D[1, 0], D[0, 1]), axis=1).max() <= 1e-9 * self.size ** 2:      # (squeezed into a line: it has no normal)
+            raise ValueError("a reference surface has no area")
 
     def at(self, s, t, order=2):
         """The derivatives [i][j] (i, j up to order) at s, t, which lie in 0..1."""

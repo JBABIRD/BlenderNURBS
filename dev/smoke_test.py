@@ -2377,6 +2377,32 @@ def t_settle_copies():
         back(sd.surfaces_of(c.name)[0]) if has[0] else None
         check("Settle Area: a mesh copied with its surfaces has an area of its own", f[0] == f[1] and has == (n, n) and not sd.surfaces_of(c.name)
               and faces(c)[0] == f[0][1] and len(sd.surfaces_of(o.name)) == n, (f, has))
+        # only some of an area's surfaces copied with the mesh: the faces of the others are subdivision there, no hole (2026-12-26)
+        for link in (True, False):
+            p = _subdiv_cage("SMOKE_sc_part", _cube_cage, levels=2)
+            _subdiv_run(p, {f.index for f in p.data.polygons if f.center.z > 49 * k or f.center.x > 49 * k}, True, link=link)
+            mine = sd.surfaces_of(p.name)
+            c = copy(p, *mine[: len(mine) // 2])
+            f, some = faces(c), sd.surfaces_of(c.name)
+            each = {s.name: np.array(st.surface_world(s.name)[6]) for s in some}
+            hidden = [q for q, m in zip(c.data.polygons, sd.marks(c)) if m]
+            bvh = [(root.surface_tuple(s, world=True)) for s in some]
+            # every face left out has a surface over its middle, no face that is shown has one
+            sub = c.evaluated_get(ctx.evaluated_depsgraph_get()).data
+            shown = np.array([c.matrix_world @ q.center for q in sub.polygons])
+            near = lambda p: min(sc.surface_closest(S, tuple(p))[2] for S in bvh) / k
+            e_shown = min(near(p) for p in shown)
+            for m in c.modifiers:
+                if m.type == 'NODES':
+                    m.show_viewport = False
+            vl.update()
+            sub = c.evaluated_get(ctx.evaluated_depsgraph_get()).data
+            every = np.array([c.matrix_world @ q.center for q in sub.polygons])
+            gone = [p for p in every if np.linalg.norm(shown - p, axis=1).min() > 1e-6 * k]
+            e_gone = max(near(p) for p in gone) if gone else 99.0
+            check(f"Settle Area ({'linked' if link else 'free'}): a mesh copied with some of an area's surfaces has no hole: its other faces are subdivision",
+                  len(mine) > 1 and len(some) == len(each) == len(mine) // 2 and f[0] < f[1] and len(hidden) > 0 and e_gone < 1.0 and e_shown > 1.0
+                  and len(gone) == f[1] - f[0], (len(mine), len(some), f, len(gone), e_gone, e_shown))
         c = copy(o, linked=True)
         f = faces(c), faces(o)
         r = back(c)
@@ -3268,7 +3294,7 @@ def t_nurbs_to_subdiv():
             ctx.view_layer.update()
             ev = cage.evaluated_get(ctx.evaluated_depsgraph_get())
             me = ev.to_mesh()
-            P, F = [cage.matrix_world @ v.co for v in me.vertices], [tuple(p.vertices) for p in me.polygons]
+            P, F = (np.array([v.co for v in me.vertices], float) @ np.array(cage.matrix_world, float)[:3, :3].T + np.array(cage.matrix_world, float)[:3, 3]).tolist(), [tuple(p.vertices) for p in me.polygons]
             ev.to_mesh_clear()
             return P, F
         P, F = limit(4)
@@ -3309,6 +3335,23 @@ def t_nurbs_to_subdiv():
         a, b = off(c[0], [q]) if c else (9, 9)
         check("NURBS to Subdiv, Exact Borders off: no hidden row, more faces", len(c) == 1 and "sc_outer" not in c[0].data.attributes and a < 0.0101 and b < 0.05,
               f"{a:.5f} / {b:.4f} mm, {c and c[0]['sc_report']}")
+
+        # 50 m from the origin single precision moves a mesh's points (2026-12-26: "exact" was said of a cage 0.015 mm off): a new cage has its
+        # origin in its middle and is exact; one made here whose surface is moved there says what it is off
+        far = surf("far", 3, 3, (0.25, 0.5, 0.75), (1 / 3, 2 / 3), lambda x, y: np.add(f(x, y), (50000, 50000, 50000)))
+        r, c = run(far)
+        a, b = off(c[0], [far]) if c else (9, 9)
+        check("NURBS to Subdiv 50 m from the origin: exact", len(c) == 1 and a < 1e-3 and b < 0.06 and "exact" in c[0]["sc_report"],
+              f"{a:.5f} / {b:.4f} mm, {c and c[0]['sc_report']}")
+        far = surf("goes", 3, 3, (0.25, 0.5, 0.75), (1 / 3, 2 / 3), f)
+        r, c = run(far)
+        sys.modules[M + ".surfedit"].replace_surface(far, (*st.surface_world(far.name)[:6], [tuple(x + 50000 * k for x in p) for p in st.surface_world(far.name)[6]], None))
+        ctx.view_layer.update()
+        a, b = off(c[0], [far]) if c else (9, 9)
+        text = c[0]["sc_report"] if c else ""
+        said = float(text.split("deviation ")[1].split()[0]) if "deviation " in text else 0.0
+        check("NURBS to Subdiv: a cage that followed its surface 50 m away tells its deviation", "exact" not in text and "single precision" in text
+              and 0.003 < a < said + 0.002 and said < 3 * a, f"{a:.5f} mm, {text}")
 
         # two joined: tangent ones of different degree and direction, then a sharp edge
         A = surf("left", 5, 3, (), (), f)
@@ -4489,7 +4532,7 @@ class _MadeUpView:
         view = Matrix.Translation((-10 * k, -(y0 + 10) * k, -100 * k))
         ortho = Matrix.Diagonal((1 / (10 * k), 1 / (10 * k), -1 / (1000 * k), 1))
         rv = NS(view_matrix=view, perspective_matrix=ortho @ view, is_perspective=False, view_perspective='ORTHO')
-        region = NS(x=0, y=0, width=W, height=W, type='WINDOW')
+        region = NS(x=0, y=0, width=W, height=W, type='WINDOW', data=rv)
         self.said = []
         area = NS(type='VIEW_3D', regions=[region], spaces=NS(active=NS(region_3d=rv, show_region_ui=False)), tag_redraw=lambda: None)
         self.cx = NS(area=area, region=region, scene=ctx.scene, preferences=bpy.context.preferences, visible_objects=list(ctx.visible_objects),
@@ -8169,6 +8212,157 @@ def t_fdesign():
         check("FDesign, Create History: the copies follow the modified reference", e < 2e-3 and np.linalg.norm(q) / k > 1, (e, (q / k).tolist()))
         check("FDesign: Query Edit opens a copy again", bool(hi.reopen(ctx, new[n])), hi._last)
     finally:
+        for o in [o for o in bpy.data.objects if o.name not in before]:
+            bpy.data.objects.remove(o)
+
+
+def t_fdesign_refused():
+    """Found by dev/stress_fdesign.py (2026-12-26): an object of a reference file was changed (lost with the next opening), a reference squeezed
+    into a line gave a random shape."""
+    se = sys.modules[M + ".surfedit"]
+    before = {o.name for o in bpy.data.objects}
+    one = [0.0, 0.0, 1.0, 1.0]
+    made = lambda n, P: root.create_cage("SMOKE_fr_" + n, (1, 1, one, one, 2, 2, [tuple(c * k for c in p) for p in P], None), [ctx.collection])
+    square = lambda s, z: [(9000 + x * s, y * s, z) for x in (0, 1) for y in (0, 1)]
+    linked, path = [], os.path.join(tempfile.mkdtemp(prefix="sc_smoke_"), "ref.blend")
+    try:
+        obs = [made("ref", square(100, 0)), made("mod", square(100, 9)), made("line", [(9000, 0, 0), (9000, 0, 0), (9100, 0, 0), (9100, 0, 0)]), made("part", square(40, 5)),
+               made("away", square(40, 6))]
+        for o in obs:
+            root.rebuild_display(o)
+        ref, mod, thin, part, away = obs
+        run = lambda o, a, b, **kw: bpy.ops.surfcore.fdesign('EXEC_DEFAULT', objects=json.dumps([x.name for x in o]), pairs=json.dumps([[a.name, b.name]]), **kw)
+        P = se.sworld(part)[6]
+        r = [run([part], thin, mod), run([part], ref, thin)]
+        check("FDesign: a reference without area is refused", r == [{'CANCELLED'}] * 2 and se.sworld(part)[6] == P, r)
+        bpy.data.libraries.write(path, {away, *away.children})
+        for o in (*away.children, away):
+            bpy.data.objects.remove(o)
+        with bpy.data.libraries.load(path, link=True) as (src, dst):
+            dst.objects = list(src.objects)
+        linked = [x for x in dst.objects if x is not None]
+        for x in linked:
+            ctx.scene.collection.objects.link(x)
+        ctx.view_layer.update()
+        o = next(x for x in linked if "sc_surface" in x)
+        was = list(o["sc_cv"])
+        r = run([o, part], ref, mod)
+        check("FDesign on an object of a reference file: refused, nothing changed", r == {'CANCELLED'} and list(o["sc_cv"]) == was and se.sworld(part)[6] == P, r)
+        pk, fd = sys.modules[M + ".picking"], sys.modules[M + ".fdesign"]
+        pk.set_template(thin, True)
+        every = set(fd.everything(ctx))
+        check("FDesign, All Visible: no templates, no reference files", {ref.name, mod.name, part.name} <= every and not {thin.name, o.name} & every, len(every))
+        n0 = {x.name for x in bpy.data.objects if x.library is None}
+        r = run([o], ref, mod, duplicate=True)
+        new = [x for x in bpy.data.objects if x.library is None and x.name not in n0 and "sc_surface" in x]
+        z = se.sworld(new[0])[6][0][2] / k if new else 0
+        check("FDesign, Duplicate: a changed copy of it in this file", r == {'FINISHED'} and len(new) == 1 and abs(z - 15) < 1e-3, (r, z))
+    finally:
+        for x in linked:
+            bpy.data.objects.remove(x)
+        for lib in [x for x in bpy.data.libraries if x.filepath == path]:
+            bpy.data.libraries.remove(lib)
+        for o in [o for o in bpy.data.objects if o.name not in before]:
+            bpy.data.objects.remove(o)
+
+
+def t_hand_edit_kept():
+    """What is built from a curve and was then changed by hand (2026-12-26): it stays when only the curve's controls are switched, also the first
+    time and in an opened file, and follows again when the curve really changes."""
+    st, ce, se = (sys.modules[M + "." + n] for n in ("surftools", "curveedit", "surfedit"))
+    before = {o.name for o in bpy.data.objects}
+    try:
+        c = ce.new_curve(ctx, "SMOKE_hk_line", (3, [0.0] * 4 + [1.0] * 4, [((9000 + 30 * i) * k, 4 * i * k, 0.0) for i in range(4)], None))
+        ctx.view_layer.update()
+        pick([c])
+        bpy.ops.surfcore.extrude(direction='Z', distance=30 * k)
+        s = next(o for o in bpy.data.objects if o.name not in before and "sc_surface" in o)
+        ctx.view_layer.update()
+
+        def by_hand():
+            S = root.surface_tuple(s, world=True)
+            P = [tuple(p) for p in S[6]]
+            P[1] = (P[1][0], P[1][1] + 5 * k, P[1][2])
+            se.replace_surface(s, (*S[:6], P, S[7]))
+            ctx.view_layer.update()
+            return np.array(root.surface_tuple(s, world=True)[6])
+
+        def switched():
+            for on in (True, False):
+                root.set_controls(c, on)
+                ctx.view_layer.update()
+            return np.array(root.surface_tuple(s, world=True)[6])
+        H = by_hand()
+        check("History: switching a source's controls for the first time keeps what was changed by hand", np.abs(switched() - H).max() < 1e-6 * k)
+        st._built_from.clear()
+        st._met.clear()
+        root._clear_display_cache()                         # (as opening a file does)
+        check("   also in a file just opened", np.abs(switched() - H).max() < 1e-6 * k)
+        c.location.y += 7 * k
+        ctx.view_layer.update()
+        X = np.array(root.surface_tuple(s, world=True)[6])
+        check("   the source moved: built again", np.abs(X - H).max() > 1 * k and abs(X[:, 1].min() - 7 * k) < 1e-3 * k, (np.abs(X - H).max() / k, X[:, 1].min() / k))
+    finally:
+        for o in [o for o in bpy.data.objects if o.name not in before]:
+            bpy.data.objects.remove(o)
+
+
+def t_hand_moved_cvs():
+    """What is built from an object follows whenever that one really changes (surftools.news, 2026-12-26: CVs moved with the controls on are only
+    in the mesh, so a first version of it took them for no change): curve -> extruded surface -> its offset."""
+    import bmesh
+    ce = sys.modules[M + ".curveedit"]
+    before = {o.name for o in bpy.data.objects}
+    try:
+        c = ce.new_curve(ctx, "SMOKE_hm_line", (3, [0.0] * 4 + [1.0] * 4, [((9000 + 30 * i) * k, 0.0, 0.0) for i in range(4)], None))
+        ctx.view_layer.update()
+        pick([c])
+        bpy.ops.surfcore.extrude(direction='Z', distance=30 * k)
+        s = next(o for o in bpy.data.objects if o.name not in before and "sc_surface" in o)
+        ctx.view_layer.update()
+        have = {o.name for o in bpy.data.objects}
+        pick([s])
+        bpy.ops.surfcore.surface_offset('EXEC_DEFAULT', distance=5 * k)
+        f = next(o for o in bpy.data.objects if o.name not in have and "sc_surface" in o)
+        ctx.view_layer.update()
+        y = lambda o: float(np.mean([p[1] for p in root.surface_tuple(o, world=True)[6]])) / k
+
+        def moved(ob, dy, edit):
+            root.set_controls(ob, True)
+            ctx.view_layer.update()
+            if edit:
+                ctx.view_layer.objects.active = ob
+                bpy.ops.object.mode_set(mode='EDIT')
+                bm = bmesh.from_edit_mesh(ob.data)
+                for v in bm.verts:
+                    v.co.y += dy * k
+                bmesh.update_edit_mesh(ob.data)
+                ctx.view_layer.update()
+                bpy.ops.object.mode_set(mode='OBJECT')
+            else:
+                for v in ob.data.vertices:
+                    v.co.y += dy * k
+                ob.data.update()
+                ob.update_tag(refresh={'DATA'})
+            ctx.view_layer.update()
+        a = [y(s), y(f)]
+        for what, edit in (("in the mesh", False), ("in Edit Mode", True)):
+            for dy in (6, -6):
+                b = [y(s), y(f)]
+                moved(c, dy, edit)
+                d = [y(s) - b[0], y(f) - b[1]]
+                check(f"History: a curve's CVs moved {what} by {dy}: surface and offset follow", max(abs(x - dy) for x in d) < 1e-3, d)
+        for what, edit in (("in the mesh", False), ("in Edit Mode", True)):
+            b = y(f)
+            moved(s, 4, edit)
+            check(f"   the surface's CVs moved {what}: its offset follows", abs(y(f) - b - 4) < 1e-3, y(f) - b)
+        c.scale.x = 2.0
+        ctx.view_layer.update()
+        w = [np.ptp([p[0] for p in root.surface_tuple(o, world=True)[6]]) / k for o in (s, f)]
+        check("   the curve scaled: both follow", max(abs(x - 180) for x in w) < 1e-3 and max(abs(y(s) - a[0]), abs(y(f) - a[1])) < 1e-3, (w, y(s), y(f), a))
+    finally:
+        if ctx.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
         for o in [o for o in bpy.data.objects if o.name not in before]:
             bpy.data.objects.remove(o)
 
@@ -16135,6 +16329,42 @@ def t_extend_free():
           f"worst {max(abs(g) for g in got):.2e} mm, refused {refused}")
 
 
+def t_drag_length_perspective():
+    """Extend Free / GExtrap: in a perspective view the dragged place stays where the mouse goes along its direction, also after a
+    long drag and over the view's depth (before 2026-12-26 a 20 mm way gave 18.8 mm); a parallel view as before. The views are made
+    up here and projected by the check's own matrices, so it runs without a window."""
+    from mathutils import Matrix
+    from types import SimpleNamespace as NS
+    ef = sys.modules[M + ".extendfree"]
+    region = NS(width=1200, height=800, x=0, y=0)
+    worst, flat = 0.0, 0.0
+    for tilt, turn in ((60, 30), (20, 200), (85, 110)):
+        cam = Matrix.Rotation(np.radians(turn), 4, 'Z') @ Matrix.Rotation(np.radians(tilt), 4, 'X') @ Matrix.Translation((0, 0, 300 * k))
+        a = 36.0 / 50.0 / 2.0                              # half the picture's width at depth 1 (a 50 mm lens)
+        near, far = 0.1 * k, 1e4 * k
+        W = Matrix(((1 / a, 0, 0, 0), (0, 1.5 / a, 0, 0), (0, 0, -(far + near) / (far - near), -2 * far * near / (far - near)), (0, 0, -1, 0)))
+        L = Matrix(((1 / (100 * k), 0, 0, 0), (0, 1.5 / (100 * k), 0, 0), (0, 0, -1 / far, 0), (0, 0, 0, 1)))
+        for window, parallel in ((W, False), (L, True)):
+            m = window @ cam.inverted()
+            view = (region, NS(is_perspective=not parallel, perspective_matrix=m, view_matrix=cam.inverted(), window_matrix=window, view_distance=300 * k,
+                               view_perspective='ORTHO' if parallel else 'PERSP', view_rotation=cam.to_quaternion(), view_location=Matrix().to_translation()))
+
+            def px(p):
+                h = np.array(m, float) @ np.append(p, 1.0)
+                return np.array([600.0, 400.0]) * (h[:2] / h[3] + 1.0)
+            for p, d in (((10, 5, 0), (1, 0, 0)), ((-20, 15, 8), (0, 1, 0)), ((0, 0, 5), (0.6, 0.0, 0.8))):
+                p, d = np.array(p, float) * k, np.array(d, float)
+                for want in (20.0, 60.0, -35.0):
+                    grab = np.array([7.0, -4.0])                                 # (pressed a little beside the edge)
+                    got = ef.drag_length(px(p) + grab, px(p + d * want * k) + grab, p, d, ctx, view) / k
+                    if parallel:
+                        flat = max(flat, abs(got - want))
+                    else:
+                        worst = max(worst, abs(got - want))
+    check("Drags of Extend Free and GExtrap: +20, +60, -35 mm on the screen give just that in perspective views and in parallel ones",
+          worst < 1e-3 and flat < 1e-2, f"perspective {worst:.2e} mm, parallel {flat:.2e} mm")
+
+
 def t_extend_free_view():
     """Extend Free in a Top view: a press next to a curve's end finds that end, next to a surface's edge that edge;
     a drag of 50 px along the end tangent reads the view's length of 50 px (positive), back the same negative."""
@@ -18366,6 +18596,16 @@ def t_gextrap_hard():
             except ValueError as e:
                 said.append(str(e))
         check("GExtrap pulled at a pole: said so; at the other end it works", "point" in said[0] and said[1] == "done", said)
+        # an end that is only 0.0025 mm across, as on surfaces of real files: why it cannot be pulled there is said
+        thin = (1, 1, [0, 0, 1, 1.0], [0, 0, 1, 1.0], 2, 2, [(0, 0, 0), (0, 0.0025 * k, 0), (50 * k, 0, 0), (50 * k, 40 * k, 0)], None)
+        said = []
+        for t, d in ((0.05, 5), (0.05, -5), (0.5, 5)):
+            try:
+                gx.plan({"a": thin}, [{"o": "a", "e": "V1", "t": t}], d * k, 0.0, "UNEVEN" if t < 0.5 else "EVEN")
+                said.append("done")
+            except ValueError as e:
+                said.append(str(e))
+        check("GExtrap pulled at an end that is almost a point: says so, evenly it works", all("point" in s and "0.0025 mm" in s for s in said[:2]) and said[2] == "done", said)
         # many separate edges; what cannot be picked is no choice in the view
         obs = [root.create_cage(f"SMOKE_gxm{i}", (3, 3, c4, c4, 4, 4, [((9000 + (i % 15) * 60 + a * 15) * k, ((i // 15) * 60 + b * 15) * k, 3 * math.sin(a + b + i) * k)
                                                                       for a in range(4) for b in range(4)], None), [ctx.collection]) for i in range(150)]
@@ -50366,7 +50606,7 @@ def t_mesh_subset_brush_alias():
     eye = np.array([37.5, y0 + 24.9, 120.0]) * k
     from types import SimpleNamespace as NS
     rv = NS(view_matrix=mathutils.Matrix.Translation((-eye).tolist()), is_perspective=True)
-    step = NS(r=r, area=NS(spaces=NS(active=NS(region_3d=rv))))
+    step = NS(r=r, region=NS(data=rv), area=NS(spaces=NS(active=NS(region_3d=rv))))
 
     def seen(which):                                                                           # (as the step in the view asks)
         return ms._RegionStep.in_sight(step, which)
@@ -53072,6 +53312,9 @@ for name, fn in (               # (one check a line: lines of several working co
     ("2 Planes", t_two_planes),
     ("Adjust", t_adjust),
     ("FDesign", t_fdesign),
+    ("FDesign refused", t_fdesign_refused),
+    ("History: changed by hand", t_hand_edit_kept),
+    ("History: CVs moved by hand", t_hand_moved_cvs),
     ("Mesh tools", t_mesh_tools),
     ("Bevel", t_bevel),
     ("Variable fillet", t_variable_fillet),
@@ -53525,6 +53768,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Alias marking menus", t_alias_marking_menus),
     ("Extend Free", t_extend_free),
     ("Extend Free picking", t_extend_free_view),
+    ("Extend Free drag in perspective", t_drag_length_perspective),
     ("Extend Free trimmed", t_extend_free_trim),
     ("GExtrap", t_gextrap),
     ("GExtrap connected", t_gextrap_run),

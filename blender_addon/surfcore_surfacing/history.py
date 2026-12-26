@@ -35,6 +35,70 @@ def defer(name, scene=None):
     return True
 
 
+def keys_of(ob):
+    """An object's own stored values (a curve's or surface's shape, trims, history ...), to put them back exactly."""
+    return {k: ob[k].to_list() if hasattr(ob[k], "to_list") else ob[k] for k in ob.keys() if k.startswith("sc_")}
+
+
+def put_keys(ob, keys):
+    """keys_of's values on the object again. False: it had them, nothing was done. What is built from it is not touched."""
+    from . import rebuild_display, surface_tuple
+    from .curves import curve_tuple, is_sc_curve, rebuild_display as show_curve, write_curve
+    from .degree_ui import write_surface
+    if keys_of(ob) == keys:
+        return False
+    for k in [k for k in ob.keys() if k.startswith("sc_") and k not in keys]:
+        del ob[k]
+    for k, v in keys.items():
+        ob[k] = v
+    if is_sc_curve(ob):
+        write_curve(ob, curve_tuple(ob))
+        show_curve(ob)
+    elif "sc_surface" in ob:
+        write_surface(ob, surface_tuple(ob))
+        rebuild_display(ob)
+    return True
+
+
+class Built:
+    """What is built from the objects a tool shows changed, as it was: with Esc the objects go back and what is built from them is built again,
+    but a CV moved by hand on one of those was lost by that (2026-12-26). The tool takes it before its first change and puts it back at Esc."""
+
+    def __init__(self):
+        self.was, self.waiting = {}, None
+
+    def take(self, names):
+        from .renames import LINKS, _words
+        if self.waiting is None:
+            self.waiting = pending()
+        words = {o.name: _words(o) for o in bpy.data.objects if any(k in o for k in (*LINKS, "sc_cos"))}
+        more, own = set(names), set(names)
+        while more:                                      # what names one of them (histories, blends, Align), what names that, the surfaces it trims
+            users = {n for n, w in words.items() if n not in own and w & more}
+            cut = {x for n in users for x in json.loads(bpy.data.objects[n].get("sc_build", "{}")).get("retrim") or ()}
+            more = (users | cut) - own
+            own |= more
+        for n in own - set(names) - self.was.keys():
+            ob = bpy.data.objects.get(n)
+            if ob is not None:
+                self.was[n] = keys_of(ob)
+
+    def back(self):
+        from .surftools import note_built
+        for n, keys in self.was.items():
+            ob = bpy.data.objects.get(n)
+            if ob is not None:
+                put_keys(ob, keys)
+        note_built(self.was)
+        scene = bpy.context.scene
+        if self.waiting is not None and pending() != self.waiting:           # (Suspend Rebuilds: nothing changed, nothing waits)
+            scene[PENDING_KEY] = json.dumps(self.waiting)
+
+    def renamed(self, names):
+        from .renames import stored
+        self.was = {names.get(n, n): stored(keys, names) for n, keys in self.was.items()}
+
+
 def pending(scene=None):
     scene = scene or bpy.context.scene
     try:

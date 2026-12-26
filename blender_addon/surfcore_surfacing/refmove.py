@@ -18,6 +18,7 @@ import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, StringProperty
 from mathutils import Matrix, Vector
 
+from .history import Built
 from .meshselect import STEP, _layout_buttons, _overlay, _Step, _view
 
 LAST = "sc_last_move"                # scene: the last move of either tool, 16 numbers, lengths in metres
@@ -292,7 +293,7 @@ class _Move(_Step):
         if bpy.app.background or self.region is None or STEP["op"] is not None:
             return self.execute(context)
         self.mesh, self.hold, self.typed, self.note = "", None, "", ""
-        self.names, self.was, self.M = [], {}, None
+        self.names, self.was, self.M, self.built = [], {}, None, Built()
         self.stage = "pick"
         STEP["op"] = self
         from .prompts import running
@@ -309,6 +310,8 @@ class _Move(_Step):
         if obs:
             context.view_layer.update()
             self.names, self.was = [o.name for o in obs], {o.name: _state(o) for o in obs}
+            self.built = Built()
+            self.built.take([o.name for ob in obs for o in (ob, *ob.children_recursive)])
             self.stage = self.FIRST
             P = np.array([o.matrix_world @ Vector(c) for ob in obs for o in (ob, *ob.children_recursive) for c in o.bound_box])
             self.size = 0.15 * float(np.linalg.norm(P.max(axis=0) - P.min(axis=0))) or 1.0       # half the side of a plane's square
@@ -321,6 +324,10 @@ class _Move(_Step):
                 return True
             ob = ob.parent
         return False
+
+    def renamed(self, names):
+        self.names, self.was = [names.get(n, n) for n in self.names], {names.get(n, n): w for n, w in self.was.items()}
+        self.built.renamed(names)
 
     def objects_now(self):
         return [o for o in (bpy.data.objects.get(n) for n in self.names) if o is not None]
@@ -347,7 +354,10 @@ class _Move(_Step):
 
     def stop(self, context):
         """Another tool was chosen, or Esc: everything back."""
+        moved = self.M is not None
         self.restore(context)
+        if moved:
+            self.built.back()                           # (what is built from them, with what was changed on it by hand)
         self.end(context)
 
     def done(self, context):
@@ -385,9 +395,10 @@ class _Move(_Step):
 
     def modal(self, context, event):
         from .prompts import _viewport_at, stopped
+        from .renames import here
         if stopped(self) or STEP["op"] is not self:
             return {'CANCELLED'}
-        if any(n not in bpy.data.objects for n in self.names):              # deleted or undone meanwhile
+        if not here(lambda: self.names):                                    # deleted or undone meanwhile
             self.stop(context)
             return {'CANCELLED'}
         press = event.value == 'PRESS'

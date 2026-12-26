@@ -89,7 +89,10 @@ def _views():
             if a.type == 'VIEW_3D':
                 for sp in a.spaces:
                     if sp.type == 'VIEW_3D' and sp.region_3d is not None:
-                        yield a, sp.region_3d
+                        # (Four Panes: each has its own; of an editor behind another one only that)
+                        panes = [r.data for r in a.regions if r.type == 'WINDOW' and r.data is not None] if sp == a.spaces.active else []
+                        for rv3d in panes or [sp.region_3d]:
+                            yield a, rv3d
 
 
 def apply(scene):

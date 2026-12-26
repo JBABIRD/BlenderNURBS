@@ -12,6 +12,7 @@ import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 
 from . import meshcore as mc
+from .renames import here
 
 MODES = [("ANGLE", "Normal Angle", "A click picks the connected triangles whose normals turn less than Max Angle from the "
                                    "clicked one's; right-click takes them out"),
@@ -362,10 +363,8 @@ def _layout_buttons(context, region, area, names):
     """[(name, x, y, w, h)] along the bottom right of the view, in rows from the right."""
     s = context.preferences.system.ui_scale or 1.0      # 0 in a background Blender (no window)
     h, gap = int(24 * s), int(6 * s)
-    right = region.width - int(12 * s)
-    for r in area.regions:
-        if r.type == 'UI' and r.width > 1 and area.spaces.active.show_region_ui:
-            right -= r.width
+    from .prompts import sidebar_width
+    right = region.width - int(12 * s) - sidebar_width(area, region)
     out, x, y = [], right, int(14 * s)
     for n in reversed(names):
         w = int((14 + 7.2 * len(n)) * s)
@@ -450,6 +449,12 @@ class _Step:
         self.area.tag_redraw()
         return {'RUNNING_MODAL'}
 
+    def renamed(self, names):
+        """Objects got other names {old: new} while the step runs (renames._in_session)."""
+        self.mesh = names.get(self.mesh, self.mesh)
+        if getattr(self, "seen", None) is not None:
+            self.seen = (self.mesh, self.seen[1])
+
     def end(self, context):
         STEP["op"] = None
         _overlay(False)
@@ -462,7 +467,7 @@ class _Step:
     def hit(self, context, mouse, anything=False):
         """(object, world point, polygon) under the mouse, or None."""
         from . import viewmath as view3d_utils
-        rv = self.area.spaces.active.region_3d
+        rv = self.region.data
         o = view3d_utils.region_2d_to_origin_3d(self.region, rv, mouse)
         d = view3d_utils.region_2d_to_vector_3d(self.region, rv, mouse)
         obs = [bpy.data.objects.get(self.mesh)] if self.mesh and not anything else [
@@ -498,6 +503,7 @@ class _Step:
         if STEP["op"] is not self:
             return {'CANCELLED'}
         if self.mesh:
+            here(lambda: [self.mesh])
             ob = bpy.data.objects.get(self.mesh)
             if ob is None or ob.type != 'MESH':
                 self.end(context)
@@ -511,6 +517,9 @@ class _Step:
         if event.type == 'ESC' and event.value == 'PRESS':
             self.end(context)
             return {'CANCELLED'}
+        pane = next((r for r in self.area.regions if r.type == 'WINDOW' and 0 <= event.mouse_x - r.x < r.width and 0 <= event.mouse_y - r.y < r.height), None)
+        if pane is not None and pane != self.region and self.hold is None and not getattr(self, "lasso_points", None):
+            self.region = pane                            # Four Panes: the one under the mouse (a drag and a lasso stay in theirs)
         mouse = (event.mouse_x - self.region.x, event.mouse_y - self.region.y)
         inside = 0 <= mouse[0] < self.region.width and 0 <= mouse[1] < self.region.height
         for r in self.area.regions:                       # sidebar and toolbar lie over the view
@@ -658,7 +667,7 @@ class _RegionStep(_Step):
 
     def flat(self):
         """The vertices in region pixels, computed again when the view has moved."""
-        rv = self.area.spaces.active.region_3d
+        rv = self.region.data
         key = tuple(x for row in rv.perspective_matrix for x in row) + (self.region.width, self.region.height)
         if getattr(self, "key", None) != (self.mesh, key):
             self.key = (self.mesh, key)
@@ -667,7 +676,7 @@ class _RegionStep(_Step):
 
     def in_sight(self, which):
         """Which of these triangles the viewer sees in the step's view."""
-        rv = self.area.spaces.active.region_3d
+        rv = self.region.data
         M = np.array(rv.view_matrix.inverted())
         return uncovered(self.r.V, self.r.T, self.r.tree(), which, *((M[:3, 3], False) if rv.is_perspective else (M[:3, 2], True)))
 
@@ -791,6 +800,8 @@ class _RegionStep(_Step):
         if not self.mesh:
             return
         sc = bpy.context.scene
+        if bpy.context.region != self.region:             # (another of the Four Panes)
+            return
         line = None
         if self.mode(sc) == "BRUSH" and self.mouse is not None:
             r = sc.surfcore_meshpick_radius
@@ -1008,7 +1019,7 @@ class SURFCORE_OT_mesh_hole_click(_Step, bpy.types.Operator):
                 self.take(context, h[0])
                 self.prompt(context)
             return {'RUNNING_MODAL'}
-        rv = self.area.spaces.active.region_3d
+        rv = self.region.data
         k = hole_at([project(self.V[b.verts], rv.perspective_matrix, self.region.width, self.region.height)
                      for b in self.borders], mouse)
         if k is not None:
@@ -1097,7 +1108,7 @@ class SURFCORE_OT_mesh_stitch_click(_Step, bpy.types.Operator):
                 self.prompt(context)
             return {'RUNNING_MODAL'}
         add = event.type == 'LEFTMOUSE'
-        rv = self.area.spaces.active.region_3d
+        rv = self.region.data
         free = [i for i in range(len(self.borders)) if (i in self.on) != add]
         k = outline_at([project(self.V[self.borders[i].verts], rv.perspective_matrix, self.region.width, self.region.height)
                         for i in free], mouse)
@@ -1186,7 +1197,7 @@ class SURFCORE_OT_mesh_collar_click(_Step, bpy.types.Operator):
                 self.take(context, h[0])
                 self.prompt(context)
             return {'RUNNING_MODAL'}
-        rv = self.area.spaces.active.region_3d
+        rv = self.region.data
         at = point_at([project(P, rv.perspective_matrix, self.region.width, self.region.height) for P in self.lines], mouse)
         if at is None or self.first and at == self.first:
             return {'RUNNING_MODAL'}
@@ -1281,7 +1292,7 @@ class SURFCORE_OT_mesh_bridge_click(_Step, bpy.types.Operator):
         return {'RUNNING_MODAL'}
 
     def on_screen(self, P):
-        rv = self.area.spaces.active.region_3d
+        rv = self.region.data
         return project(np.asarray(P, float), rv.perspective_matrix, self.region.width, self.region.height)
 
     def drag(self, context, event, mouse):
@@ -1400,7 +1411,7 @@ class SURFCORE_OT_mesh_feature_click(_Step, bpy.types.Operator):
         from . import sc
         from .curveedit import world
         from .curves import is_sc_curve
-        rv = self.area.spaces.active.region_3d
+        rv = self.region.data
         obs = [o for o in context.visible_objects if is_sc_curve(o) and not o.get("sc_display")]
         at = point_at([project(np.array(sc.curve_polyline(world(o), 16), float), rv.perspective_matrix, self.region.width, self.region.height)
                        for o in obs], mouse, 6.0)
@@ -1440,7 +1451,7 @@ class SURFCORE_OT_mesh_feature_click(_Step, bpy.types.Operator):
         gpu.state.depth_test_set('NONE')
         sh.bind()
         P = np.array(self.clicked, np.float32)
-        right, up = (np.array(v, float) for v in self.area.spaces.active.region_3d.view_matrix.to_3x3()[:2])
+        right, up = (np.array(v, float) for v in bpy.context.region_data.view_matrix.to_3x3()[:2])
         r, w = json.loads(self.options).get("radius", 0.0), np.linspace(0.0, 2.0 * np.pi, 49)
         ring = r * (np.cos(w)[:, None] * right + np.sin(w)[:, None] * up)
         sh.uniform_float("color", (0.25, 0.55, 1.0, 1.0))

@@ -287,15 +287,6 @@ def manipulator(st, s, r):
 
 # --------------------------------------------------------------------------- screen helpers
 
-def _region_data(context):
-    for area in context.window.screen.areas:
-        if area.type == 'VIEW_3D':
-            for rg in area.regions:
-                if rg.type == 'WINDOW':
-                    return area, rg, area.spaces.active.region_3d
-    return None, None, None
-
-
 def _to_px(region, rv3d, P):
     from .viewmath import location_3d_to_region_2d
     from mathutils import Vector
@@ -608,7 +599,7 @@ class SURFCORE_OT_fillet_radius(bpy.types.Operator):
         if at is None or event.alt or event.ctrl:
             return {'PASS_THROUGH'}
         _win, _area, region = at
-        rv3d = _area.spaces.active.region_3d
+        rv3d = region.data                            # (Four Panes: each has its own view)
         mouse = (event.mouse_x - region.x, event.mouse_y - region.y)
         if event.type == 'LEFTMOUSE' and event.value == 'PRESS':
             h = hit(region, rv3d, mouse)
@@ -636,7 +627,7 @@ class SURFCORE_OT_fillet_radius(bpy.types.Operator):
                     apply_points(context, pts)
             else:                                 # select; a drag changes the radius
                 _state["sel"], _state["typed"] = h, ""
-                _state["drag"] = {"kind": "R", "i": h[1], "x0": mouse[0], "r0": pts[h[1]][1], "moved": False}
+                _state["drag"] = {"kind": "R", "i": h[1], "x0": mouse[0], "r0": pts[h[1]][1], "moved": False, "pane": region}
             self._status(context)
             _tag_redraw(context)
             return {'RUNNING_MODAL'}
@@ -647,17 +638,18 @@ class SURFCORE_OT_fillet_radius(bpy.types.Operator):
             i = h[1]
             if 0 < i < len(_state["points"]) - 1:
                 _state["sel"], _state["typed"] = ("P", i), ""
-                _state["drag"] = {"kind": "P", "i": i, "moved": False}
+                _state["drag"] = {"kind": "P", "i": i, "moved": False, "pane": region}
                 _tag_redraw(context)
             return {'RUNNING_MODAL'}
         return {'PASS_THROUGH'}
 
     def _dragging(self, context, event, at):
+        from .prompts import drag_pane
         d = _state["drag"]
         pts = list(_state["points"])
         i = d["i"]
         if event.type == 'MOUSEMOVE' and at is not None:
-            _win, area, region = at
+            region = drag_pane(d, at[2])
             mouse = (event.mouse_x - region.x, event.mouse_y - region.y)
             if d["kind"] == "R":
                 if abs(mouse[0] - d["x0"]) > 2:
@@ -665,7 +657,7 @@ class SURFCORE_OT_fillet_radius(bpy.types.Operator):
                 if d["moved"]:
                     pts[i] = (pts[i][0], d["r0"] * math.exp((mouse[0] - d["x0"]) / DRAG_PX))
             else:
-                s = guide_s(region, area.spaces.active.region_3d, mouse)
+                s = guide_s(region, region.data, mouse)
                 if s is not None:
                     lo, hi = pts[i - 1][0] + 0.005, pts[i + 1][0] - 0.005
                     pts[i] = (min(max(s, lo), hi), pts[i][1])

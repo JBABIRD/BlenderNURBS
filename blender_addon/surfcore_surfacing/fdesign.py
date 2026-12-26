@@ -59,6 +59,12 @@ def geometry(obs):
     return list(out.values()), others
 
 
+def everything(context):
+    """All curves and surfaces in sight that can be picked: no templates, no reference files, nothing on a Reference layer."""
+    from .picking import matches
+    return [o.name for o in context.visible_objects if _kind(o) and matches(o, "OBJECT")]
+
+
 def _host(ob):
     """The surface a curve on surface lies on, by name."""
     try:
@@ -318,6 +324,10 @@ class SURFCORE_OT_fdesign(_Move, bpy.types.Operator):
         if not go or not spec["pairs"]:
             self.report({'INFO'}, "FDesign: " + "; ".join(said or ["pick curves or surfaces, then click the reference and the modified reference"]))
             return {'CANCELLED'}
+        linked = next((o for o in go if o.library is not None), None)
+        if linked is not None and not self.duplicate:       # (as GExtrap: what is changed there is gone when the file is opened again)
+            self.report({'WARNING'}, f"FDesign: {linked.name} belongs to a reference file and cannot be changed")
+            return {'CANCELLED'}
         spec["feature"] = [o.name for o in go]
         try:
             parts, numbers, more = carried(spec)
@@ -401,6 +411,13 @@ class SURFCORE_OT_fdesign(_Move, bpy.types.Operator):
         self.names = [n for n in self.whole if n not in used]
         self.was = dict.fromkeys(self.names)
 
+    def renamed(self, names):
+        def new(n):
+            return names.get(n, n)
+        _Move.renamed(self, names)
+        self.whole, self.ref = [new(n) for n in self.whole], new(self.ref)
+        self.done_pairs, self.edges = [[new(n) for n in p] for p in self.done_pairs], [[new(n), e] for n, e in self.edges]
+
     def restore(self, context):
         """(nothing was changed: the step only draws)"""
 
@@ -459,7 +476,7 @@ class SURFCORE_OT_fdesign(_Move, bpy.types.Operator):
         if event.type == 'LEFTMOUSE' and event.value == 'PRESS' and view is not None and view[1] == self.area:
             m = (event.mouse_x - view[2].x, event.mouse_y - view[2].y)
             if any(x <= m[0] <= x + w and y <= m[1] <= y + h for _n, x, y, w, h in _layout_buttons(context, view[2], self.area, self.buttons()[0])):
-                self.whole = [o.name for o in context.visible_objects if _kind(o)]
+                self.whole = everything(context)
                 if self.whole:
                     self.stage = self.FIRST
                     self.sort()

@@ -123,9 +123,43 @@ def area_of(s):
     return (d["mesh"], d["id"]) if d and not d.get("copy") else None
 
 
-def copied(batch):
-    """Blender copied these objects (Shift+D, Separate, paste ...; renames.py has put the new names into them): a mesh keeps the areas whose
-    surfaces came along, the others are subdivision there (else holes without surfaces); a surface without its mesh is no part of an area."""
+def _uncovered(o, number, obs, source):
+    """The faces of an area that lie under none of its surfaces `obs` (some of them were not copied). source: the mesh it is a copy of."""
+    from .subdsurf import _middle, result
+    from .surftools import surface_world
+    from .units import to_units
+    there = len(surfaces_of(source, number)) if source in bpy.data.objects else None
+    if there == len(obs):
+        return []
+    spec = next((json.loads(s["sc_build"]) for s in obs if linked(s)), None)
+    free = spec is None
+    if free:                                                    # (without Link: with Settle Area's own options)
+        spec = {"meshes": [o.name], "mark": number, "tolerance": to_units(1e-5), "angle": 0.1, "levels": 3}
+    try:
+        r, _key = result(spec)
+        old = np.array([_middle(surface_world(s.name)[6]) for s in obs])
+    except (ValueError, KeyError):
+        return []
+    if len(r["surfaces"]) <= len(obs):
+        return []
+    new = np.array([_middle(s[4]) for s in r["surfaces"]])
+    D = np.linalg.norm(old[:, None] - new[None], axis=2)
+    size = np.array([np.linalg.norm(np.ptp(np.asarray(s[4]).reshape(-1, 3), axis=0)) for s in r["surfaces"]])
+    if free and there is None and (D.min(axis=1) > 0.01 * size[D.argmin(axis=1)]).any():
+        return []                                               # (from another file and changed by hand: not known what is missing)
+    left = set(range(len(obs))), set(range(len(new)))
+    for x in np.argsort(D, axis=None, kind="stable"):
+        i, j = divmod(int(x), len(new))
+        if i in left[0] and j in left[1]:
+            left[0].discard(i)
+            left[1].discard(j)
+    return sorted({f for j in left[1] for f in r["faces"][j]})
+
+
+def copied(batch, sources):
+    """Blender copied these objects (Shift+D, Separate, paste ...; renames.py has put the new names into them; sources: {name: that of the
+    original}): a mesh keeps the areas whose surfaces came along, the other faces are subdivision there (else holes without surfaces), also
+    those of an area of which only some surfaces came; a surface without its mesh is no part of an area."""
     names = {o.name for o in batch}
     for s in batch:
         a = area_of(s)
@@ -141,6 +175,8 @@ def copied(batch):
             continue
         m = marks(o)
         m[~np.isin(m, have)] = 0
+        for a in np.unique(m[m > 0]).tolist():
+            m[_uncovered(o, a, [s for s in batch if area_of(s) == (o.name, a)], sources.get(o.name))] = 0
         set_marks(o, m)
         show_rest(o)
 

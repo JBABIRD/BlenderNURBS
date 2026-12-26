@@ -431,7 +431,7 @@ class SURFCORE_OT_conform_rig_handles(bpy.types.Operator):
         if event.type not in {'LEFTMOUSE', 'MIDDLEMOUSE', 'RIGHTMOUSE'}:
             return {'PASS_THROUGH'}
         _win, area, region = at
-        rv3d = area.spaces.active.region_3d
+        rv3d = region.data
         mouse = (event.mouse_x - region.x, event.mouse_y - region.y)
         b = button_at(region, rv3d, mouse) if event.type == 'LEFTMOUSE' else None
         if b is not None:

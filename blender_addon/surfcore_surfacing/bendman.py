@@ -327,7 +327,7 @@ class SURFCORE_OT_bend_rig_handles(bpy.types.Operator):
         if event.value == 'PRESS' and self._typing(context, event):
             return {'RUNNING_MODAL'}
         _win, area, region = at
-        rv3d = area.spaces.active.region_3d
+        rv3d = region.data
         mouse = np.array((event.mouse_x - region.x, event.mouse_y - region.y), dtype=float)
         if event.value != 'PRESS' or event.shift:
             return {'PASS_THROUGH'}

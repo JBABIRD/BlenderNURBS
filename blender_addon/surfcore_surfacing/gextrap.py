@@ -18,7 +18,9 @@ import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 
 from . import gextrapmath as gm
+from .history import Built, keys_of, put_keys
 from .meshselect import STEP, _layout_buttons, _overlay, _Step, _view
+from .renames import _state_, here, stored
 
 OPPOSITE = {"U0": "U1", "U1": "U0", "V0": "V1", "V1": "V0"}
 END_ZONE = 0.25                  # of the edge's length: a click nearer than this to a free end pulls there
@@ -88,6 +90,22 @@ def whole_length(run):
     """What a percentage refers to: the length across the edge through the surface's middle (of a run: the mean along it)."""
     w = np.array([max(gm.edge_length(G), 1e-300) for _p, G, _f in run])
     return float((w * [gm.across(G, 0.5)[0] for _p, G, _f in run]).sum() / w.sum())
+
+
+def _thin(run, steps, d):
+    """Why the edges of a run cannot be moved unevenly by d, where a surface is (almost) without length across the edge at an end; or None."""
+    from .units import mm_per_unit
+    mm = mm_per_unit()
+    for v, ((p, G, _f), step) in ((v, x) for x in zip(run, steps) for v in (0.0, 1.0)):
+        try:
+            step(np.array([v]))
+        except ValueError:
+            L = float(gm.across(G, v)[0])
+            if L <= 0.01 * gm.across(G, 0.5)[0]:
+                return f"{p['o']} comes together almost in a point at that end ({L * mm:.3g} mm across): only evenly (click the edge's middle)"
+            if d < 0:
+                return f"{p['o']} is only {L * mm:.4g} mm across at that end: {-d * mm:.4g} mm would leave nothing"
+    return None
 
 
 def curve_length(crv):
@@ -224,7 +242,10 @@ def plan(geo, picks, amount, percent, spread="EVEN", other=0.0, both=False, equa
                         if f and gm.across(G, v)[0] <= 1e-9 * gm.across(G, 0.5)[0]:
                             raise ValueError(f"{p['o']} comes together in a point at that end: only evenly (click the edge's middle)")
                 steps = [_by_line(lambda v, G=G, f=f: gm.step_for(G, v, f(v))) for G, f in zip(Gs, gm.law(Gs, d, first, last_))]
-                common = float(np.mean([s(np.linspace(0.0, 1.0, 9)).mean() for s in steps]))
+                try:
+                    common = float(np.mean([s(np.linspace(0.0, 1.0, 9)).mean() for s in steps]))
+                except ValueError as e:
+                    raise ValueError(_thin(run, steps, d) or str(e)) from e
                 new = []
                 for (p, G, flip), step in zip(run, steps):
                     S = now[p["o"]]
@@ -377,53 +398,43 @@ def write(made):
         print("Surfcore history:", e)
 
 
-def _state(ob):
-    return {k: ob[k].to_list() if hasattr(ob[k], "to_list") else ob[k] for k in ob.keys() if k.startswith("sc_")}
-
-
 class Kept:
-    """The picked objects and the curves on them as they were, to put them back exactly."""
+    """The picked objects and the curves on them as they were, to put them back exactly, and what is built from them."""
 
     def __init__(self):
-        self.was, self.geo, self.cos = {}, {}, {}
+        self.was, self.geo, self.cos, self.built = {}, {}, {}, Built()
+        self.undos = _state_["undos"]
+
+    def renamed(self, names):
+        """Objects got other names {old: new}: also in the histories kept here."""
+        self.was, self.cos = ({names.get(n, n): stored(keys, names) for n, keys in d.items()} for d in (self.was, self.cos))
+        self.geo = {names.get(n, n): g for n, g in self.geo.items()}
+        self.built.renamed(names)
 
     def take(self, ob):
         if ob.name in self.was:
             return
         from .surfedit import trim_snapshot
-        self.was[ob.name], self.geo[ob.name] = _state(ob), geometry(ob)
+        self.was[ob.name], self.geo[ob.name] = keys_of(ob), geometry(ob)
         for n in trim_snapshot(ob)["cos"]:
             c = bpy.data.objects[n]
             if n not in self.was:
-                self.cos.setdefault(n, _state(c))
+                self.cos.setdefault(n, keys_of(c))
+        self.built.take([ob.name])
 
     def back(self):
-        from . import rebuild_display, surface_tuple
-        from .curves import curve_tuple, is_sc_curve, rebuild_display as show_curve, write_curve
-        from .degree_ui import write_surface
         from .surftools import update_builds_using
         done = []
         for name, keys in {**self.cos, **self.was}.items():
             ob = bpy.data.objects.get(name)
-            if ob is None or _state(ob) == keys:
-                continue
-            for k in [k for k in ob.keys() if k.startswith("sc_") and k not in keys]:
-                del ob[k]
-            for k, v in keys.items():
-                ob[k] = v
-            if is_sc_curve(ob):
-                write_curve(ob, curve_tuple(ob))
-                show_curve(ob)
-            elif "sc_surface" in ob:
-                write_surface(ob, surface_tuple(ob))
-                rebuild_display(ob)
-            if name in self.was:
+            if ob is not None and put_keys(ob, keys) and name in self.was:
                 done.append(name)
         if done:
             try:
                 update_builds_using(done)
             except Exception as e:
                 print("Surfcore history:", e)
+            self.built.back()                            # (with what was changed on it by hand)
         return done
 
 
@@ -830,6 +841,13 @@ class SURFCORE_OT_gextrap(_Step, bpy.types.Operator):
         todo, self.pending = self.pending, ""
         return self.press(context, todo) if todo and not self.note else None
 
+    def renamed(self, names):
+        """Picked objects got other names: the step goes on with them."""
+        for p in {id(p): p for ps in (self.list, self.over or [], self.hold["got"] if self.hold else []) for p in ps}.values():
+            p["o"] = names.get(p["o"], p["o"])
+        self.kept.renamed(names)
+        self.edges, self.first = {names.get(n, n): e for n, e in self.edges.items()}, {names.get(n, n) for n in self.first}
+
     def restore(self, context):
         self.kept.back()
         self.made = None
@@ -869,7 +887,9 @@ class SURFCORE_OT_gextrap(_Step, bpy.types.Operator):
         from .prompts import _viewport_at, stopped
         if stopped(self) or STEP["op"] is not self:
             return {'CANCELLED'}
-        if any(p["o"] not in bpy.data.objects for p in self.list):          # deleted or undone meanwhile
+        if not here(lambda: [p["o"] for p in self.list]):                   # deleted or undone meanwhile
+            if self.kept.undos == _state_["undos"]:      # (after an undo the others are as they were by that)
+                self.kept.back()
             self.clear()
             self.end(context)
             return {'CANCELLED'}
@@ -1042,7 +1062,8 @@ class SURFCORE_OT_gextrap(_Step, bpy.types.Operator):
         from .extendfree import drag_length
         from .units import mm_per_unit
         rv = self.region.data
-        x = d["start"] + drag_length(d["press"], m, d["p"], d["out"], context, (self.region, rv)) / d["share"]
+        at = np.asarray(d["p"], float) + np.asarray(d["out"], float) * d["start"] * d["share"]          # (where the edge was at the press)
+        x = d["start"] + drag_length(d["press"], m, at, d["out"], context, (self.region, rv)) / d["share"]
         if self.measure == "PERCENT":
             x = 100.0 * x / d["whole"]
             self.percent = round(x) if whole else x
@@ -1271,7 +1292,7 @@ class SURFCORE_OT_gextrap(_Step, bpy.types.Operator):
     def draw_2d(self, sh):
         if self.asked and bpy.context.region == self.region:
             self.draw_question(sh)
-        if self.hold is None or self.hold["drag"] is None or self.at is None:
+        if self.hold is None or self.hold["drag"] is None or self.at is None or bpy.context.region != self.region:
             return
         import blf
         scale = bpy.context.preferences.system.ui_scale

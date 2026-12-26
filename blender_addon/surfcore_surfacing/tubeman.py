@@ -322,7 +322,7 @@ class SURFCORE_OT_tube_radius(bpy.types.Operator):
         if where is None or not press or event.alt or event.ctrl or event.type not in {'LEFTMOUSE', 'RIGHTMOUSE'}:
             return {'PASS_THROUGH'}
         _win, area, region = where
-        rv3d, mouse = area.spaces.active.region_3d, (event.mouse_x - region.x, event.mouse_y - region.y)
+        rv3d, mouse = region.data, (event.mouse_x - region.x, event.mouse_y - region.y)
         h = hit(region, rv3d, mouse)
         pts = list(_state["points"])
         if event.type == 'RIGHTMOUSE':
@@ -352,17 +352,18 @@ class SURFCORE_OT_tube_radius(bpy.types.Operator):
         else:                                       # active; a drag changes it
             i = h[1]
             _state["sel"], _state["typed"] = h, ""
-            _state["drag"] = {"kind": h[0], "i": i, "from": mouse, "r": pts[i][1], "moved": False,
+            _state["drag"] = {"kind": h[0], "i": i, "from": mouse, "r": pts[i][1], "moved": False, "pane": region,
                               "d": section_distance(region, rv3d, mouse, pts[i][0])}
         self._status(context)
         return {'RUNNING_MODAL'}
 
     def _dragging(self, context, event, where):
+        from .prompts import drag_pane
         d, pts = _state["drag"], list(_state["points"])
         i = d["i"]
         if event.type == 'MOUSEMOVE' and where is not None:
-            _win, area, region = where
-            rv3d, mouse = area.spaces.active.region_3d, (event.mouse_x - region.x, event.mouse_y - region.y)
+            region = drag_pane(d, where[2])
+            rv3d, mouse = region.data, (event.mouse_x - region.x, event.mouse_y - region.y)
             d["moved"] = d["moved"] or math.dist(mouse, d["from"]) > 2
             if d["moved"]:
                 pts[i] = dragged(region, rv3d, mouse, d, pts)

@@ -918,7 +918,7 @@ def convert(surfaces, tol=1e-5, spans=None, gap=1e-3, short=3e-4, smooth=True, b
     borders where the surface is curved; turned: the faces look the other way round.
     rows_before: the `rows` of an earlier result, tried first (history: the same faces while they are enough).
     Returns a dict: rows (spans asked of each part), V, F, creases [(a, b)], corners (sharp vertices), outer (how many of the last faces are the ring), deviation, where, exact, over (the
-    tolerance is not kept), surface (of each face)."""
+    tolerance is not kept), measured (a function: deviation, where of given points V), surface (of each face)."""
     whole = [Patch(*s[:5], s[5] if len(s) > 5 else None, i) for i, s in enumerate(surfaces)]
     every = np.concatenate([P.X.reshape(-1, 3) for P in whole])
     middle, size = every.mean(axis=0), float(np.linalg.norm(np.ptp(every, axis=0)))
@@ -1009,9 +1009,19 @@ def convert(surfaces, tol=1e-5, spans=None, gap=1e-3, short=3e-4, smooth=True, b
         if idle > 1:                                            # (gaps between the surfaces, a kink inside: more rows do not help)
             break
     cage = best["cage"]
+
+    def measured(V):
+        """(deviation, where) of the cage with its points at V (stored in single precision they are not quite where they were worked out)"""
+        was, cage.V = cage.V, np.asarray(V, dtype=np.float64) - middle
+        try:
+            each, where = deviation(cage)
+        finally:
+            cage.V = was
+        return float(each.max()), where + middle
     F = cage.F[:, ::-1] if turned != bool(cage.flip[0]) else cage.F
     return {"rows": [[int(x) for x in q] for q in best["need"]], "V": cage.V + middle, "F": F, "creases": sorted(cage.crease), "corners": sorted(cage.corner), "outer": cage.outer, "deviation": best["deviation"],
             "where": best["where"] + middle, "exact": best["exact"], "over": spans is None and not best["exact"] and best["deviation"] > tol,
+            "measured": measured,
             "surface": np.array([patches[i].source for i in cage.own])}
 
 

@@ -502,7 +502,7 @@ class SURFCORE_OT_profile_manip(bpy.types.Operator):
         if at is None or event.alt or event.ctrl or event.type != 'LEFTMOUSE' or event.value != 'PRESS':
             return {'PASS_THROUGH'}
         _win, area, region = at
-        rv3d = area.spaces.active.region_3d
+        rv3d = region.data
         mouse = (event.mouse_x - region.x, event.mouse_y - region.y)
         h = hit(region, rv3d, mouse)
         if h is None:
@@ -511,6 +511,8 @@ class SURFCORE_OT_profile_manip(bpy.types.Operator):
                 self._refresh(context)
             return {'PASS_THROUGH'}
         self.pressed(context, h, mouse, event.shift)
+        if _state["drag"] is not None:
+            _state["drag"]["pane"] = region
         return {'RUNNING_MODAL'}
 
     def pressed(self, context, h, mouse, shift=False):
@@ -540,15 +542,16 @@ class SURFCORE_OT_profile_manip(bpy.types.Operator):
         _tag_redraw(context)
 
     def _dragging(self, context, event, at):
+        from .prompts import drag_pane
         d = _state["drag"]
         if event.type == 'MOUSEMOVE' and at is not None:
-            _win, area, region = at
+            region = drag_pane(d, at[2])
             mouse = (event.mouse_x - region.x, event.mouse_y - region.y)
             if not d["moved"] and math.hypot(mouse[0] - d["start"][0], mouse[1] - d["start"][1]) < 3:
                 return {'RUNNING_MODAL'}
             d["moved"] = True
             ms = [list(m) for m in _state["manips"]]
-            ms[d["i"]] = dragged(d["m"], d["kind"], d["start"], mouse, region, area.spaces.active.region_3d)
+            ms[d["i"]] = dragged(d["m"], d["kind"], d["start"], mouse, region, region.data)
             lo = ms[d["i"] - 1][0] + 0.005 if d["i"] > 0 else 0.0      # the order along the rail stays
             hi = ms[d["i"] + 1][0] - 0.005 if d["i"] + 1 < len(ms) else 1.0
             ms[d["i"]][0] = min(max(ms[d["i"]][0], lo), hi)

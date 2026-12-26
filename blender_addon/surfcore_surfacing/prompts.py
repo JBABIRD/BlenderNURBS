@@ -707,6 +707,22 @@ def view_under_mouse(context, event):
     _win, _area, region = vp
     return (region, region.data), (event.mouse_x - region.x, event.mouse_y - region.y)      # (Four Panes: each has its own view)
 
+
+def sidebar_width(area, region):
+    """How much of a view the sidebar takes at its right (of the Four Panes only those it lies over)."""
+    sp, out = area.spaces.active, 0
+    for r in area.regions:
+        if r.type == 'UI' and r.width > 1 and sp.show_region_ui and not (getattr(sp, "region_quadviews", None) and r.x >= region.x + region.width):
+            out += r.width
+    return out
+
+
+def drag_pane(drag, region):
+    """The window region a drag goes on in: the one it began in, also when the mouse runs on into another of the Four Panes or another view
+    (drag: the dict a tool keeps about it)."""
+    return drag.setdefault("pane", region)
+
+
 def _keep_extra_drop(name):
     from .surftools import _keep_extra
     _keep_extra.pop(name, None)

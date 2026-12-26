@@ -364,7 +364,7 @@ class SURFCORE_OT_twist_rig_handles(bpy.types.Operator):
         if at is None or event.alt or event.ctrl:
             return {'PASS_THROUGH'}
         _win, area, region = at
-        rv3d = area.spaces.active.region_3d
+        rv3d = region.data
         mouse = (event.mouse_x - region.x, event.mouse_y - region.y)
         if event.type == 'LEFTMOUSE' and event.value == 'PRESS':
             i = hit(region, rv3d, mouse)
@@ -385,7 +385,7 @@ class SURFCORE_OT_twist_rig_handles(bpy.types.Operator):
                 return {'PASS_THROUGH'}
             _state["sel"].add(i)
             _state["typed"], _state["place"] = "", False
-            _state["drag"] = {"i": i, "start": mouse, "a": {j: stations()[j][2] for j in _state["sel"]}, "moved": False,
+            _state["drag"] = {"i": i, "start": mouse, "a": {j: stations()[j][2] for j in _state["sel"]}, "moved": False, "pane": region,
                               "button": 'LEFTMOUSE'}
             self._status(context)
             _tag_redraw(context)
@@ -396,15 +396,16 @@ class SURFCORE_OT_twist_rig_handles(bpy.types.Operator):
                 return {'PASS_THROUGH'}
             _state["sel"] = {i}
             _state["typed"], _state["place"] = "", False
-            _state["drag"] = {"i": i, "start": mouse, "a": {}, "moved": False, "button": 'MIDDLEMOUSE'}
+            _state["drag"] = {"i": i, "start": mouse, "a": {}, "moved": False, "button": 'MIDDLEMOUSE', "pane": region}
             _tag_redraw(context)
             return {'RUNNING_MODAL'}
         return {'PASS_THROUGH'}
 
     def _dragging(self, context, event, at):
+        from .prompts import drag_pane
         d = _state["drag"]
         if event.type == 'MOUSEMOVE' and at is not None:
-            _win, area, region = at
+            region = drag_pane(d, at[2])
             mouse = (event.mouse_x - region.x, event.mouse_y - region.y)
             dx = mouse[0] - d["start"][0]
             if abs(dx) + abs(mouse[1] - d["start"][1]) > 3:
@@ -413,7 +414,7 @@ class SURFCORE_OT_twist_rig_handles(bpy.types.Operator):
                 for j, a in d["a"].items():
                     set_angle(j, a + math.radians(DEG_PER_PX * dx))
                 if d["button"] == 'MIDDLEMOUSE':
-                    t, _far = axis_position(region, area.spaces.active.region_3d, mouse)
+                    t, _far = axis_position(region, region.data, mouse)
                     if t is None or not slide(d["i"], t):
                         _state["note"] = "the handles at the ends stay there"
                 apply(context, write_options=False)

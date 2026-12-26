@@ -456,7 +456,7 @@ class SURFCORE_OT_mesh_position_points(_Step, bpy.types.Operator):
             h = self.hit(context, mouse)
             return None if h is None else list(h[1])
         from . import viewmath as view3d_utils
-        rv = self.area.spaces.active.region_3d
+        rv = self.region.data
         obs = [o for o in (bpy.data.objects.get(n) for n in json.loads(self.dests)) if o is not None]
         now = [(o.name, len(o.data.vertices), [list(r) for r in o.matrix_world]) for o in obs]
         if self.tree is None or self.tree[0] != now:                # (kept from click to click: seconds on a large scan)
@@ -470,10 +470,10 @@ class SURFCORE_OT_mesh_position_points(_Step, bpy.types.Operator):
         from . import viewmath as view3d_utils
         from gpu_extras.batch import batch_for_shader
         scale = bpy.context.preferences.system.ui_scale
-        rv = self.area.spaces.active.region_3d
+        region, rv = bpy.context.region, bpy.context.region_data          # (drawn in each of the Four Panes, where the points lie there)
         for key, colour in (("mesh", (1.0, 1.0, 1.0, 1.0)), ("dest", (0.8, 0.4, 1.0, 1.0)), ("pivot", (1.0, 0.8, 0.1, 1.0))):
             for i, p in enumerate(self.pts[key]):
-                q = view3d_utils.location_3d_to_region_2d(self.region, rv, p)
+                q = view3d_utils.location_3d_to_region_2d(region, rv, p)
                 if q is None:
                     continue
                 r = 4 * scale

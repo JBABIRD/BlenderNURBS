@@ -744,7 +744,7 @@ class SURFCORE_OT_dynamic_section(bpy.types.Operator):
         if vp is None:
             return {'PASS_THROUGH'}                  # sidebar (the control), headers, other areas
         _win, area, region = vp
-        rv3d = area.spaces.active.region_3d
+        rv3d = region.data
         mouse = Vector((event.mouse_x - region.x, event.mouse_y - region.y))
         if event.type == 'RIGHTMOUSE' and event.value == 'PRESS':
             return self._finish(context)

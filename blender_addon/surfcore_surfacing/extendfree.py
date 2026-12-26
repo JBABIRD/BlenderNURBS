@@ -228,6 +228,8 @@ def find_target(context, mouse, view=None):
 def drag_length(press, mouse, p3, dir3, context, view=None):
     """The signed length (scene units) of a drag from `press` to `mouse` along the 3D direction dir3 at p3."""
     view = _view(context, view)
+    if view[1].is_perspective:
+        return _drag_length_perspective(press, mouse, p3, dir3, view)
     a = _to2d(view, p3)
     ref = max(view[1].view_distance * 0.1, 1e-6)
     b = _to2d(view, np.asarray(p3) + np.asarray(dir3) * ref)
@@ -238,6 +240,23 @@ def drag_length(press, mouse, p3, dir3, context, view=None):
     if k < 1e-6:                                     # seen end-on: up / down on the screen
         return (mouse[1] - press[1]) * ref / 100.0
     return float((np.asarray(mouse, dtype=float) - np.asarray(press, dtype=float)) @ sd / k)
+
+
+def _drag_length_perspective(press, mouse, p3, dir3, view):
+    """drag_length in a perspective view: a unit of length gets shorter on the screen the further away it is, so p3 moved
+    by the result lies where the mouse went (as far as it moved along the line's direction on the screen)."""
+    M = np.array(view[1].perspective_matrix, dtype=float)
+    h, g = M @ np.append(np.asarray(p3, dtype=float), 1.0), M[:, :3] @ np.asarray(dir3, dtype=float)
+    if h[3] <= 1e-9:                                 # behind the eye
+        return 0.0
+    half = 0.5 * np.array([view[0].width, view[0].height], dtype=float)
+    sd = half * (g[:2] - h[:2] / h[3] * g[3]) / h[3]            # pixels per scene unit at p3
+    k = float(np.linalg.norm(sd))
+    if k < 1e-3:                                     # seen end-on: up / down on the screen
+        return (mouse[1] - press[1]) * max(view[1].view_distance * 0.1, 1e-6) / 100.0
+    m = float((np.asarray(mouse, dtype=float) - np.asarray(press, dtype=float)) @ sd) / k
+    # at the length s the place is s k / (1 + s c) pixels away; near the line's vanishing point not more than 20 times as far
+    return m / max(k - m * g[3] / h[3], 0.05 * k)
 
 
 # --------------------------------------------------------------------------- drawing
@@ -339,6 +358,9 @@ class SURFCORE_OT_extend_free(bpy.types.Operator):
         self.drag = {"kind": kind, "ob": ob, "where": where, "orig": orig, "p": p, "dir": out, "old": old,
                      "press": mouse, "view": view, "area": area, "typed": "", "d": 0.0,
                      "mm": mm_per_unit(context.scene)}
+        from .history import Built
+        self.drag["built"] = Built()
+        self.drag["built"].take([ob.name])
         if kind == "SURFACE":
             from .surfedit import trim_snapshot
             snap = trim_snapshot(ob)
@@ -384,6 +406,7 @@ class SURFCORE_OT_extend_free(bpy.types.Operator):
         if g.get("snap") is not None:
             trim_restore(g["ob"], g["snap"])
         (replace_curve if g["kind"] == "CURVE" else replace_surface)(g["ob"], g["orig"])
+        g["built"].back()                            # what is built from it: with what was changed on that by hand
         self.drag = None
         _state["info"] = None
         self._status(context)

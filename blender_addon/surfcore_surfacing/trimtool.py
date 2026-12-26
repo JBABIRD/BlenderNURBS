@@ -1257,10 +1257,8 @@ def button_rects(context, region, area, session):
     """[(label, action, x, y, w, h, enabled, highlighted)] at the bottom right of the view."""
     s = _ui_scale(context)
     w, h, gap = int(64 * s), int(24 * s), int(6 * s)
-    right = region.width - int(12 * s)
-    for r in area.regions:
-        if r.type == 'UI' and r.width > 1 and area.spaces.active.show_region_ui:
-            right -= r.width
+    from .prompts import sidebar_width
+    right = region.width - int(12 * s) - sidebar_width(area, region)
     y = int(14 * s)
     st = settings(context)
     if not session.surfs and session.undo is not None:
@@ -1472,7 +1470,7 @@ class SURFCORE_OT_trim(bpy.types.Operator):
                 return {'CANCELLED'}
         else:
             area = context.area
-        self.area = area
+        self.area, self.pane = area, None
         self.session = TrimSession(self.mode)
         self.box = None
         self.press = None
@@ -1534,10 +1532,13 @@ class SURFCORE_OT_trim(bpy.types.Operator):
         hit = _viewport_at(context, event)
         if hit is None or hit[1] != self.area:
             return None
-        return hit[2]
+        if self.press is None:                      # (Four Panes: the one under the mouse has its own view; a box stays in its pane)
+            self.pane = hit[2]
+        return self.pane
 
     def _rv3d(self):
-        return self.area.spaces.active.region_3d
+        pane = getattr(self, "pane", None)          # the view last clicked or moved in
+        return self.area.spaces.active.region_3d if pane is None else pane.data
 
     def _ray(self, region, mouse):
         rv3d = self._rv3d()

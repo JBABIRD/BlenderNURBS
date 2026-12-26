@@ -23,6 +23,7 @@ TOOL = "SRFSUBDIV"
 GROUP = "Surfcore Outer Row"
 MADE_KEY = "sc_subdiv_made"             # on the cage: what it looked like when it was built {"mesh", "spec", "rows"}
 OPTIONS = ("tolerance", "explicit", "spans_u", "spans_v", "max_gap", "short_edge", "smooth", "border")
+NOTICED = 2e-3                          # mm: what single precision may cost before it is told
 
 
 def surface(name):
@@ -66,8 +67,34 @@ def _spec_key(spec):
     return json.dumps([len(spec["surfaces"]), *(spec[k] for k in OPTIONS)])        # (no names: a surface may be renamed)
 
 
+def _noise(X):
+    """What Blender's subdivision of points X (local, single precision) may be off, in mm: four steps of its numbers, as measured 50 m from the
+    origin (steps of 0.004 mm there, 0.015 mm off)."""
+    from .units import mm_per_unit
+    return 4.0 * float(np.spacing(np.float32(np.abs(X).max()))) * mm_per_unit(bpy.context.scene)
+
+
+def _place(ob, r):
+    """A new cage further than 8 m from the origin gets its own origin in its middle: from there its points are exact."""
+    from mathutils import Matrix
+    if _noise(r["V"]) > NOTICED:
+        ob.matrix_world = Matrix.Translation(r["V"].mean(axis=0).astype(np.float32).tolist())
+
+
+def _stored(ob, r):
+    """The result as Blender holds it: a cage whose origin is far away is not exact any more (`rounded`)."""
+    from .units import mm_per_unit
+    co = np.empty(3 * len(ob.data.vertices), dtype=np.float32)
+    ob.data.vertices.foreach_get("co", co)
+    if _noise(co) <= NOTICED:
+        return r
+    M = np.array(ob.matrix_world, dtype=np.float64)
+    d, where = r["measured"](co.reshape(-1, 3).astype(np.float64) @ M[:3, :3].T + M[:3, 3])
+    return {**r, "deviation": max(d, r["deviation"]) + _noise(co) / mm_per_unit(bpy.context.scene), "where": where, "rounded": True}
+
+
 def fill(ob, r, spec):
-    """The cage's points, faces, creases and the marks of its outer row put into the object."""
+    """The cage's points, faces, creases and the marks of its outer row put into the object. Returns the result as it is there (_stored)."""
     M = np.array(ob.matrix_world.inverted(), dtype=np.float64)
     V, F = r["V"] @ M[:3, :3].T + M[:3, 3], np.asarray(r["F"], dtype=np.int32)
     if ob.matrix_world.determinant() < 0.0:
@@ -100,6 +127,7 @@ def fill(ob, r, spec):
     me.update()
     _modifiers(ob, bool(r["outer"]))
     ob[MADE_KEY] = json.dumps({"mesh": _shape(me), "spec": _spec_key(spec), "rows": r["rows"]})
+    return _stored(ob, r)
 
 
 def _modifiers(ob, outer):
@@ -123,7 +151,9 @@ def _modifiers(ob, outer):
 
 def note(r, mm):
     n = len(r["F"]) - r["outer"]
-    t = f"{n} faces, " + ("exact" if r["exact"] else f"largest deviation {r['deviation'] * mm:.4f} mm")
+    t = f"{n} faces, " + ("exact" if r["exact"] and not r.get("rounded") else f"largest deviation {r['deviation'] * mm:.4f} mm")
+    if r.get("rounded"):
+        t += " (its origin is far away: Blender keeps a mesh's points in single precision)"
     return t + (" (over the tolerance)" if r["over"] else "")
 
 
@@ -142,7 +172,7 @@ def update(ob, spec):
     if same and made.get("mesh") != _shape(ob.data):
         raise ValueError("the cage was changed by hand: it does not follow its surfaces any more (Query Edit builds it again)")
     r = result(spec, made.get("rows") if same else None)
-    fill(ob, r, spec)
+    r = fill(ob, r, spec)
     ob[REPORT_KEY] = "NURBS to Subdiv: " + note(r, mm_per_unit(bpy.context.scene))
 
 
@@ -236,11 +266,12 @@ class SURFCORE_OT_nurbs_to_subdiv(bpy.types.Operator):
             ob = bpy.data.objects.new("subdiv", bpy.data.meshes.new("subdiv"))
             for c in mine[0].users_collection or [context.scene.collection]:
                 c.objects.link(ob)
-            fill(ob, r, spec)
+            _place(ob, r)
+            r = fill(ob, r, spec)
             ob[REPORT_KEY] = "NURBS to Subdiv: " + note(r, mm)
             if self.create_history:
                 ob[BUILD_KEY] = json.dumps(spec)
-            if self.show_deviation and not r["exact"]:
+            if self.show_deviation and not (r["exact"] and not r.get("rounded")):
                 from .measure import make_annotation
                 size = float(np.ptp(r["V"], axis=0).max())
                 make_annotation(context, r["where"].tolist(), (r["where"] + [0.0, 0.0, 0.1 * size]).tolist(), f"{r['deviation'] * mm:.4f}")

@@ -296,7 +296,7 @@ class SURFCORE_OT_variable_offset_corners(bpy.types.Operator):
         if at is None or event.alt or event.ctrl:
             return {'PASS_THROUGH'}
         _win, area, region = at
-        rv3d = area.spaces.active.region_3d
+        rv3d = region.data
         mouse = (event.mouse_x - region.x, event.mouse_y - region.y)
         if event.type == 'LEFTMOUSE' and event.value == 'PRESS':
             i = hit(region, rv3d, mouse)
@@ -306,23 +306,24 @@ class SURFCORE_OT_variable_offset_corners(bpy.types.Operator):
                     _tag_redraw(context)
                 return {'PASS_THROUGH'}
             _state["sel"], _state["typed"] = i, ""
-            _state["drag"] = {"i": i, "start": mouse, "moved": False}
+            _state["drag"] = {"i": i, "start": mouse, "moved": False, "pane": region}
             self._status(context)
             _tag_redraw(context)
             return {'RUNNING_MODAL'}
         return {'PASS_THROUGH'}
 
     def _dragging(self, context, event, at):
+        from .prompts import drag_pane
         d = _state["drag"]
         i = d["i"]
         if event.type == 'MOUSEMOVE' and at is not None:
-            _win, area, region = at
+            region = drag_pane(d, at[2])
             mouse = (event.mouse_x - region.x, event.mouse_y - region.y)
             if abs(mouse[0] - d["start"][0]) + abs(mouse[1] - d["start"][1]) > 3:
                 d["moved"] = True
             if d["moved"]:
                 corners = list(_state["corners"])
-                corners[i] = distance_at(region, area.spaces.active.region_3d, mouse, i)
+                corners[i] = distance_at(region, region.data, mouse, i)
                 _state["corners"] = corners
                 _tag_redraw(context)
             return {'RUNNING_MODAL'}

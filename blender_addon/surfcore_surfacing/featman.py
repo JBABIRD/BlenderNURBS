@@ -410,8 +410,8 @@ class SURFCORE_OT_feature_vector(bpy.types.Operator):
         where = prompts._viewport_at(context, event)
         region = rv3d = mouse = None
         if where is not None:
-            _win, area, region = where
-            rv3d, mouse = area.spaces.active.region_3d, (event.mouse_x - region.x, event.mouse_y - region.y)
+            region = where[2] if _state["drag"] is None else prompts.drag_pane(_state["drag"], where[2])
+            rv3d, mouse = region.data, (event.mouse_x - region.x, event.mouse_y - region.y)
         if where is None and _state["drag"] is None:
             return {'PASS_THROUGH'}
         r = step(context, event.type, event.value, mouse, region, rv3d, event.shift, event.ctrl, event.alt)
@@ -419,6 +419,8 @@ class SURFCORE_OT_feature_vector(bpy.types.Operator):
             self._end(context)
             return {'FINISHED'}
         if r == 'USED':
+            if _state["drag"] is not None:
+                prompts.drag_pane(_state["drag"], region)
             self._status(context)
             return {'RUNNING_MODAL'}
         return {'PASS_THROUGH'}

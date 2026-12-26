@@ -884,8 +884,8 @@ class SURFCORE_OT_object_editor_handles(bpy.types.Operator):
             return {'PASS_THROUGH'}
         mouse = region = rv3d = None
         if at is not None:
-            _win, area, region = at
-            rv3d = area.spaces.active.region_3d
+            region = at[2] if _state["drag"] is None else self._drag_view[0]          # (a drag goes on in the view it began in)
+            rv3d = region.data
             mouse = (event.mouse_x - region.x, event.mouse_y - region.y)
         elif _state["drag"] is not None:
             region, rv3d = self._drag_view

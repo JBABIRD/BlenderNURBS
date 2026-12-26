@@ -2755,10 +2755,8 @@ def _step_buttons(context, region, area):
     """[(label, action, x, y, w, h)] at the bottom right of the view (as Trim's)."""
     s = context.preferences.system.ui_scale or 1.0      # 0 in a background Blender (no window)
     w, h, gap = int(64 * s), int(24 * s), int(6 * s)
-    right = region.width - int(12 * s)
-    for r in area.regions:
-        if r.type == 'UI' and r.width > 1 and area.spaces.active.show_region_ui:
-            right -= r.width
+    from .prompts import sidebar_width
+    right = region.width - int(12 * s) - sidebar_width(area, region)
     x = right - 3 * (w + gap) + gap
     out = []
     for act, label, _d in SUBSET_ACTIONS:
@@ -2926,7 +2924,8 @@ class SURFCORE_OT_mesh_cut_components(bpy.types.Operator):
         if event.type in {'RET', 'NUMPAD_ENTER'} and event.value == 'PRESS' and self.picks:
             return self._apply(context, "KEEP")
         if event.type == 'LEFTMOUSE' and event.value == 'PRESS' and context.area == self.area:
-            region = next((r for r in self.area.regions if r.type == 'WINDOW'), None)
+            region = next((r for r in self.area.regions if r.type == 'WINDOW' and 0 <= event.mouse_x - r.x < r.width
+                           and 0 <= event.mouse_y - r.y < r.height), None)              # (Four Panes: the one under the mouse)
             if region is None:
                 return {'PASS_THROUGH'}
             mx, my = event.mouse_x - region.x, event.mouse_y - region.y
@@ -2950,7 +2949,7 @@ class SURFCORE_OT_mesh_cut_components(bpy.types.Operator):
         """(component, world point) of the mesh under the mouse, or None."""
         from . import viewmath as view3d_utils
         ob = bpy.data.objects.get(self.mesh)
-        rv3d = self.area.spaces.active.region_3d
+        rv3d = region.data
         origin = view3d_utils.region_2d_to_origin_3d(region, rv3d, mouse)
         direction = view3d_utils.region_2d_to_vector_3d(region, rv3d, mouse)
         Mi = ob.matrix_world.inverted()

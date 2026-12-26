@@ -970,8 +970,8 @@ def button_rects(session, width, scale, right=0):
 
 def _rects(context, region, area):
     from .trimtool import _ui_scale
-    right = sum(r.width for r in area.regions if r.type == 'UI' and r.width > 1 and area.spaces.active.show_region_ui)
-    return button_rects(ACTIVE["session"], region.width, _ui_scale(context), right)
+    from .prompts import sidebar_width
+    return button_rects(ACTIVE["session"], region.width, _ui_scale(context), sidebar_width(area, region))
 
 
 def render(picture, rects, size, scale=1.0):
@@ -1195,7 +1195,7 @@ class SURFCORE_OT_soft_mod(bpy.types.Operator):
         rects = ()
         if at is not None:
             _win, area, region = at
-            rv3d, mouse = area.spaces.active.region_3d, (event.mouse_x - region.x, event.mouse_y - region.y)
+            rv3d, mouse = region.data, (event.mouse_x - region.x, event.mouse_y - region.y)
             if event.type == 'LEFTMOUSE' and event.value == 'PRESS':
                 rects = _rects(context, region, area)
             if s.drag is None:

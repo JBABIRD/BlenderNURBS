@@ -408,6 +408,10 @@ def _clear_display_cache(_dummy=None):
         made = _made_now(ob)
         if made is not None:
             ob[BLEND_MADE_KEY] = made
+    used = names_in_use()
+    if used:                                    # what is built in the file goes with its sources as they are
+        bpy.context.view_layer.update()
+        surftools.note_built(used)
 
 
 @persistent
@@ -1813,6 +1817,8 @@ def on_depsgraph_update(scene, depsgraph):
                 lattices.append(idb.name)
             if idb.get("sc_construction") == "PLANE":
                 planes.append(idb.name)
+    if changed or curves:
+        surftools.first_met(changed + curves)
     if fresh_displays:
         changed = [o for o in changed if o.name not in fresh_displays]
         curves = [o for o in curves if o.name not in fresh_displays]
@@ -1847,10 +1853,11 @@ def on_depsgraph_update(scene, depsgraph):
         except Exception as e:
             print(f"surfcore: update of curve {c.name!r} failed: {e!r}")
     built = []
+    lines = surftools.news([c.name for c in curves if c.name in used or "sc_cos" in c])     # (not those only reported: controls switched, put back at Esc)
     if curves:
         names = [c.name for c in curves]
         try:
-            built = surftools.update_builds_using([c.name for c in curves if c.name in used or "sc_cos" in c])
+            built = surftools.update_builds_using([c.name for c in curves if c.name in lines and (c.name in used or "sc_cos" in c)])
         except Exception as e:
             print(f"surfcore: history of {names} failed: {e!r}")
         # (a rebuild can make its results anew, e.g. the pieces of a seam: those that changed as well are gone)
@@ -1940,7 +1947,7 @@ def on_depsgraph_update(scene, depsgraph):
     try:
         # the curves' builds were made above: what follows those, and the blends
         quiet = refresh_quiet(changed, used)
-        follow([c.name for c in curves], [ob.name for ob in changed if ob.name not in quiet], used, built)
+        follow([c.name for c in curves if c.name in lines], [ob.name for ob in changed if ob.name not in quiet], used, built)
     finally:
         _busy = False
 
@@ -1969,7 +1976,8 @@ def follow(curves, surfaces, used, built=()):
                 history.defer(n)
         else:
             touched += update_blends_from(curves)
-        names = [n for n in dict.fromkeys((surfaces if first else []) + touched) if n in used and again(n)]
+        names = surftools.news([n for n in dict.fromkeys((surfaces if first else []) + touched) if n in used])
+        names = [n for n in names if again(n)]
         try:                                   # offsets, fillets, flanges ... follow
             built = list(built) + surftools.update_builds_using(names) if names else list(built)
         except Exception as e:

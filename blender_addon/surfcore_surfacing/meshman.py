@@ -828,7 +828,7 @@ class SURFCORE_OT_mesh_manip(bpy.types.Operator):
             mouse = region = rv3d = None
             if at is not None:
                 _win, area, region = at
-                mouse, rv3d = (event.mouse_x - region.x, event.mouse_y - region.y), area.spaces.active.region_3d
+                mouse, rv3d = (event.mouse_x - region.x, event.mouse_y - region.y), region.data
             if _state["drag"] is None:
                 self._view = region.as_pointer() if region is not None else None
             elif region is None or region.as_pointer() != self._view:       # dragged into another view

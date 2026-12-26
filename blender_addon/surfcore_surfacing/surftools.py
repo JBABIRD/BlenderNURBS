@@ -4104,6 +4104,56 @@ def mesh_inputs_used(names):
 _running = None                 # the history being rebuilt: {"plan": names, "cuts": {surface: [(order, loops)]}}
 
 
+_built_from = {}        # session id of an object -> its shape when what is built from it was built last
+
+
+def _shape(ob):
+    """An object's place and stored values as one number (not whether its controls are shown, its report, its name)."""
+    from . import CV_KEY, cage_array, is_surface
+    from .curves import is_sc_curve
+    from .history import keys_of
+    # (CVs moved by hand are only in the mesh as long as the controls are on, not in sc_cv yet: cage_array has both)
+    cvs = cage_array(ob).tobytes() if ob.type == 'MESH' and (is_surface(ob) or is_sc_curve(ob)) else b""
+    return hash((tuple(x for r in ob.matrix_world for x in r), cvs,
+                 *(f"{k}={v!r}" for k, v in sorted(keys_of(ob).items())
+                   if k not in ("sc_controls", "sc_report", "sc_own_name") and not (cvs and k == CV_KEY))))
+
+
+def note_built(names):
+    """What is built from these objects goes with their shapes as they are now."""
+    if bpy.context.mode != 'OBJECT':          # (not everything can be built in Edit Mode: it comes when that is left)
+        return
+    for ob in filter(None, map(bpy.data.objects.get, names)):
+        _built_from[ob.session_uid] = _shape(ob)
+
+
+_met = set()            # session ids of the built objects met by first_met
+
+
+def first_met(obs):
+    """Objects with a history that Blender reports for the first time: what they were built from goes with them as it is now (else the first
+    switch of its controls would count as a change). Not what is reported together with them: that may have changed."""
+    new = [o for o in obs if BUILD_KEY in o and o.session_uid not in _met]
+    if not new:
+        return
+    _met.update(o.session_uid for o in new)
+    told, names = {o.name for o in obs}, set()
+    for o in new:
+        try:
+            spec = json.loads(o[BUILD_KEY])
+        except ValueError:
+            continue
+        names.update(n for k in ("curves", "surfaces") for n in (spec.get(k) or ()) if isinstance(n, str))
+    note_built([n for n in names - told if (s := bpy.data.objects.get(n)) is not None and s.session_uid not in _built_from])
+
+
+def news(names):
+    """The objects among `names` whose shape is another one than when their history ran last. Blender reports an object also when only its controls
+    were switched, or when a tool put it back at Esc: what is built from it must not be built again then (a CV moved by hand on it was lost)."""
+    obs = [(n, bpy.data.objects.get(n)) for n in names]
+    return [n for n, ob in obs if ob is None or _built_from.get(ob.session_uid) != _shape(ob)]
+
+
 def update_builds_using(names, force=False, build=(), cuts=None):
     """`build`: objects whose own history was changed, built again first (also while rebuilds are suspended); `cuts`:
     {surface: (when, trims)} the trims it had before a tool that cuts it no longer (the later cuts come again).
@@ -4118,6 +4168,8 @@ def update_builds_using(names, force=False, build=(), cuts=None):
         names = [n for n in names if n not in _running["plan"]]
         if not names:
             return []
+    if not frozen:
+        note_built(names)
     for n in names:
         _quietly("curves on surface", n, follow_cos)  # a surface's curves on surface move with it (not history: always)
     if not force:                                 # Suspend Rebuilds: remembered until Resume Rebuilds
@@ -4139,6 +4191,8 @@ def update_builds_using(names, force=False, build=(), cuts=None):
             o = bpy.data.objects.get(n)
             if o is not None and BUILD_KEY in o:
                 _rebuild(o)
+                if not frozen:
+                    note_built([n])
                 _quietly("curves on surface", n, follow_cos)
     finally:
         cut, _running = [t for t in _running["cuts"] if t not in (cuts or {})], outer

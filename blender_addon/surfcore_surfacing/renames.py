@@ -23,7 +23,7 @@ OWN = "sc_own_name"     # an object's name as last seen
 _names = {}             # session id -> name, of the file's objects as last seen
 _layers = {}            # the same of its collections
 _log = []               # [(number, [(session id, old name, new name)], the same of collections)] of this session
-_state_ = {"undoing": False, "last": 0}
+_state_ = {"undoing": False, "last": 0, "undos": 0}
 
 # How the stored values are read. Dict keys are only object names in these dicts; other dicts have fixed keys ("a", "plane"), which
 # an object may share its name with.
@@ -133,6 +133,15 @@ def _in(owner, names, forms):
     return n
 
 
+def stored(keys, names):
+    """An object's stored values {key: value} (kept by a tool to put them back) with new names {old: new} in them."""
+    keys = dict(keys)
+    _in(keys, names, _forms(names))
+    if keys.get(OWN) in names:
+        keys[OWN] = names[keys[OWN]]
+    return keys
+
+
 def _in_session(names):
     """What the running session remembers by name: the picks, manipulators, evaluations that wait."""
     import sys
@@ -147,6 +156,12 @@ def _in_session(names):
             s.discard(a)
             s.add(names[a])
     transformerrig._index["key"] = transformerrig._index["mkey"] = None
+    from .meshselect import STEP
+    if STEP["op"] is not None:                              # the tool running in the view: its picks, what it puts back at Esc
+        try:
+            STEP["op"].renamed(names)
+        except ReferenceError:
+            pass
     for m in [m for n, m in list(sys.modules.items()) if n.startswith(__package__ + ".") and isinstance(getattr(m, "_state", None), dict)]:
         for k, v in list(m._state.items()):             # the manipulators in the view
             if isinstance(v, str) and v in names and k not in ("axis", "kind", "typed"):
@@ -252,6 +267,7 @@ def _copies(batch):
     for o in batch:
         at.setdefault(o[OWN], []).append(o)
     names = {a: obs[0].name for a, obs in at.items() if len(obs) == 1}
+    source = {o.name: o[OWN] for o in batch}
     odd = {a for a in at if len(_forms([a])) > 1}           # names JSON writes in another way
     for o in batch:
         mine = {**names, o[OWN]: o.name}
@@ -284,7 +300,7 @@ def _copies(batch):
         o[OWN] = o.name
     if any("sc_settled" in o or (o.type == 'MESH' and "sc_settled" in o.data.attributes) for o in batch):
         from .subdsettle import copied
-        copied(batch)
+        copied(batch, source)
 
 
 def _settle():
@@ -382,6 +398,14 @@ def seen(objects, layers=()):
     return names
 
 
+def here(names):
+    """Are all these objects in the file? One renamed a moment ago, before the depsgraph handler saw it, is (its new name is written everywhere)."""
+    if all(n in bpy.data.objects for n in names()):
+        return True
+    seen(list(bpy.data.objects))
+    return all(n in bpy.data.objects for n in names())
+
+
 def _write(pairs, colls):
     names = {a: b for _u, a, b in pairs}
     if names:
@@ -399,6 +423,7 @@ def _before_undo(*_):
 @persistent
 def _after_undo(*_):
     _state_["undoing"] = False
+    _state_["undos"] += 1
     _read()
     done = _marks()
     for number, pairs, colls in _log:                       # the step of the rename itself

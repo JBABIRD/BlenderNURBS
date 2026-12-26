@@ -537,7 +537,7 @@ class SURFCORE_OT_draft_manip(bpy.types.Operator):
         return bool(sel & {o.name for o in members(ob)})
 
     def modal(self, context, event):
-        from .prompts import _viewport_at
+        from .prompts import _viewport_at, drag_pane
         if not _state["running"]:
             return {'CANCELLED'}
         if not self._alive(context):
@@ -559,15 +559,19 @@ class SURFCORE_OT_draft_manip(bpy.types.Operator):
         if where is None or not press or event.alt or event.ctrl or event.type not in {'LEFTMOUSE', 'RIGHTMOUSE'}:
             return {'PASS_THROUGH'}
         _win, area, region = where
-        rv3d, mouse = area.spaces.active.region_3d, (event.mouse_x - region.x, event.mouse_y - region.y)
+        rv3d, mouse = region.data, (event.mouse_x - region.x, event.mouse_y - region.y)
         click(context, region, rv3d, mouse, event.type, event.shift)
+        if _state["drag"] is not None:
+            drag_pane(_state["drag"], region)
         self._status(context)
         return {'RUNNING_MODAL'} if _state["drag"] is not None or _state["sel"] is not None or event.shift else {'PASS_THROUGH'}
 
     def _dragging(self, context, event, where):
+        from .prompts import drag_pane
         if event.type == 'MOUSEMOVE' and where is not None:
             _win, area, region = where
-            rv3d, mouse = area.spaces.active.region_3d, (event.mouse_x - region.x, event.mouse_y - region.y)
+            region = drag_pane(_state["drag"], region)
+            rv3d, mouse = region.data, (event.mouse_x - region.x, event.mouse_y - region.y)
             move(region, rv3d, mouse)
             _tag_redraw(context)
         elif event.type == 'LEFTMOUSE' and event.value == 'RELEASE':

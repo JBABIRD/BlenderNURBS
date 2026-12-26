@@ -5391,6 +5391,10 @@ class SURFCORE_OT_rotational_scale(bpy.types.Operator):
         if rv3d is None or context.area is None or context.area.type != 'VIEW_3D':
             return self.execute(context)
         # Alias 2027.1: the pivot and the second point are placed in the view, then the scale is dragged or typed
+        panes = [r for r in context.area.regions if r.type == 'WINDOW']
+        self._panes = len(panes) > 1 and context.region_data is None        # Four Panes, from the palette: the first click says in which one
+        if self._panes:
+            rv3d = next((r.data for r in panes if not r.data.is_perspective), rv3d)
         if rv3d.is_perspective:
             self.report({'WARNING'}, "Rotational scale must be performed in an orthographic window.")
             return {'CANCELLED'}
@@ -5398,7 +5402,7 @@ class SURFCORE_OT_rotational_scale(bpy.types.Operator):
             self.report({'INFO'}, "Rotational Scale: pick curves or surfaces first")
             return {'CANCELLED'}
         self.mode, self.axis, self.scale = "SCALE", "VIEW", 1.0
-        region = context.region if context.region and context.region.type == 'WINDOW' else             next((r for r in context.area.regions if r.type == 'WINDOW'), None)
+        region = context.region if context.region and context.region.type == 'WINDOW' else next((r for r in panes if r.data == rv3d), None)
         self._region, self._rv3d = region, rv3d
         self._orig = {o.name: (is_sc_curve(o), world(o) if is_sc_curve(o) else sworld(o)) for o in obs}
         self._stage, self._typed, self._drag, self._mouse = 0, "", None, None
@@ -5476,6 +5480,7 @@ class SURFCORE_OT_rotational_scale(bpy.types.Operator):
         self._status(context)
 
     def modal(self, context, event):
+        from mathutils import Vector
         from .curves import snap, _parse_point
         from .prompts import _viewport_at, stopped
         if stopped(self):                   # another tool was chosen
@@ -5500,6 +5505,13 @@ class SURFCORE_OT_rotational_scale(bpy.types.Operator):
                 context.area.tag_redraw()
             return {'RUNNING_MODAL'}
         if event.type == 'LEFTMOUSE':
+            at = _viewport_at(context, event) if self._panes and self._stage == 0 and event.value == 'PRESS' else None
+            if at is not None and at[1] == context.area:
+                if at[2].data.is_perspective:
+                    self.report({'WARNING'}, "Rotational scale must be performed in an orthographic window.")
+                    return {'RUNNING_MODAL'}
+                self._region, self._rv3d = at[2], at[2].data
+                self.sc_view = tuple(self._rv3d.view_rotation @ Vector((0.0, 0.0, 1.0)))
             mx, my = self._mouse_region(event)
             if event.value == 'PRESS' and (not (0 <= mx < self._region.width and 0 <= my < self._region.height)
                                            or _viewport_at(context, event) is None):
