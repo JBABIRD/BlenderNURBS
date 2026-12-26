@@ -152,13 +152,15 @@ def history_found(o):
 
 def delete_history(obs):
     """Delete Construction History: the history keys taken off `obs` (the shapes stay). Returns {name: [what went]}."""
-    from . import rigrecord, softmod, subdalign, symmodel
+    from . import handchange, rigrecord, softmod, subdalign, symmodel
     done = {}
     for o in obs:
         found = history_found(o)
         gone = [k for k in HISTORY_KEYS if k in o]
         for k in gone:
             del o[k]
+        for c in (o, *(o.children if "sc_stitch" in found else ())):
+            handchange.drop(c)
         o.pop("sc_fillet_check", None)                   # (filletcheck.py: the numbers of a fillet that is none now)
         if "sc_stitch" in found:                         # the group keeps its pieces, not their history
             st = json.loads(o["sc_stitch"])
@@ -1601,6 +1603,7 @@ class SURFCORE_MT_delete(bpy.types.Menu):
         lay = self.layout
         lay.operator_context = 'INVOKE_DEFAULT'
         lay.operator("surfcore.delete_construction_history")
+        lay.operator("surfcore.remove_hand_changes")
         lay.operator("surfcore.delete_construction_metadata")
         lay.operator("surfcore.delete_locators", text="Delete Locators")
         lay.operator("surfcore.delete_null_nodes")

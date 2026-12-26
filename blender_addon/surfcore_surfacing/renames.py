@@ -19,7 +19,7 @@ import bpy
 import numpy as np
 from bpy.app.handlers import persistent
 
-from . import nametable
+from . import handchange, nametable
 
 MARK = "sc_renames"
 OWN = "sc_own_name"     # an object's name as last seen
@@ -287,7 +287,7 @@ def _copies(batch):
             else:
                 del o[key]
                 if key == "sc_build":
-                    for k in ("sc_tool", "sc_fillet_check", "sc_suspended"):
+                    for k in ("sc_tool", "sc_fillet_check", "sc_suspended", *handchange.KEYS):
                         o.pop(k, None)
         for key in [k for k in PINS if k in o and lost(k)]:
             if first is None or first in new or first.get(key) != o[key]:

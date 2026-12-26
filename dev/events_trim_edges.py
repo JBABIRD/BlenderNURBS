@@ -152,9 +152,10 @@ def steps():
         ok(not any(n in bpy.data.objects for n in run.names), "   Ctrl+Z takes it back", run.names)
 
     empty = (region.width * 0.5, 40)
+    # (set_planar: the hole's edge is about 1.9 degrees out of flat, Alias and Surfcore since v0.478.0 refuse above 1: alias_check/SET_PLANAR_2027.md)
     for tool, count, spots in (("accelerated_surface", 1, (mid("dome", cut),)), ("accelerated_surface", 2, (mid("dome", cut), empty, mid("dome", hole))),
                                ("fillet_flange", 2, (mid("dome", cut),)), ("tube_flange", 2, (mid("dome", hole),)),
-                               ("set_planar", 1, (mid("dome", hole),)), ("bevel", 5, (mid("dome", hole),)),
+                               ("set_planar", 0, (mid("dome", hole),)), ("bevel", 5, (mid("dome", hole),)),
                                ("skin", 1, (mid("dome", cut), mid("side", "U0"))),
                                ("blend_surface", 1, (mid("dome", cut), mid("side", "U0")))):
         yield from run(tool, *spots, enter=tool != "blend_surface")

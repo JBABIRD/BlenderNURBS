@@ -11,7 +11,7 @@ import sys
 import bpy
 import numpy as np
 
-from . import rigrecord
+from . import handchange, rigrecord
 from .nametable import object_named, objects_by_name, session_ids, with_ids, with_keys
 
 PENDING_KEY = "sc_history_pending"
@@ -143,7 +143,7 @@ def _stored(names):
         ob = object_named(n)
         if ob is not None:
             out[n] = {k: ob[k] if isinstance(ob[k], (str, int, float)) else np.asarray(ob[k]).tobytes() if hasattr(ob[k], "to_list") else None
-                      for k in ob.keys() if k.startswith("sc_") and k not in ("sc_report", "sc_fillet_check", "sc_controls", "sc_own_name")}
+                      for k in ob.keys() if k.startswith("sc_") and not k.startswith("sc_hand") and k not in ("sc_report", "sc_fillet_check", "sc_controls", "sc_own_name")}
     return out
 
 
@@ -1124,6 +1124,7 @@ def _without_history(op, context, data, olds, news):
         for k in (*LINK_KEYS, TOOL_KEY):
             if k in o:
                 del o[k]
+        handchange.drop(o)
         if kind == "sc_surface":
             rebuild_display(o)
         elif kind:

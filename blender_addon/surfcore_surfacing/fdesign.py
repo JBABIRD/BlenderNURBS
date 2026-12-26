@@ -16,7 +16,7 @@ import bpy
 import numpy as np
 from bpy.props import BoolProperty, FloatProperty, IntProperty, StringProperty
 
-from . import fdesignmath as fm
+from . import fdesignmath as fm, handchange
 from .meshselect import STEP, _layout_buttons
 from .refmove import START, TARGET, _Move, _ray
 
@@ -25,7 +25,7 @@ EDGE_PX = 14.0
 OPTIONS = ("rotation", "alignment", "factor", "tangent", "fade", "tolerance", "max_degree", "keep_structure")
 # what would build a changed object again from its old inputs, or trim it again by its old curves
 OLD_HISTORY = ("sc_build", "sc_tool", "sc_fillet_check", "sc_suspended", "sc_trim_history", "sc_trim_tool", "sc_align", "sc_blend", "sc_sblend",
-               "sc_corner", "sc_refs", "sc_rig")
+               "sc_corner", "sc_refs", "sc_rig", *handchange.KEYS)
 
 
 # --------------------------------------------------------------------------- objects

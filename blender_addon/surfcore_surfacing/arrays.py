@@ -64,7 +64,8 @@ TOOL = "ARRAYCOPY"
 # keys a copy must not keep: links to the original's own history, its curve-on-surface, blend, shell ...
 STRIP = ("sc_build", "sc_tool", "sc_report", "sc_fillet_check", "sc_trim_history", "sc_trim_tool", "sc_trim_stages", "sc_trim_stage_cos", "sc_cos", "sc_cos_input",
          "sc_cos_used", "sc_blend", "sc_sblend", "sc_corner", "sc_align", "sc_mirror_of", "sc_symm_of", "sc_refs",
-         "sc_handles", "sc_add", "sc_shell", "sc_history_pending", "sc_softmod", "sc_softmod_base", "sc_softmod_cv", "sc_rig", "sc_own_name")
+         "sc_handles", "sc_add", "sc_shell", "sc_history_pending", "sc_softmod", "sc_softmod_base", "sc_softmod_cv", "sc_rig", "sc_own_name",
+         "sc_hand", "sc_hand_made", "sc_hand_last", "sc_hand_gen", "sc_hand_own", "sc_hand_pre", "sc_hand_out")
 MAX_COPIES = 10000
 
 
@@ -1043,6 +1044,7 @@ def _placements_cached(spec):
 
 def update_copy(cp, spec):
     """History: the copy takes its original's CVs (and trims) again and its place in the array."""
+    from . import handchange, handmath
     from . import REPORT_KEY, is_surface, rebuild_display, surface_tuple
     from .curves import curve_tuple, is_sc_curve, rebuild_display as curve_display, write_curve
     from .degree_ui import write_surface
@@ -1058,8 +1060,15 @@ def update_copy(cp, spec):
         cp[REPORT_KEY] = "History: this copy is no longer part of the array"
         return
     want = M @ np.array(src.matrix_world, dtype=np.float64)
-    if is_surface(src) and is_surface(cp):
+    change, kept, by_hand = None, "", is_surface(src) and is_surface(cp)
+    if by_hand:
         S = surface_tuple(src)
+        T = (*S[:6], handmath.put(want, S[6]).tolist(), S[7])
+        T, change, kept = handchange.adapt(cp, T, spec)             # (what was changed on the copy by hand stays)
+        if change is not None:
+            if change["moved"] is not None:
+                want = change["moved"] @ want
+            S = (*T[:6], [tuple(p) for p in handmath.put(np.linalg.inv(want), T[6]).tolist()], T[7])
         same = S == surface_tuple(cp) and src.get(TRIM_KEY) == cp.get(TRIM_KEY)
     elif is_sc_curve(src) and is_sc_curve(cp):
         S = curve_tuple(src)
@@ -1081,8 +1090,10 @@ def update_copy(cp, spec):
     if np.abs(np.array(cp.matrix_world, dtype=np.float64) - want).max() > 1e-12 * size \
             or cp.parent is None and np.abs(np.array(cp.matrix_basis, dtype=np.float64) - want).max() > 1e-5 * size:
         cp.matrix_world = Matrix(want.tolist())
-    if REPORT_KEY in cp:
-        cp[REPORT_KEY] = ""
+    if by_hand:
+        handchange.note(cp, spec, change)
+    if REPORT_KEY in cp or kept:
+        cp[REPORT_KEY] = kept
 
 
 def _inputs(context):

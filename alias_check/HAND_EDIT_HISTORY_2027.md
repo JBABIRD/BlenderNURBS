@@ -1,6 +1,7 @@
 # A surface with construction history changed by hand: recorded in Alias 2027.1 (2026-12-26)
 
-Recorded only, nothing in Surfcore follows from it yet. Input: a Skin (tool Skin, Create History on) between two degree 3 curves, and a Surface Fillet of radius
+Surfcore does not do this, by the user's decision (2026-12-26): it asks nothing, keeps the history and puts the hand change on the surface again, adapted, whenever
+it is rebuilt (`handchange.py`, `handmath.py`). Input: a Skin (tool Skin, Create History on) between two degree 3 curves, and a Surface Fillet of radius
 10 mm between two surfaces (built over the script interface with history on). The picks and drags were posted mouse input, never a CV edit over the script interface.
 
 | built surface | picked | tool | Alias |

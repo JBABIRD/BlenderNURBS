@@ -8307,6 +8307,343 @@ def t_hand_edit_kept():
             bpy.data.objects.remove(o)
 
 
+def t_hand_changes_adapted():
+    """Hand changes on surfaces with history are kept and adapted when they are built again (user request 2026-12-26; Alias removes the history)."""
+    hc, st, ce, se = (sys.modules[M + "." + n] for n in ("handchange", "surftools", "curveedit", "surfedit"))
+    before = {o.name for o in bpy.data.objects}
+    at = lambda S, u, v: np.array(root.sc.surface_eval(S, [(u, v)])[0][0])
+
+    def cvs(o):
+        return np.array(root.surface_tuple(o, world=True)[6]) / k
+
+    def skin(tag, y=0.0, dy=0.0):
+        cs = [ce.new_curve(ctx, f"SMOKE_ha_{tag}{i}", (3, [0.0] * 4 + [1.0] * 4, [((9000 + 40 * j) * k, (y + 60 * i) * k, (12 * (j in (1, 2)) + dy * i) * k)
+                                                                                  for j in range(4)], None)) for i in range(3)]
+        ctx.view_layer.update()
+        there = {o.name for o in bpy.data.objects}
+        pick(cs)
+        bpy.ops.surfcore.skin()
+        ctx.view_layer.update()
+        return cs, next(o for o in bpy.data.objects if o.name not in there and "sc_surface" in o)
+
+    def shift(c, by, only=None):
+        """Curve CVs moved as by hand (mm)."""
+        d, kn, q, w = ce.world(c)
+        q = [tuple(np.array(p) + (np.array(by) * k if only is None or j in only else 0.0)) for j, p in enumerate(q)]
+        ce.replace_curve(c, (d, kn, q, w))
+        ctx.view_layer.update()
+
+    def hand(o, moves):
+        S = root.surface_tuple(o, world=True)
+        P = [tuple(p) for p in S[6]]
+        for (i, j), by in moves.items():
+            P[i * S[5] + j] = tuple(np.array(P[i * S[5] + j]) + np.array(by) * k)
+        se.replace_surface(o, (*S[:6], P, S[7]))
+        ctx.view_layer.update()
+
+    try:
+        # ---- one CV, a curve moved as a whole, changed, put back
+        cs, s = skin("a")
+        G = cvs(s)
+        n = root.surf_def(s)["nv"]
+        hand(s, {(1, 1): (0, 0, 9), (2, 1): (4, 0, 0)})
+        E = cvs(s)
+        for c in cs:
+            shift(c, (0, 0, 25))
+        X = cvs(s)
+        check("Hand changes: with all curves moved 25 mm the surface goes along with its change", np.abs(X - E - (0, 0, 25)).max() < 1e-4, np.abs(X - E - (0, 0, 25)).max())
+        for c in cs:
+            shift(c, (0, 0, -25))
+        shift(cs[1], (0, 0, 40))
+        X, said = cvs(s), s["sc_report"]
+        bpy.ops.object.select_all(action='DESELECT')
+        there = {o.name for o in bpy.data.objects}
+        pick(cs)
+        bpy.ops.surfcore.skin()
+        ctx.view_layer.update()
+        plain = next(o for o in bpy.data.objects if o.name not in there and "sc_surface" in o)
+        N = cvs(plain)
+        D = np.linalg.norm(X - N, axis=1)
+        touched = {1 * n + 1, 2 * n + 1}
+        check("   one curve changed: the two CVs keep 9 and 4 mm, every other CV is where the tool puts it",
+              abs(D[n + 1] - 9) < 0.5 and abs(D[2 * n + 1] - 4) < 0.5 and max(D[i] for i in range(len(D)) if i not in touched) < 1e-9, D.round(4).tolist())
+        check("   the report says so", "hand changes kept (2 CVs, up to 9" in said, repr(said))
+        for z in (-13.0, 8.0, -40.0 + 5.0):
+            shift(cs[1], (0, 0, z))
+        check("   the curve back after four changes: exactly the surface as changed by hand", np.abs(cvs(s) - E).max() < 1e-6, np.abs(cvs(s) - E).max())
+        # ---- changed again on top, then taken off
+        hand(s, {(1, 1): (0, 0, 3)})
+        shift(cs[0], (0, -20, 0))
+        shift(cs[0], (0, 20, 0))
+        F = E.copy()
+        F[n + 1, 2] += 3
+        check("   changed by hand a second time: both stay", np.abs(cvs(s) - F).max() < 1e-6, np.abs(cvs(s) - F).max())
+        pick([s])
+        r = bpy.ops.surfcore.remove_hand_changes()
+        ctx.view_layer.update()
+        check("   Remove Hand Changes: as the tool builds it, still with history", r == {'FINISHED'} and np.abs(cvs(s) - G).max() < 1e-9 and "sc_build" in s, np.abs(cvs(s) - G).max())
+        pick([s])
+        check("   a second time there is nothing to remove", bpy.ops.surfcore.remove_hand_changes() == {'CANCELLED'})
+
+        # ---- the whole surface moved; moved together with its curves
+        cs, s = skin("b", 400)
+        G = cvs(s)
+        s.location.z += 5 * k
+        ctx.view_layer.update()
+        shift(cs[1], (0, 0, 6), only=(1, 2))
+        X = cvs(s)
+        shift(cs[1], (0, 0, -6), only=(1, 2))
+        check("Hand changes: a surface moved 5 mm as a whole stays 5 mm off when a curve changes", np.abs(cvs(s) - G - (0, 0, 5)).max() < 1e-3
+              and np.abs(X - G - (0, 0, 5)).max() > 2, (np.abs(cvs(s) - G - (0, 0, 5)).max(), s["sc_report"]))
+        cs, s = skin("c", 800)
+        G = cvs(s)
+        hand(s, {(1, 1): (0, 0, 9)})
+        E = cvs(s)
+        for o in cs + [s]:
+            o.location.x += 70 * k
+        ctx.view_layer.update()
+        check("   moved together with its curves it is not moved twice", np.abs(cvs(s) - E - (70, 0, 0)).max() < 1e-3, np.abs(cvs(s) - E - (70, 0, 0)).max())
+        shift(cs[1], (0, 0, 10))
+        X = cvs(s)
+        shift(cs[1], (0, 0, -10))
+        check("   and follows afterwards", np.abs(X - cvs(s)).max() > 9.9 and np.abs(cvs(s) - E - (70, 0, 0)).max() < 1e-3 and "as a whole" not in s["sc_report"], (np.abs(cvs(s) - E - (70, 0, 0)).max(), s["sc_report"]))
+
+        # ---- the degree raised by hand, a CV moved in it
+        cs, s = skin("d", 1200)
+        S0 = root.surface_tuple(s, world=True)
+        se.replace_surface(s, root.sc.surface_change_degree(S0, "u", 5)[0])
+        ctx.view_layer.update()
+        hand(s, {(2, 1): (0, 0, 7)})
+        E = root.surface_tuple(s, world=True)
+        shift(cs[1], (0, 0, 10))
+        d, X = root.surf_def(s), root.surface_tuple(s, world=True)
+        shift(cs[1], (0, 0, -10))
+        F = root.surface_tuple(s, world=True)
+        off = max(np.linalg.norm(at(E, E[2][0] + (E[2][-1] - E[2][0]) * u, E[3][0] + (E[3][-1] - E[3][0]) * v)
+                                 - at(F, F[2][0] + (F[2][-1] - F[2][0]) * u, F[3][0] + (F[3][-1] - F[3][0]) * v)) for u in (0, .2, .5, .9) for v in (0, .3, .6, 1)) / k
+        check("Hand changes: degree raised to 5 and a CV moved: the surface keeps both", d["du"] == 5 and off < 1e-3
+              and np.abs(np.array(X[6]) - np.array(F[6])).max() > 9 * k, (d["du"], off))
+
+        # ---- undo, history deleted
+        cs, s = skin("e", 1600)
+        name = s.name
+        hand(s, {(1, 1): (0, 0, 9)})
+        pick([s])
+        bpy.ops.surfcore.delete_construction_history('EXEC_DEFAULT')
+        check("Hand changes: Delete Construction History takes the record away, the shape stays", not any(x.startswith("sc_hand") for x in s.keys()))
+    finally:
+        for o in [o for o in bpy.data.objects if o.name not in before]:
+            bpy.data.objects.remove(o)
+
+
+def t_hand_changes_tools():
+    """Hand changes on surfaces with history together with fillets, Align, Soft Proportional Modification, copies and new names (2026-12-26)."""
+    hc, hi, ce, se = (sys.modules[M + "." + n] for n in ("handchange", "history", "curveedit", "surfedit"))
+    before = {o.name for o in bpy.data.objects}
+
+    def cvs(o):
+        return np.array(root.surface_tuple(o, world=True)[6]) / k
+
+    def made(fn):
+        there = {o.name for o in bpy.data.objects}
+        fn()
+        ctx.view_layer.update()
+        return [o for o in bpy.data.objects if o.name not in there and "sc_surface" in o]
+
+    def hand(o, moves):
+        S = root.surface_tuple(o, world=True)
+        P = [tuple(p) for p in S[6]]
+        for i, by in moves.items():
+            P[i] = tuple(np.array(P[i]) + np.array(by) * k)
+        se.replace_surface(o, (*S[:6], P, S[7]))
+        ctx.view_layer.update()
+
+    def curve(name, y, z=0.0, n=4):
+        return ce.new_curve(ctx, "SMOKE_ht_" + name, (3, [0.0] * 4 + [1.0] * 4, [((9000 + 40 * j) * k, y * k, (z + 12 * (j in (1, 2))) * k) for j in range(n)], None))
+
+    def shift(c, z):
+        c.location.z += z * k
+        ctx.view_layer.update()
+
+    try:
+        # ---- a fillet: its contact edges stay on the inputs, another radius
+        X = 2000.0
+        a, b = (root.create_cage(n, (1, 1, [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 1.0, 1.0], 2, 2, [tuple(c * k for c in p) for p in P], None), [ctx.collection])
+                for n, P in (("SMOKE_ht_floor", [(x, y, 0) for x in (0, 100) for y in (X, X + 100)]),
+                             ("SMOKE_ht_wall", [(40, y, z) for y in (X, X + 100) for z in (-40, 60)])))
+        for o in (a, b):
+            root.rebuild_display(o)
+        ctx.view_layer.update()
+        pick([a, b])
+        f = made(lambda: bpy.ops.surfcore.surface_fillet(radius=10 * k))[0]
+        d = root.surf_def(f)
+        G = cvs(f)
+        g = G.reshape(d["nu"], d["nv"], 3)
+        long_u = np.ptp(g[:, 0, 1]) > np.ptp(g[0, :, 1])
+        i, j = (d["nu"] // 2, d["nv"] // 2)
+        m = i * d["nv"] + j
+        hand(f, {m: (-1, 0, -1)})
+        E = cvs(f)
+        shift(a, 5)
+        Q = cvs(f).reshape(d["nu"], d["nv"], 3)
+        ends = (Q[:, 0], Q[:, -1]) if long_u else (Q[0], Q[-1])
+        off = max(min(np.abs(e[:, 2] - 5).max(), np.abs(e[:, 0] - 40).max()) for e in ends)
+        check("Hand changes on a fillet: the floor moved, the contact edges stay on floor and wall, the change too", off < 1e-6 and "hand changes kept" in f["sc_report"]
+              and "sc_trim" in a, (off, f["sc_report"]))
+        shift(a, -5)
+        check("   back: as changed by hand", np.abs(cvs(f) - E).max() < 1e-5, np.abs(cvs(f) - E).max())
+
+        def radius(r):
+            hi.fill_options(ctx, f, hi.history_spec(f))
+            for it in ctx.window_manager.surfcore_history_options:
+                if it.key == "radius":
+                    it.length = r * k
+            bpy.ops.surfcore.history_edit('EXEC_DEFAULT', target=f.name)
+            ctx.view_layer.update()
+        was = json.loads(f["sc_build"])["radius"] / k
+        radius(1.6 * was)
+        r16 = min(np.linalg.norm(cvs(f) - G, axis=1).max(), np.linalg.norm(cvs(f)[::-1] - G, axis=1).max())
+        kept = f["sc_report"]
+        radius(was)
+        check("   the radius 1.6 times as large and back", r16 > 3 and "hand changes kept" in kept and np.abs(cvs(f) - E).max() < 1e-4, (r16, kept, np.abs(cvs(f) - E).max()))
+
+        # ---- Align: a built surface is the slave, changed by hand before and after it
+        cs = [curve(f"al{q}", 60.0 * q) for q in range(3)]
+        ctx.view_layer.update()
+        pick(cs)
+        s = made(lambda: bpy.ops.surfcore.skin())[0]
+        T = root.create_cage("SMOKE_ht_master", (3, 1, [0.0] * 4 + [1.0] * 4, [0.0, 0.0, 1.0, 1.0], 4, 2,
+                             [((9000 + 40 * q) * k, y * k, (12 * (q in (1, 2)) + 0.2 * (y + 60)) * k) for q in range(4) for y in (-60.0, -2.0)], None), [ctx.collection])
+        root.rebuild_display(T)
+        ctx.view_layer.update()
+        se.replace_surface(s, root.sc.surface_change_degree(root.surface_tuple(s, world=True), "v", 5)[0])     # (six rows across, two of them Align's)
+        ctx.view_layer.update()
+        pick([s, T])
+        ctx.view_layer.objects.active = T
+        r = bpy.ops.surfcore.align('EXEC_DEFAULT', continuity="G1", live=True)
+        ctx.view_layer.update()
+        d = root.surf_def(s)
+        A0, lv = cvs(s), s["sc_report"][:2]
+        hand(s, {d["nv"] + 3: (0, 0, 6)})
+        A1 = cvs(s)
+        n1 = int((np.linalg.norm(A1 - A0, axis=1) > 1e-6).sum())
+        far = 0.0
+        for z in (10, -4, -6):
+            shift(cs[1], z)
+            far = max(far, np.abs(cvs(s) - A1).max())
+            lv += s["sc_report"][:2]
+        A2 = cvs(s)
+        check("Hand changes under Align: a CV moved, a curve changed three times and back: aligned as before, the CV still 6 mm up",
+              r == {'FINISHED'} and "sc_align" in s and n1 == 1 and far > 9 and lv == "G1" * 4 and np.abs(A2 - A1).max() < 1e-4, (r, n1, far, lv, np.abs(A2 - A1).max(), s["sc_report"]))
+        shift(T, 3)
+        shift(T, -3)
+        check("   the master moved and back", np.abs(cvs(s) - A1).max() < 1e-4, np.abs(cvs(s) - A1).max())
+
+        # ---- Soft Proportional Modification on it, a hand change, a curve changed and back
+        cs = [curve(f"so{q}", 400 + 60.0 * q) for q in range(3)]
+        ctx.view_layer.update()
+        pick(cs)
+        s = made(lambda: bpy.ops.surfcore.skin())[0]
+        G = cvs(s)
+        n = root.surf_def(s)["nv"]
+        hand(s, {n + 1: (0, 0, 4)})
+        r = bpy.ops.surfcore.soft_mod('EXEC_DEFAULT', active=json.dumps({s.name: [2 * n + 1]}), passive=json.dumps({s.name: [n + 1]}), move=(0, 0, 8 * k), create_history=True)
+        ctx.view_layer.update()
+        B = cvs(s)
+        hand(s, {2 * n + 1: (0, 0, 2)})
+        C = cvs(s)
+        for z in (15, -15):
+            shift(cs[1], z)
+        check("Hand changes with Soft Proportional Modification: both stay, neither twice", r == {'FINISHED'} and np.abs(B - G).max() > 7.9
+              and np.abs(cvs(s) - C).max() < 0.02 and "sc_softmod" in s, (r, np.abs(cvs(s) - C).max()))
+
+        # ---- copies and names
+        cs = [curve(f"co{q}", 800 + 60.0 * q) for q in range(2)]
+        ctx.view_layer.update()
+        pick(cs)
+        s = made(lambda: bpy.ops.surfcore.skin())[0]
+        n = root.surf_def(s)["nv"]
+        hand(s, {n: (0, 0, 5)})
+        E = cvs(s)
+        cs[0].name, s.name = "SMOKE_ht_other", "SMOKE_ht_skin"
+        ctx.view_layer.update()
+        shift(cs[1], 12)
+        shift(cs[1], -12)
+        check("Hand changes: after new names for a curve and the surface", np.abs(cvs(s) - E).max() < 1e-4, np.abs(cvs(s) - E).max())
+        pick([*cs, s, root.display_child(s)])
+        two = made(lambda: bpy.ops.object.duplicate())
+        if two:
+            t = two[0]
+            src = [bpy.data.objects[x] for x in json.loads(t["sc_build"])["curves"]] if "sc_build" in t else []
+            for o in src:
+                shift(o, 20)
+            check("   copied together with its curves: the copy follows its own, with the change", bool(src) and not set(src) & set(cs)
+                  and np.abs(cvs(t) - E - (0, 0, 20)).max() < 1e-3 and np.abs(cvs(s) - E).max() < 1e-4, np.abs(cvs(t) - E - (0, 0, 20)).max())
+        else:
+            check("   copied together with its curves", False, "no copy")
+
+        # ---- copies of an array: one with a CV moved, one moved as a whole; the original changed and moved
+        o = _qe_plate("ht_a", [(0, 11500, 0), (0, 11505, 0), (5, 11500, 0), (5, 11505, 0)])
+        pick([o])
+        cp = made(lambda: bpy.ops.surfcore.array_tool('EXEC_DEFAULT', number_1=4, number_2=1, spacing_1=10 * k))
+        cp.sort(key=lambda c: cvs(c)[0, 0])
+        G = [cvs(c) for c in cp]
+        hand(cp[0], {3: (0, 0, 1)})
+        cp[1].location.y += 7 * k
+        ctx.view_layer.update()
+        hand(o, {0: (0, 0, 2)})
+        shift(o, 3)
+        want = [g + (0, 0, 3) for g in G]
+        for w in want:
+            w[0, 2] += 2
+        want[0][3, 2] += 1
+        want[1][:, 1] += 7
+        far = [float(np.abs(cvs(c) - w).max()) for c, w in zip(cp, want)]
+        check("Hand changes on copies of an array: a CV and a whole copy moved, the original changed and moved", len(cp) == 3 and max(far) < 0.05, (len(cp), far))
+        shift(o, -3)
+        hand(o, {0: (0, 0, -2)})
+        want = [g.copy() for g in G]
+        want[0][3, 2] += 1
+        want[1][:, 1] += 7
+        far = [float(np.abs(cvs(c) - w).max()) for c, w in zip(cp, want)]
+        check("   and back", max(far) < 1e-3, far)
+
+        # ---- a seam of Stitch And Seam: a CV moved; the curve moved and back, the surface, the whole group; the change taken off
+        F = _qe_plate("ht_f", [(0, 11800, 0), (0, 11900, 0), (100, 11800, 0), (100, 11900, 0)])
+        c = mk("ht_c", [(0, 11850, 0), (100, 11850, 0)], 1)
+        pick([c, F])
+        bpy.ops.surfcore.stitch_seam('EXEC_DEFAULT')
+        ctx.view_layer.update()
+        g = next(q for q in bpy.data.objects if "sc_stitch" in q and q.name not in before)
+        s = next(q for q in g.children if str(q.get("sc_piece", "")) == "seam/0")
+        d, G = root.surf_def(s), cvs(s)
+        i = (d["nu"] // 2) * d["nv"] + d["nv"] // 2
+        hand(s, {i: (0, 0, 2)})
+        E = cvs(s)
+        c.location.y += 5 * k
+        ctx.view_layer.update()
+        X = cvs(s)
+        c.location.y -= 5 * k
+        ctx.view_layer.update()
+        up = X[i, 2] - np.delete(X[d["nv"] * (d["nu"] // 2):d["nv"] * (d["nu"] // 2) + d["nv"]], d["nv"] // 2, 0)[:, 2].max()
+        check("Hand changes on a seam of Stitch And Seam: the curve moved by 5 mm, the seam with it, its CV still up; back",
+              abs(X[i, 1] - E[i, 1] - 5) < 0.01 and up > 0.5 and np.abs(cvs(s) - E).max() < 1e-3, (X[i] - E[i], up, np.abs(cvs(s) - E).max(), s.get("sc_report")))
+        g.location.z += 4 * k
+        ctx.view_layer.update()
+        c.location.y += 1 * k
+        ctx.view_layer.update()
+        c.location.y -= 1 * k
+        ctx.view_layer.update()
+        check("   the group moved: at the next change the seam lies on its surface again, with the change", np.abs(cvs(s) - E).max() < 1e-3, np.abs(cvs(s) - E).max())
+        pick([s])
+        r = bpy.ops.surfcore.remove_hand_changes()
+        ctx.view_layer.update()
+        check("   Remove Hand Changes", r == {'FINISHED'} and np.abs(cvs(s) - G).max() < 1e-3, (r, np.abs(cvs(s) - G).max()))
+    finally:
+        for o in [o for o in bpy.data.objects if o.name not in before]:
+            bpy.data.objects.remove(o)
+
+
 def t_plane_arrows_perspective():
     """The arrows of Dynamic Section and of the construction plane in a perspective view (2026-12-26): the arrow stays under the mouse, also where
     the axis runs away from the viewer (it lagged: the mouse's way was measured at the arrow's own depth, not where the plane goes)."""
@@ -8534,7 +8871,8 @@ def t_join_tiny():
 
 def t_history_middle():
     """What is built from a changed surface and has something built from it in turn, reported as changed together with it (both picked and scaled
-    about their own pivots, or both back after an undo): it is built again as well. v0.473.0 left it as it was then."""
+    about their own pivots, or both back after an undo): it is built again as well. v0.473.0 left it as it was then. An offset moved by hand stays
+    moved by that (2026-12-26, handchange.py); scaled together with its surface it is not scaled twice."""
     X = 9500.0
     a, b = (mk("hm_line", [(X + 40 * i, y, z) for i in range(3)], 2) for y, z in ((0.0, 0.0), (50.0, 10.0)))
     have = {o.name for o in bpy.data.objects}
@@ -8554,23 +8892,23 @@ def t_history_middle():
         out.append(made())
     first, second = out[1:]
 
-    def right(what):
+    def right(what, up=0.0):
         ctx.view_layer.update()
         far = []
-        for o, src in ((first, base), (second, first)):
+        for o, src, z in ((first, base, up), (second, first, 0.0)):
             S = root.surface_tuple(src, world=True)
-            far += [sc.surface_closest(S, tuple(p))[2] / k for p in np.array(root.surface_tuple(o, world=True)[6])]
+            far += [sc.surface_closest(S, tuple(p))[2] / k for p in np.array(root.surface_tuple(o, world=True)[6]) - (0, 0, z * k)]
         check(what, max(abs(f - 5) for f in far) < 0.02, (min(far), max(far)))
     right("History: an offset of an offset: each 5 mm from its surface")
     base.location.z += 8 * k
     first.location.z += 3 * k
-    right("   the surface and the first offset moved by different ways at once: the same")
+    right("   the surface and the first offset moved by different ways at once: the same, the offset with its own 3 mm", 3.0)
     for o in (base, first):
         o.scale = (1.3, 1.3, 1.3)
-    right("   both scaled about their own pivots: the same")
+    right("   both scaled about their own pivots: the same", 3.0)
     for o in out:
         o.location.y += 6 * k
-    right("   all moved together: the same")
+    right("   all moved together: the same", 3.0)
 
 
 def t_name_table():
@@ -8893,7 +9231,9 @@ def t_hand_moved_cvs():
         c.scale.x = 2.0
         ctx.view_layer.update()
         w = [np.ptp([p[0] for p in root.surface_tuple(o, world=True)[6]]) / k for o in (s, f)]
-        check("   the curve scaled: both follow", max(abs(x - 180) for x in w) < 1e-3 and max(abs(y(s) - a[0]), abs(y(f) - a[1])) < 1e-3, (w, y(s), y(f), a))
+        # (moved 2 x 4 mm by hand before: that stays since the hand changes are adapted, handchange.py)
+        check("   the curve scaled: both follow, the surface with its 8 mm", max(abs(x - 180) for x in w) < 1e-3
+              and max(abs(y(s) - a[0] - 8), abs(y(f) - a[1] - 8)) < 1e-3, (w, y(s), y(f), a))
     finally:
         if ctx.mode != 'OBJECT':
             bpy.ops.object.mode_set(mode='OBJECT')
@@ -55318,6 +55658,8 @@ for name, fn in (               # (one check a line: lines of several working co
     ("FDesign refused", t_fdesign_refused),
     ("History: changed by hand", t_hand_edit_kept),
     ("History: CVs moved by hand", t_hand_moved_cvs),
+    ("History: hand changes adapted", t_hand_changes_adapted),
+    ("History: hand changes and other tools", t_hand_changes_tools),
     ("Mesh tools", t_mesh_tools),
     ("Bevel", t_bevel),
     ("Variable fillet", t_variable_fillet),

@@ -166,8 +166,9 @@ def steps():
         root.set_controls(obj(n), False)
         yield 0.3
         ok(same("rise", home["rise"]) and same("skin", home["skin"]), f"controls of {n} hidden again: the same")
-    # a real change of the curve builds both again
+    # a real change of the curve builds both again, the change made by hand on them
     obj("foot").location.y += 0.01
     yield 0.5
-    P = np.array(fresh["rise"][6]) + (0, 0.01, 0)
-    ok(same("rise", P), "a real change of the curve: the surface is built again", np.ptp(cvs("rise"), axis=0).round(4).tolist())
+    P = home["rise"] + (0, 0.01, 0)
+    ok(same("rise", P), "a real change of the curve: the surface goes with it, with the change made by hand (handchange.py)", np.ptp(cvs("rise"), axis=0).round(4).tolist(),
+       float(np.abs(cvs("rise") - P).max()) if cvs("rise").shape == P.shape else "other CVs")

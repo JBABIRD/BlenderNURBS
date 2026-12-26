@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "surfcore_surfacing"
-version = "0.478.0"
+version = "0.479.0"
 name = "Surfcore Surfacing"
 tagline = "Class-A NURBS surfacing in the style of Alias"
 maintainer = "surfcore contributors"

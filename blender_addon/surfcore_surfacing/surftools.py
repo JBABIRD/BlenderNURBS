@@ -14,7 +14,7 @@ import math
 import re
 
 import bpy
-from . import filletcheck
+from . import filletcheck, handchange
 from .chainrun import chain_props, draw_props
 from .filletflow import FlowOptions, core_args, for_core
 from .borders import scene_ray_cast      # also meets surfaces drawn as their border
@@ -4212,13 +4212,17 @@ def make_or_update(ob, spec, name, collections):
     if not np.isfinite(np.asarray(surf[6], dtype=np.float64)).all():       # (else an object that no tool can read stays behind)
         raise ValueError("no surface found for these inputs")
     loops = res[2] if len(res) > 2 else None
+    change = None
     if ob is None:
         ob = create_cage(name, surf, collections)
     else:
-        local = (*surf[:6], to_local(ob, surf[6]), surf[7])
         if ob.mode == 'EDIT':
             return ob
-        write_surface(ob, local)
+        surf, change, kept = handchange.adapt(ob, surf, spec)       # what was changed on it by hand stays
+        write_surface(ob, (*surf[:6], to_local(ob, surf[6]), surf[7]))
+        note = "; ".join(x for x in (note, kept) if x)
+    handchange.note(ob, spec, change)
+    if updating:
         _soft_again(ob)
     ob[BUILD_KEY] = json.dumps(spec)
     ob[REPORT_KEY] = note
@@ -4358,7 +4362,7 @@ def _shape(ob):
         return _number((tuple(x for r in ob.matrix_world for x in r), _own_curve(ob.data), repr(sorted(keys_of(ob).items(), key=str))))
     return _number((tuple(x for r in ob.matrix_world for x in r), cvs,
                     *(f"{k}={v!r}" for k, v in sorted(keys_of(ob).items())
-                      if k not in ("sc_controls", "sc_report", "sc_own_name", "sc_comment") and not (cvs and k == CV_KEY))))
+                      if k not in ("sc_controls", "sc_report", "sc_own_name", "sc_comment", *handchange.KEYS) and not (cvs and k == CV_KEY))))
 
 
 def _number(parts):
@@ -4466,6 +4470,7 @@ def after_undo(have):
                         t.update_tag()
         links += [o[key] for key in keys if isinstance(o.get(key), str)]
     links, edit = set(_QUOTED_NAMES.findall("\n".join(links))), bpy.context.mode != 'OBJECT'
+    handchange.met(with_keys(handchange.LINKED), seams=True)
     _in_edit.clear()
     out = []
     for n in sorted(names_in_use() & set(bpy.data.objects.keys())):        # (its strings are names, options, letters)
@@ -4493,6 +4498,7 @@ def first_met(obs):
     if not new:
         return
     _met.update(o.session_uid for o in new)
+    handchange.met(new)
     told, names = {o.name for o in obs}, set()
     for o in new:
         try:
@@ -4507,6 +4513,7 @@ def first_met(obs):
 def first_marks(obs):
     """Objects with a history as they are when they are met first, in a file just opened or just made by their tool."""
     shapes = {}
+    handchange.met(obs)
     for o in obs:
         if BUILD_KEY in o and BUILT_FROM not in o:
             _first[o.session_uid] = _mark_of(o, shapes)

@@ -1423,7 +1423,7 @@ def _realize(context, spec, crvs, so, group, others, reuse, progress):
     Primary): the group with the seam surfaces and the stitch shells, the strip trimmed out of the surfaces (Automatic)
     or curves on surface at its edges. reuse: the pieces of the build before (_outputs), filled again as far as they
     go. (group, made objects, notes)"""
-    from . import create_cage, fresh_displays, rebuild_display, sc
+    from . import REPORT_KEY, create_cage, fresh_displays, handchange, rebuild_display, sc
     from .importing import GROUP_KEY, TRIM_KEY, _parent
     from .nametable import objects_by_name
     from .surftools import curve_world
@@ -1451,16 +1451,26 @@ def _realize(context, spec, crvs, so, group, others, reuse, progress):
     linked = {o.as_pointer() for c in [*bpy.data.collections, *(x.collection for x in bpy.data.scenes)] for o in c.objects} if old else ()
 
     count = {}
+    of = handchange.seam_spec(group, spec)
 
     def cage(name, surf, to):
+        change = None
         if old.get(name):
             ob = old[name].pop(0)
+            if name in ("seam", "seam#2"):       # (what was changed on a seam by hand stays)
+                surf, change, kept = handchange.adapt(ob, surf, of)
+                if kept:
+                    ob[REPORT_KEY] = kept
+                elif str(ob.get(REPORT_KEY, "")).startswith("hand changes"):
+                    del ob[REPORT_KEY]
             _refill(ob, surf, [] if ob.as_pointer() in linked else to, group)
         else:
             _recount[0] = _recount[0] or reuse is not None
             ob = create_cage(name, surf, to)
         ob[PIECE_KEY] = f"{name}/{count.setdefault(name, 0)}"
         count[name] += 1
+        if name in ("seam", "seam#2"):
+            handchange.note(ob, of, change, np.eye(4))
         return ob
 
     def add(ob, loops=None, shown=None):

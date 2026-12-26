@@ -64,7 +64,7 @@ from . import navigate
 from . import zebra as zebra_shade
 from . import accelsurf, angdev, ballcorner, bendman, blendedit, cornerblend, cos, curveedit, diagnose, edges, editpoints, evaluate, fflange, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, refmove, shellbool, sketch, srfsubdiv, stitchseam, subdalign, subdsettle, subdsurf, filletradius, profileman, varoffman, twistman, latticerig, transformerrig, rigmask, conformrig, surfedit, symfillet, transformcv, trimtool, tuboffset, units
 from . import fdesign, featuremod, featman, gextrap, objoffset, trimedge, objeditor, objeditman
-from . import softmod, symmodel, wrapcv, conformman, rigrecord, tubeman, draftman
+from . import handchange, softmod, symmodel, wrapcv, conformman, rigrecord, tubeman, draftman
 from . import planeman
 from . import vecman
 from . import keepsafe, renames
@@ -624,14 +624,16 @@ def do_align(slave, master, master_edge, slave_edge, level, tangent_scale):
     """Run Align in world space and write the slave cage. Returns (moved, betas, far)."""
     from .surfedit import polynomial_surface
     m = polynomial_surface(surface_tuple(master, world=True))
-    s = surface_tuple(slave, world=True)
+    s, was = surface_tuple(slave, world=True), surface_tuple(slave)
     new, betas, far = sc.align_surface(m, master_edge, s, slave_edge, level, tangent_scale)
     if tuple(new[:2]) != tuple(s[:2]) or new[4:6] != s[4:6] or list(new[2]) != list(s[2]) or list(new[3]) != list(s[3]):
         # Align made the boundary compatible (degree raised, knots inserted, as Alias): a new structure
         from .degree_ui import write_surface
         write_surface(slave, (*new[:6], to_local(slave, new[6]), new[7]))
+        handchange.aligned(slave, was)
         return True, betas, far
     moved = set_cage_points(slave, to_local(slave, new[6]))
+    handchange.aligned(slave, was)
     return moved, betas, far
 
 
@@ -686,7 +688,9 @@ def do_align_alias(slave, master, link):
                                                    data=data, trims=loops, refine_tol=link.get("refine_tol", 0.0), **o)
     link["before"] = [S[0], S[1], list(S[2]), list(S[3]), S[4], S[5], [list(p) for p in to_local(slave, S[6])],
                       None if S[7] is None else list(S[7])]
+    was = surface_tuple(slave)
     _write_aligned(slave, surface_tuple(slave, True), new)
+    handchange.aligned(slave, was)
     link["made"] = [list(p) for p in surface_tuple(slave, False)[6]]
     return betas, far, contact, gap
 
@@ -829,11 +833,15 @@ def do_align_face(slave, master, spec):
     new, betas, far, contact, gap = sc.align_surface_face(
         polynomial_surface(M), kind, S, spec["slave_edge"], spec["level"], spec.get("tangent_scale", 1.0), data,
         list(spec.get("dir", (0.0, 0.0, -1.0))), loops, spec.get("refine_tol", 0.0))
+    was = surface_tuple(slave)
     if tuple(new[:2]) != tuple(S[:2]) or new[4:6] != S[4:6] or list(new[2]) != list(S[2]) or list(new[3]) != list(S[3]):
         from .degree_ui import write_surface
         write_surface(slave, (*new[:6], to_local(slave, new[6]), new[7]))
+        handchange.aligned(slave, was)
         return True, betas, far, contact, gap
-    return set_cage_points(slave, to_local(slave, new[6])), betas, far, contact, gap
+    moved = set_cage_points(slave, to_local(slave, new[6]))
+    handchange.aligned(slave, was)
+    return moved, betas, far, contact, gap
 
 
 def check_face(slave, master, slave_edge, scene):
@@ -1278,7 +1286,11 @@ def make_or_update_sblend(ob, link):
         res = _sblend_joined(res, link)
     if ob is None:
         ob = create_cage("Blend Surface", res, a.users_collection)
+        handchange.note(ob, link)
     else:
+        res, change, kept = handchange.adapt(ob, res, link)
+        if kept:
+            notes = [*notes, kept]
         d = surf_def(ob)
         same_knots = (len(d["ku"]), len(d["kv"])) == (len(res[2]), len(res[3])) and all(
             abs(x - y) <= 1e-12 for x, y in zip(list(d["ku"]) + list(d["kv"]), list(res[2]) + list(res[3])))
@@ -1295,6 +1307,7 @@ def make_or_update_sblend(ob, link):
                 set_controls(ob, False)
         else:
             set_cage_points(ob, to_local(ob, res[6]))
+        handchange.note(ob, link, change)
     ob[SBLEND_KEY] = json.dumps(link)
     sc_ = bpy.context.scene
     tol = (sc_.surfcore_tol_position, sc_.surfcore_tol_angle, sc_.surfcore_tol_curv / 100.0)
@@ -1332,10 +1345,16 @@ def make_or_update_corner(blend_names, quads=None, collections=None):
         quads = []
         for k in range(3):
             quads.append(create_cage(f"Corner {k}", sc.bezier_surface(corner.CV, corner.CV, pts[k]), collections))
+            handchange.note(quads[-1], {"blends": list(blend_names)})
     else:
         quads = sorted(quads, key=lambda o: json.loads(o[CORNER_KEY])["k"])
         for k, q in enumerate(quads):
-            set_cage_points(q, to_local(q, pts[k]))
+            S, change, kept = handchange.adapt(q, sc.bezier_surface(corner.CV, corner.CV, pts[k]), {"blends": list(blend_names)})
+            if len(S[6]) == len(cage_points(q)):
+                set_cage_points(q, to_local(q, S[6]))
+            else:
+                degree_ui.write_surface(q, (*S[:6], to_local(q, S[6]), S[7]))
+            handchange.note(q, {"blends": list(blend_names)}, change)
     sc_ = bpy.context.scene
     tol = (sc_.surfcore_tol_position, sc_.surfcore_tol_angle, sc_.surfcore_tol_curv / 100.0)
     QT = [surface_tuple(q, True) for q in quads]
@@ -1993,7 +2012,7 @@ def follow(curves, surfaces, used, built=()):
         touched = []
         for n in surfaces:
             try:
-                if first or n in used:
+                if first or n in used or LINK_KEY in object_named(n):
                     refresh(object_named(n), used=used, touched=touched)
             except Exception as e:
                 print(f"surfcore: update of {n!r} failed: {e!r}")
@@ -2009,7 +2028,8 @@ def follow(curves, surfaces, used, built=()):
             built = list(built) + surftools.update_builds_using(names) if names else list(built)
         except Exception as e:
             print(f"surfcore: history of {names} failed: {e!r}")
-        obs = [object_named(n) for n in dict.fromkeys(built) if n in used and again("> " + n)]
+        # (a built surface with a live Align is aligned again, also when nothing is built from it: it lost that until 2026-12-26)
+        obs = [o for n in dict.fromkeys(built) if (o := object_named(n)) is not None and (n in used or LINK_KEY in o) and again("> " + n)]
         surfaces, curves = [o.name for o in obs if is_surface(o)], [o.name for o in obs if o is not None and is_curve(o)]
         first, built = False, ()
         if not surfaces and not curves:
@@ -2842,6 +2862,8 @@ class SURFCORE_PT_panel(bpy.types.Panel):
                 box.label(text=f"Live Align {link['level']} to {link['master']}", icon='LINKED')
             if REPORT_KEY in ob:
                 box.label(text=ob[REPORT_KEY])
+            if handchange.kept(ob):
+                box.operator("surfcore.remove_hand_changes", icon='LOOP_BACK')
         row = lay.row(align=True)
         row.operator("surfcore.import_iges", text="Import IGES / STEP", icon='IMPORT')
         row.operator("surfcore.export_iges", text="Export IGES", icon='EXPORT')
@@ -2970,6 +2992,7 @@ def register():
     editpoints.register()
     transformcv.register()
     softmod.register()
+    handchange.register()
     place.register()
     refmove.register()
     arrays.register()
@@ -3131,6 +3154,7 @@ def unregister():
     arrays.unregister()
     refmove.unregister()
     place.unregister()
+    handchange.unregister()
     softmod.unregister()
     transformcv.unregister()
     editpoints.unregister()
