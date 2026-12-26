@@ -51,8 +51,8 @@ Surfcore v0.306.0 (accelsurf.py, the same rule: geometric spacing, curvature lif
 edge's degree and knots along, end stations slid until O is on the surface, the side into the surface on an edge):
 the flat cases with f >= 1 exact (1e-6), the curved plate's 16 CVs within 0.0057 mm (CV 2's place along the
 tangent: Alias 19.99358, Surfcore D = 19.99931; rule not found). Not matched: Form Factor below 1. Not built: Flow
-Control, Bezier, Surface Type, Short Edge Tolerance; Surfcore needs a curve (an edge is picked as a duplicated
-curve).
+Control, Bezier, Surface Type, Short Edge Tolerance. (Since 2026-12-26 edges are picked themselves with Pick > Edge,
+natural and trim edges.)
 
 ## Form Factor below 1 (2026-12-13, more runs on the flat plate, G2, f 0.5, Length 20)
 

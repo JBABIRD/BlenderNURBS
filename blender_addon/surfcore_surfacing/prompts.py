@@ -63,7 +63,7 @@ NEEDS = {
     "surfcore.symmetric_fillet": (0, 1, False, "a fillet against the mirror image across the symmetry plane",
                                   "pick the surface(s) running into the symmetry plane; Enter: build"),
     "surfcore.set_planar": (1, 0, False, "a trimmed plane bounded by closed planar curves",
-                            "pick the boundary curves (outer and holes)"),
+                            "pick the boundary curves (outer and holes), or surface edges with Pick > Edge"),
     "surfcore.revolve": (1, 0, False, "the curve turned about an axis through its pivot", "pick the profile curve(s)"),
     "surfcore.skin": (2, 0, False, "surfaces through curves", "pick 2 or more curves in order (or surface edges with Pick > Edge)"),
     "surfcore.rail": (2, 0, False, "generation curve(s) swept along one or two rails",
@@ -79,7 +79,7 @@ NEEDS = {
     "surfcore.profile_blend": (1, 2, False, "a blend between two surfaces shaped by profile curves",
                                "pick the two surfaces (or their edges with Pick > Edge) and one or more profile curves"),
     "surfcore.symmetric_fillet_line": (1, 1, False, "a fillet along a tangent line on one surface, matching a second surface",
-                                       "pick the tangent line (curve on surface) and the second surface"),
+                                       "pick the tangent line (curve on surface, or a surface edge with Pick > Edge) and the second surface"),
     "surfcore.panel_gap": (1, 0, False, "a gap along a curve on a surface, with fillets and flanges on both sides",
                            "pick the curve on the surface (and the surface)"),
     "surfcore.bridge_fillet": (0, 3, True, "a round tangent to three surfaces (its radius follows from them)",
@@ -89,7 +89,7 @@ NEEDS = {
                         "pick the curve on the surface, then the surface"),
     "surfcore.accelerated_surface": (1, 0, False, "a surface leaving a curve on a surface (tangent / curvature "
                                                   "continuous), out to a length across it and a height above it",
-                                     "pick the curve(s) on surface"),
+                                     "pick the curve(s) on surface, or surface edges with Pick > Edge"),
     "surfcore.fillet_flange": (1, 0, False, "a fillet leaving a curve on a surface, turning over the sweep angle, "
                                             "then a straight flange (two surfaces)",
                                "pick the curve(s) on surface, or surface edges with Pick > Edge"),
@@ -211,7 +211,7 @@ PICKS = {
                                   "source reference, Space; the target references, Space"),
     "surfcore.geometry_mapping": (lambda c, s, m, p: s >= 1 and c >= 1, "curves mapped onto a surface",
                                   "pick the surface and the curves to map onto it"),
-    "surfcore.bevel": (lambda c, s, m, p: c >= 1, "a solid with bevelled edges from planar curves", "pick planar curves"),
+    "surfcore.bevel": (lambda c, s, m, p: c >= 1, "a solid with bevelled edges from planar curves", "pick planar curves, or surface edges with Pick > Edge"),
     "surfcore.twist_rig": (lambda c, s, m, p: c >= 1 and c + s >= 2, "geometry twisted round an axis",
                            "pick the surfaces and curves to twist, then the axis curve"),
     "surfcore.bend_rig": (lambda c, s, m, p: c >= 1 and c + s >= 2, "geometry bent along a curve",
@@ -329,6 +329,7 @@ def need_of(op):
 EDGE_TOOLS = {"surfcore.draft", "surfcore.multi_blend", "surfcore.rail", "surfcore.curve_duplicate", "surfcore.square",
               "surfcore.mesh_project_curve", "surfcore.mesh_project_normal", "surfcore.skin", "surfcore.angular_deviation",
               "surfcore.fillet_flange", "surfcore.tube_flange", "surfcore.subdiv_align_surface",
+              "surfcore.accelerated_surface", "surfcore.symmetric_fillet_line", "surfcore.set_planar", "surfcore.bevel",
               "surfcore.transformer_rig_constraint", "surfcore.transformer_rig_remove"}          # tools that also take picked surface edges as curves
 EDGE_SIDES = {"surfcore.blend_surface", "surfcore.profile_blend"}       # tools that take a picked edge for its surface
 

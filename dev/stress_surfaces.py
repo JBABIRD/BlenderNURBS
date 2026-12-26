@@ -354,7 +354,7 @@ def skin_family():
             A = new(f"sk_{a}", fam[a], s)
             Bc = fam[b]
             B = new(f"sk_{b}_2", (Bc[0], Bc[1], [(p[0], p[1] + 60, p[2] + 5) for p in Bc[2]], Bc[3]), s)
-            for opts in ({}, {"explicit_control": True, "deg_u": 5, "deg_v": 1}):
+            for opts in ({}, {"explicit_control": True, "explicit_spans": False, "deg_u": 5, "deg_v": 1}):
                 r, made = call(ops.skin, [A, B], **opts)
                 tag = f"Skin {a} -> {b} at {100 * s:g} mm {opts}"
                 if r != {'FINISHED'} or len(made) != 1:

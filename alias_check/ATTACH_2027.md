@@ -59,3 +59,16 @@ gives the same CVs and knots (smoke test).
 Picked at v = 0.5 on both edges (the middle) Alias reversed B in v and the connecting span twisted (rows 4 / 5 from
 A's (90, 0) to B's (110, 90)): the pick points decide the orientation and the middle is ambiguous. Surfcore orients by
 the edges' corners (the untwisted result).
+
+## Alias 2027.1, 2026-12-26: other degrees, weights, picks, surfaces
+
+Units mm. Built in `curveedit.py` (`attach_curves`) and `surfedit.py` (`attach_surfaces`); check "Extend and Attach, Alias 2027.1".
+
+- Curves of degree 1, 3, 4, 5, 6: as built before. Degree 2: the last two CVs of a and the first two of b become the midpoints (a[-2], E) and (E, b[1]).
+- Rational: the rule works on homogeneous CVs (test: E = (596.66667, 368.33333), w 1.5). Alias multiplies E by its weight twice at degree 2 with end
+  weights other than 1; that quirk is not copied.
+- Different degrees: the lower one is raised as Bezier pieces (full inner knots). The ends nearer to the two picks are joined. Uneven spans are not scaled.
+- Surfaces: Bias .3 (the row at 633 = .3 x 570 + .7 x 660); Insert Spans with Position .2 (knots 0 0 0 1.6 2 2.4 4 4 4, 7 rows); across the joint each surface's
+  knots run over as many units as it has spans; along the edge the knots are normalised to 0 .. 1 and united, degrees raised (3 x 3 with 5 x 2 gives
+  5 x 3). Exact in Surfcore now (before: other degrees or CV counts were refused, parameters not scaled).
+- Not measured: Chain Select, Connect for uneven surfaces, picked edges for surfaces (Surfcore joins the closest edges).

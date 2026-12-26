@@ -139,8 +139,8 @@ def edge_at(context, mouse, isoparms=False, edges=True, trims=False):
                     best, best_d = (ob.name, e), d
         if not edges or trims and "sc_trim" not in ob:
             continue
-        trims = trimedge.stretches(ob, S)               # a trimmed surface: what the trims leave of its edges, and theirs
-        for e, line in ([(e, sc.surface_eval(S, trimedge.polyline(uv, 25))[0]) for e, uv in trims] if trims else
+        cut = trimedge.stretches(ob, S)                 # a trimmed surface: what the trims leave of its edges, and theirs
+        for e, line in ([(e, sc.surface_eval(S, trimedge.polyline(uv, 25))[0]) for e, uv in cut] if cut else
                         [(e, edge_points(S, e, 25)) for e in EDGES]):
             pts = [view3d_utils.location_3d_to_region_2d(region, rv3d, Vector(p)) for p in line]
             for a, b in zip(pts, pts[1:]):

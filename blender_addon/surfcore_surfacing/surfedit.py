@@ -2176,7 +2176,9 @@ def surface_extend_linear(S, edge, length):
     """Alias' Extend Type Linear for a surface (alias_check/EXTEND_2027.md): a new straight span across the edge
     after a full-multiplicity knot at the old end; every CV row goes on along its own end tangent D_j by h D_j with
     one h for all rows, length / the mean of |D_j| over the rows (CVs at equal steps), and the new span's parameter
-    length is length / |D_0| (the first row's corner). Two Alias results matched exactly."""
+    length is length / |D_0| (the first row's corner). Rational: D_j is the surface's own derivative there (the row's last
+    two weights in it), the new CVs keep the row's last weight. The parameters of the old part stay as they are, also when
+    the start is extended. Six Alias results matched exactly."""
     g = _grid(S)
     if edge[0] == "V":
         g = _g_transpose(g)
@@ -2185,6 +2187,8 @@ def surface_extend_linear(S, edge, length):
     du, dv, ku, kv, P, W = g
     m = P.shape[0]
     D = du * (P[-1] - P[-2]) / (ku[m + du - 1] - ku[m - 1])          # (nv, 3): each row's end derivative
+    if W is not None:
+        D = D * (W[-2] / W[-1])[:, None]
     speed = np.linalg.norm(D, axis=1)
     if speed.min() < 1e-300:
         raise ValueError("a CV row ends with a zero tangent")
@@ -2200,71 +2204,229 @@ def surface_extend_linear(S, edge, length):
     if edge[0] == "V":
         g = _g_transpose(g)
     du, dv, ku, kv, Q, QW = g
+    if edge[1] == "0":                       # the old knots keep their values, the new span lies before them
+        c = 0 if edge[0] == "U" else 1
+        by = float(S[2 + c][-1]) - float((ku, kv)[c][-1])
+        ku, kv = ([x + by for x in ku], kv) if c == 0 else (ku, [x + by for x in kv])
     return (du, dv, list(ku), list(kv), Q.shape[0], Q.shape[1], [tuple(map(float, q)) for q in Q.reshape(-1, 3)],
             None if QW is None else [float(x) for x in QW.reshape(-1)])
 
 
-def end_span_across(S, edge, n=400):
-    """The length of the surface's span at an edge, across it: the mean over the edge's two corners, where Alias' Extend takes
-    its step too. Percentage is measured on it as on a curve's end span (surfaces: not compared with Alias)."""
+def extension_linear(S, edge, length):
+    """Extend Type Linear with Merge off (Alias 2027.1, alias_check/EXTEND_2027.md): the ruled strip past the edge, degree 1
+    across with the edge and the moved edge as its CV rows; its knots across run from 0 at a surface's end (up to 0 at its
+    start) over the new span's parameter length."""
+    if closed_directions(_sc(), S)["UV".index(edge[0])]:            # (Alias not measured there)
+        raise ValueError("the surface is closed across this edge: no extension of its own")
+    du, dv, ku, kv, nu, nv, P, W = surface_extend_linear(S, edge, length)
+    P = np.array(P, dtype=np.float64).reshape(nu, nv, 3)
+    W = None if W is None else np.array(W, dtype=np.float64).reshape(nu, nv)
+    c, end = (0 if edge[0] == "U" else 1), edge[1] == "1"
+    deg, k, n = (du, ku, nu) if c == 0 else (dv, kv, nv)
+    rows = [n - 1 - deg, n - 1] if end else [0, deg]
+    span = float(k[-1] - k[n - 1]) if end else float(k[deg + 1] - k[0])
+    k = [0.0, 0.0, span, span] if end else [-span, -span, 0.0, 0.0]
+    P = np.take(P, rows, axis=c)
+    W = None if W is None else np.take(W, rows, axis=c)
+    S1 = (1, dv, k, list(kv)) if c == 0 else (du, 1, list(ku), k)
+    return (*S1, P.shape[0], P.shape[1], [tuple(map(float, q)) for q in P.reshape(-1, 3)],
+            None if W is None else [float(x) for x in W.reshape(-1)])
+
+
+def length_across(S, edge, n=1000):
+    """The surface's whole length across an edge, along its middle isoparm: Alias 2027.1 measures Extend's Percentage on it
+    (alias_check/EXTEND_2027.md: two surfaces, one and two spans, within 1e-5 of the length; a curve's end span only for
+    curves)."""
     c = 0 if edge[0] == "U" else 1
-    (a, b), w = domain(S)[c], domain(S)[1 - c]
-    ks = sorted({float(x) for x in S[2 + c] if a <= x <= b})
-    t = np.linspace(*(ks[-2:] if edge[1] == "1" else ks[:2]), n)
-    rows = [[(float(x), v) if c == 0 else (v, float(x)) for x in t] for v in w]
-    return float(np.mean([np.linalg.norm(np.diff(np.array(_sc().surface_eval(S, r)[0]), axis=0), axis=1).sum() for r in rows]))
+    (a, b), (w0, w1) = domain(S)[c], domain(S)[1 - c]
+    w, ks = 0.5 * (w0 + w1), sorted({a, b} | {float(x) for x in S[2 + c] if a < x < b})
+    t = np.concatenate([np.linspace(p, q, n) for p, q in zip(ks, ks[1:])])
+    pts = np.array(_sc().surface_eval(S, [(float(x), w) if c == 0 else (w, float(x)) for x in t])[0])
+    return float(np.linalg.norm(np.diff(pts, axis=0), axis=1).sum())
+
+
+def surface_extend_along(S, edge, length):
+    """Extend Type Along Edge (Alias 2027.1, alias_check/EXTEND_2027.md): the two side edges are carried on by `length` of arc
+    each (as Extend for curves; the other types take one step for the whole surface), and every CV row between them moves with
+    its two ends: it keeps its CVs' offsets from the line between them. The knots stay as they were (Alias), so with more
+    than one span across the old part changes a little. Exact where the rows are straight; elsewhere Alias also turns each
+    row about its chord by up to 1.6 degrees, a rule not found (0.04 mm on two 90 mm plates, 0.08 mm on a third)."""
+    from .curveedit import _is_periodic
+    sc = _sc()
+    g = _grid(S)
+    if edge[0] == "V":
+        g = _g_transpose(g)
+    du, dv, ku, kv, P, W = g
+    if _is_periodic((du, ku, None, None)) or _is_periodic((dv, kv, None, None)):
+        raise ValueError("Along Edge needs a surface that is open both ways")
+    P = np.asarray(P, dtype=np.float64)
+    n = P.shape[1]
+    side = []
+    for j in (0, n - 1):
+        c = (du, ku, [tuple(map(float, q)) for q in P[:, j]], None if W is None else [float(x) for x in W[:, j]])
+        if np.abs(np.diff(P[:, j], axis=0)).max() < 1e-12:
+            raise ValueError("a side edge has no length")
+        r = sc.curve_extend(c, edge[1] == "1", length)
+        side.append((np.array(r[2], dtype=np.float64), None if W is None else np.array(r[3], dtype=np.float64)))
+    f = np.array([sum(kv[j + 1:j + dv + 1]) / dv for j in range(n)])
+    f = ((f - f[0]) / (f[-1] - f[0]))[None, :, None]           # the CVs' places along the row (their mean knots)
+    line = lambda a, b: a[:, None] * (1 - f[..., :a.ndim - 1]) + b[:, None] * f[..., :a.ndim - 1]
+    Q = P - line(P[:, 0], P[:, -1]) + line(side[0][0], side[1][0])
+    QW = None
+    if W is not None:
+        lw = lambda a, b: a[:, None] * (1 - f[..., 0]) + b[:, None] * f[..., 0]
+        QW = W * lw(side[0][1], side[1][1]) / lw(W[:, 0], W[:, -1])
+    g = [du, dv, ku, kv, Q, QW]
+    if edge[0] == "V":
+        g = _g_transpose(g)
+    du, dv, ku, kv, Q, QW = g
+    return (du, dv, list(ku), list(kv), Q.shape[0], Q.shape[1], [tuple(map(float, q)) for q in Q.reshape(-1, 3)],
+            None if QW is None else [float(x) for x in QW.reshape(-1)])
+
+
+def corner_step(S, edge):
+    """The parameter step of Extrapolate per unit of length, as a part of the surface's range across: the mean over the
+    edge's two corners of 1 / speed (alias_check/EXTEND_2027.md)."""
+    (u0, u1), (v0, v1) = domain(S)
+    e = {"U0": u0, "U1": u1, "V0": v0, "V1": v1}[edge]
+    out = []
+    for w in ((v0, v1) if edge[0] == "U" else (u0, u1)):
+        D = _sc().surface_derivs(S, *((e, w) if edge[0] == "U" else (w, e)), 1)
+        d = D[1][0] if edge[0] == "U" else D[0][1]
+        out.append(1.0 / max(float(np.linalg.norm(d)), 1e-300))
+    return 0.5 * sum(out) / ((u1 - u0) if edge[0] == "U" else (v1 - v0))
+
+
+def edge_chain(context, ob, edge, angle=1.0):
+    """Extend's Chain Select (Alias 2027.1, alias_check/EXTEND_2027.md): the visible surfaces with an edge that runs on
+    tangentially (1 degree, as the curve tools' chains) from the given edge of ob, on both sides and further on from
+    those: [(surface, edge)], ob first."""
+    from . import is_surface
+    sc = _sc()
+
+    def tips(o, S, e):
+        """([(end point, unit direction out of the edge)] at its two ends, the surface's size)."""
+        (u0, u1), (v0, v1) = domain(S)
+        c = {"U0": u0, "U1": u1, "V0": v0, "V1": v1}[e]
+        out = []
+        for w, sgn in zip((v0, v1) if e[0] == "U" else (u0, u1), (-1.0, 1.0)):
+            r = sc.surface_derivs(S, *((c, w) if e[0] == "U" else (w, c)), 1)
+            d = np.array(r[0][1] if e[0] == "U" else r[1][0], dtype=np.float64) * sgn
+            out.append((np.array(r[0][0], dtype=np.float64), d / max(float(np.linalg.norm(d)), 1e-300)))
+        return out, max(1e-9, float(np.ptp(np.array(S[6], dtype=np.float64), axis=0).max()))
+    others = {}
+    for o in context.view_layer.objects:
+        if o is not None and o is not ob and is_surface(o) and o.visible_get():
+            S = sworld(o)
+            others[o.name] = (o, {e: tips(o, S, e) for e in ("U0", "U1", "V0", "V1")})
+    found, todo = [(ob, edge)], [tips(ob, sworld(ob), edge)]
+    cos = float(np.cos(np.radians(angle)))
+    while todo:
+        ends, size = todo.pop()
+        for name in list(others):
+            o, es = others[name]
+            hit = next((e for e, (E, sz) in es.items()
+                        if any(np.linalg.norm(p - q) <= 1e-4 * max(size, sz) and float(d @ -g) >= cos
+                               for p, d in ends for q, g in E)), None)
+            if hit:
+                found.append((o, hit))
+                todo.append(es[hit])
+                del others[name]
+    return found
 
 
 class SURFCORE_OT_surface_extend(_SEdit, bpy.types.Operator):
     """Extend: continue the surface across an edge, as Alias' Object Edit > Extend (Extrapolate: the rows carried on
-    as the same polynomials; Linear: a straight span along the edge's tangents)"""
+    as the same polynomials; Linear: a straight span along the edge's tangents; Along Edge: along its side edges)"""
     bl_idname = "surfcore.surface_extend"
     bl_label = "Extend Surface"
-    edge: EnumProperty(name="Edge", items=EDGES, default="V1")
+    edge: EnumProperty(name="Edge", items=[("PICKED", "Nearest the pick", "The edge nearest to where the surface was picked, as "
+                                                                         "in Alias (V end if unknown)")] + EDGES, default="PICKED")
     extend_type: EnumProperty(name="Extend Type", items=[
+        ("LINEAR", "Linear", "A new straight span along the tangents at the edge"),
         ("EXTRAPOLATE", "Extrapolate", "Carry the surface on (Alias' default)"),
-        ("LINEAR", "Linear", "A new straight span along the tangents at the edge")], default="EXTRAPOLATE")
+        ("ALONG", "Along Edge", "Both side edges are carried on by the length, the edge moves with their ends (always merged)")],
+        default="EXTRAPOLATE")
     measurement: EnumProperty(name="Measurement", items=[("DISTANCE", "Distance", ""), ("PERCENTAGE", "Percentage", "")],
                               default="DISTANCE")
     length: FloatProperty(name="Length", default=0.05, min=0.0, unit='LENGTH')
     percentage: FloatProperty(name="Percentage", default=10.0, min=0.0, max=1000.0, subtype='PERCENTAGE',
-                              description="Of the length of the surface's span at the edge, across it")
+                              description="Of the surface's whole length across the edge, along its middle isoparm (Alias)")
     merge: BoolProperty(name="Merge", default=True,
                         description="The extension is part of the surface (Alias' default); off: a surface of its own "
                                     "and the original unchanged")
+    chain_select: BoolProperty(name="Chain Select", default=False,
+                               description="Surfaces whose edges run on tangentially from the edge are extended too (Alias: off)")
 
     def draw(self, context):
         L = self.layout
-        for p in ("edge", "extend_type", "measurement", "length" if self.measurement == "DISTANCE" else "percentage", "merge"):
-            L.prop(self, p)
+        L.prop(self, "edge")
+        L.prop(self, "extend_type")
+        r = L.row()
+        r.enabled = self.extend_type != "ALONG"         # greyed in Alias
+        r.prop(self, "merge")
+        L.prop(self, "chain_select")
+        L.prop(self, "measurement")
+        L.prop(self, "length" if self.measurement == "DISTANCE" else "percentage")
+
+    def picked_edge(self, o, S):
+        """The edge to extend: the option's, or the one nearest to where the surface was picked."""
+        if self.edge != "PICKED":
+            return self.edge
+        from .arrays import nearest_edge
+        from .surftools import _pick_where
+        w = _pick_where.get(o.name)
+        if w is None:
+            return "V1"
+        side = nearest_edge(S, w)                       # "U_START" ...
+        return side[0] + ("1" if side.endswith("END") else "0")
 
     def execute(self, context):
-        made = []
+        made, done = [], set()
 
-        def fn(o):
-            S = sworld(o)
-            length = self.length if self.measurement == "DISTANCE" else 0.01 * self.percentage * end_span_across(S, self.edge)
+        def one(o, S, edge, length):
+            merge = self.merge or self.extend_type == "ALONG"
             try:
-                R = (surface_extend_linear(S, self.edge, length) if self.extend_type == "LINEAR"
-                     else _sc().surface_extend(S, self.edge, length))
-                if not self.merge:
-                    R = extension_piece(S, R, self.edge)
+                if self.extend_type == "LINEAR":
+                    R = (surface_extend_linear if merge else extension_linear)(S, edge, length)
+                elif self.extend_type == "ALONG":
+                    R = surface_extend_along(S, edge, length)
+                else:
+                    R = _sc().surface_extend(S, edge, length)
+                    if not merge:
+                        R = extension_piece(S, R, edge)
             except ValueError as e:
                 self.report({'INFO'}, f"{o.name}: {e}")
                 return
-            if self.merge:
+            if merge:
                 snap = trim_snapshot(o)                 # trim loops, stages, curves on surface: new parameters
                 if snap["trim"] or snap["cos"]:         # (before v0.398.0 they kept the old ones and slid)
-                    trims_after_edge_move(o, snap, S, R, self.edge, True, False)
+                    trims_after_edge_move(o, snap, S, R, edge, True, False)
                 replace_surface(o, R)
             else:
                 made.append(new_surface(context, o.name + " extension", R, o))
+
+        def fn(o):
+            if o.name in done:                          # already extended with another pick's chain
+                return
+            S = sworld(o)
+            edge = self.picked_edge(o, S)
+            length = self.length if self.measurement == "DISTANCE" else 0.01 * self.percentage * length_across(S, edge)
+            run = [(o, edge)] if not self.chain_select else [x for x in edge_chain(context, o, edge) if x[0].name not in done]
+            # Alias: Extrapolate takes the picked surface's parameter step for the whole chain, so its joints stay closed;
+            # the other types take the length on every surface (Linear: the joints can open a little)
+            step = corner_step(S, edge) * length if len(run) > 1 and self.extend_type == "EXTRAPOLATE" else None
+            for x, e in run:
+                done.add(x.name)
+                Sx = sworld(x)
+                one(x, Sx, e, length if step is None else step / corner_step(Sx, e))
         return self.each(context, fn)
 
 
 def extension_piece(S, R, edge):
-    """Extend with Merge off (Alias 2027 help): only the part of the extended surface R past the original S's edge,
-    split where S's edge lies on R (found from the edge's middle point)."""
+    """Extend Type Extrapolate with Merge off (Alias 2027.1, alias_check/EXTEND_2027.md): only the part of the extended surface
+    R past the original S's edge, split where S's edge lies on R (found from the edge's middle point). Its parameters across
+    as Alias': the original runs over 0 .. 1, the extension on from 1 (at a start: up to -1)."""
     sc = _sc()
     du, dv, ku, kv = S[0], S[1], S[2], S[3]
     mid = {"U0": (ku[du], 0.5 * (kv[dv] + kv[-dv - 1])), "U1": (ku[-du - 1], 0.5 * (kv[dv] + kv[-dv - 1])),
@@ -2280,7 +2442,14 @@ def extension_piece(S, R, edge):
     if not 1e-9 < x < 1.0 - 1e-9:
         raise ValueError("the extension is too short to split off")
     lo, hi = sc.surface_split(R, dirn, x)
-    return lo if edge in ("U0", "V0") else hi
+    start = edge in ("U0", "V0")
+    X = list(lo if start else hi)
+    c, g = (2 if dirn == "U" else 3), X[0 if dirn == "U" else 1]
+    k = [float(q) for q in X[c]]
+    k0, k1, far = k[g], k[-g - 1], 1.0 / (1.0 - x if start else x)
+    n0, n1 = (-far, -1.0) if start else (1.0, far)
+    X[c] = [n0 + (q - k0) * (n1 - n0) / (k1 - k0) for q in k]
+    return tuple(X)
 
 
 def surface_detach_periodic(S, direction, u):
@@ -2512,25 +2681,50 @@ def _g_edge(g, e):
     return {"U0": P[0], "U1": P[-1], "V0": P[:, 0], "V1": P[:, -1]}[e]
 
 
+def _g_lines(g, fn):
+    """A curve operation (degree, knots, points, weights) -> the same on every CV line running along V."""
+    du, dv, ku, kv, P, W = g
+    out = [fn((dv, kv, [tuple(map(float, q)) for q in P[i]], None if W is None else [float(x) for x in W[i]]))
+           for i in range(P.shape[0])]
+    return [du, out[0][0], ku, [float(x) for x in out[0][1]], np.array([c[2] for c in out], dtype=np.float64),
+            None if W is None else np.array([c[3] for c in out], dtype=np.float64)]
+
+
+def _common_knots(ga, gb):
+    """Two surfaces of one degree along V, their knots there over 0 .. 1: each with the other's inner knots inserted."""
+    from .curveedit import insert_knot
+    p = ga[1]
+    count = lambda k, x: sum(1 for y in k[p + 1:-p - 1] if abs(y - x) < 1e-9)
+    inner = sorted(set(ga[3][p + 1:-p - 1] + gb[3][p + 1:-p - 1]))
+    inner = [x for i, x in enumerate(inner) if i == 0 or x - inner[i - 1] > 1e-9]
+    out = []
+    for g, o in ((ga, gb), (gb, ga)):
+        for x in inner:
+            for _ in range(count(o[3], x) - count(g[3], x)):
+                g = _g_lines(g, lambda c: insert_knot(c, x))
+        out.append(g)
+    out[1][3] = list(out[0][3])
+    return out
+
+
 def attach_surfaces(A, B, mode="BLEND", position=0.1, bias=0.5, insert_spans=False):
     """Alias' Object Edit > Attach for two surfaces (alias_check/ATTACH_2027.md): the closest pair of edges is
     joined; every CV row across the joint is attached as Attach for curves does (Blend: the two CV rows next to the
-    joint on each side become one row between the edges, a simple knot; Connect: a straight span)."""
-    from .curveedit import attach_curves
+    joint on each side become one row between the edges, a simple knot; Connect: a straight span).
+    Different degrees or knots along the edge (Alias 2027.1): the lower degree is raised exactly, the knots along the edge
+    are written on 0 .. 1 and each surface takes the other's. Across, each surface's knots run over as many units as it has
+    spans (Insert Spans counted)."""
+    from .curveedit import _is_periodic, attach_curves, raise_degree
     ga, gb = _grid(A), _grid(B)
     best = None
     for ea in ("U0", "U1", "V0", "V1"):
         for eb in ("U0", "U1", "V0", "V1"):
             xa, xb = _g_edge(ga, ea), _g_edge(gb, eb)
-            if len(xa) != len(xb):
-                continue
             for flip in (False, True):
                 yb = xb[::-1] if flip else xb
                 dist = float(np.linalg.norm(xa[0] - yb[0]) + np.linalg.norm(xa[-1] - yb[-1]))
                 if best is None or dist < best[0]:
                     best = (dist, ea, eb, flip)
-    if best is None:
-        raise ValueError("the surfaces have no edges with the same number of CVs")
     _, ea, eb, flip = best
     if ea[0] == "V":
         ga = _g_transpose(ga)
@@ -2542,14 +2736,27 @@ def attach_surfaces(A, B, mode="BLEND", position=0.1, bias=0.5, insert_spans=Fal
         gb = _g_reverse(gb, "U")                      # ... and B's U start
     if flip:
         gb = _g_reverse(gb, "V")
-    if ga[0] != gb[0] or ga[1] != gb[1]:
-        raise ValueError("the surfaces must have the same degrees")
+    if (ga[5] is None) != (gb[5] is None):          # both rational, so that all rows are treated alike
+        ga[5] = np.ones(ga[4].shape[:2]) if ga[5] is None else ga[5]
+        gb[5] = np.ones(gb[4].shape[:2]) if gb[5] is None else gb[5]
+    unit = lambda k: [(x - k[0]) / (k[-1] - k[0]) for x in k]
+    if ga[1] != gb[1] or len(ga[3]) != len(gb[3]) or np.abs(np.array(ga[3]) - np.array(gb[3])).max() > 1e-9:
+        if any(_is_periodic((g[1], g[3], None, None)) for g in (ga, gb)):
+            raise ValueError("a surface closed along the edge can only be attached to one with the same knots there")
+        q = max(ga[1], gb[1])
+        ga, gb = (_g_lines(g, lambda c: raise_degree((c[0], unit(c[1]), c[2], c[3]), q)) for g in (ga, gb))
+        ga, gb = _common_knots(ga, gb)
+    if ga[0] != gb[0]:
+        if any(_is_periodic((g[0], g[2], None, None)) for g in (ga, gb)):
+            raise ValueError("a surface closed across the edge can not be attached")
+        q = max(ga[0], gb[0])
+        ga, gb = (_g_transpose(_g_lines(_g_transpose(g), lambda c: raise_degree(c, q))) for g in (ga, gb))
     nv = ga[4].shape[1]
     rows = []
     for j in range(nv):
         ca = (ga[0], ga[2], ga[4][:, j], None if ga[5] is None else ga[5][:, j])
         cb = (gb[0], gb[2], gb[4][:, j], None if gb[5] is None else gb[5][:, j])
-        rows.append(attach_curves(ca, cb, mode, position, bias, insert_spans, orient=False))
+        rows.append(attach_curves(ca, cb, mode, position, bias, insert_spans, orient=False, per_span=True))
     Q = np.stack([np.asarray(r[2], dtype=np.float64) for r in rows], axis=1)
     rational = any(r[3] is not None for r in rows)
     QW = np.stack([np.asarray(r[3] if r[3] is not None else [1.0] * len(r[2])) for r in rows], axis=1) if rational else None
@@ -4223,11 +4430,14 @@ class SURFCORE_OT_bevel(bpy.types.Operator):
         from .curveedit import _plane_normal, picked_curves, world
         from .importing import TRIM_KEY
         from .surftools import _planar
+        from .trimedge import curve, picked_with
         cs = picked_curves(context)
-        if not cs:
-            self.report({'INFO'}, "Bevel: pick planar curves (an open curve is closed by a line, as Alias)")
+        edges = picked_with(context, cs)[0]
+        if not cs and not edges:
+            self.report({'INFO'}, "Bevel: pick planar curves or surface edges (an open one is closed by a line, as Alias)")
             return {'CANCELLED'}
-        crvs = [world(o) for o in cs]
+        crvs = [world(o) for o in cs] + [curve(n, e) for n, e in edges]
+        cs += [bpy.data.objects[n] for n, _e in edges]          # (for the names and collections)
         allp = np.vstack([np.array(sc.curve_polyline(c, 8)) for c in crvs])
         n = np.array(_plane_normal((3, [], [tuple(p) for p in allp[:: max(1, len(allp) // 300)]], None), context, self),
                      dtype=np.float64)
@@ -4263,6 +4473,9 @@ class SURFCORE_OT_bevel(bpy.types.Operator):
                 rebuild_display(ob)
                 made.append(ob)
         _select(context, made)
+        if edges and made:
+            from .edges import set_picked
+            set_picked(context.scene, [])
         self.report({'INFO'}, f"Bevel: {len(made)} surface(s) from {len(cs)} curve(s)")
         return {'FINISHED'} if made else {'CANCELLED'}
 

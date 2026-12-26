@@ -653,8 +653,10 @@ def build_curves(crv, spec):
     deg = crv[0]
     if not _clamped(deg, list(crv[1])):
         from .curveedit import offset_curve as tolerance_offset
+        from .offsetrule import _OLD, RULE, old_rule
         axis = tuple(-x for x in spec["axis"])          # the same side
-        return [tolerance_offset(crv, spec["distance"], axis, spec["split"])[0]], "closed: as Curve & COS Offset"
+        with old_rule(spec.get("rule") != RULE if "tool" in spec else _OLD[0]):
+            return [tolerance_offset(crv, spec["distance"], axis, spec["split"])[0]], "closed: as Curve & COS Offset"
     factor = spec.get("max_factor", 1.0) if spec.get("explicit", True) else None
     tol = None if factor is not None and factor <= 1.0 else spec["split"]
     dist, axis = spec["distance"], spec["axis"]
@@ -795,7 +797,7 @@ class SURFCORE_OT_object_offset(bpy.types.Operator):
                 notes.append(f"{o.name}: a curve on surface, use Curve & COS Offset")
                 continue
             crv = world(o)
-            spec = {"tool": "OBJOFFSET_CURVE", "curves": [o.name], "surfaces": [], "distance": self.distance,
+            spec = {"tool": "OBJOFFSET_CURVE", "rule": "ALIAS2027B", "curves": [o.name], "surfaces": [], "distance": self.distance,
                     "plane": self.plane, "axis": list(curve_axis(crv, self.plane, view)), "split": split,
                     "explicit": self.explicit, "max_factor": self.max_factor, "link": self.link,
                     "cut_loops": self.cut_loops}

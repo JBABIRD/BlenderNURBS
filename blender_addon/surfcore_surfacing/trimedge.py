@@ -399,7 +399,7 @@ def _rows(S, uv, loops, n=240, lean=None):
     s = np.concatenate([[0.0], np.cumsum(ds)])
     D1, D2 = In, np.zeros_like(In)
     if lean is not None:
-        D1, D2 = _leant(lean, P, N, In, T, s / s[-1])
+        D1, D2 = _leant(lean, P, N, In, T, s / s[-1]) if len(lean[0]) == 3 else (_along_borders(lean, N, In, s / s[-1]), D2)
     wu, wv = in_uv(D1)
     c2 = wu ** 2 * der[:, 2, 0] + 2 * wu * wv * der[:, 1, 1] + wv ** 2 * der[:, 0, 2]
     c3 = wu ** 3 * der[:, 3, 0] + 3 * wu ** 2 * wv * der[:, 2, 1] + 3 * wu * wv ** 2 * der[:, 1, 2] + wv ** 3 * der[:, 0, 3]
@@ -444,6 +444,40 @@ def _leant(lean, P, N, In, T, s):
         return In, np.zeros_like(In)
     c = [np.interp(s, (0.0, 1.0), (x / big ** (1 + (j > 1)), y / big ** (1 + (j > 1))))[:, None] for j, (x, y) in enumerate(zip(*comp))]
     return c[0] * In + c[1] * T, c[2] * In + c[3] * T
+
+
+def borders(ob, S, uv):
+    """[(corner, direction)] at the two ends of an open stretch: along the kept part's neighbouring edges, away from the corner
+    (Alias' Freeform Blend, flow Edge Align, starts and ends along them); None when a neighbour is not found."""
+    from . import sc
+    (u0, u1), (v0, v1) = _domain(S)
+    near = lambda a, b: abs(a[0] - b[0]) <= 1e-7 * (u1 - u0) and abs(a[1] - b[1]) <= 1e-7 * (v1 - v0)
+    same = lambda q: (near(q[0], uv[0]) and near(q[-1], uv[-1])) or (near(q[0], uv[-1]) and near(q[-1], uv[0]))
+    all_ = [q for _e, q in stretches(ob, S)]
+    rest = [q for q in all_ if not (same(q) and _far(_normalized(S, q), _normalized(S, uv)) <= 1e-6)]
+    out = []
+    for p in (uv[0], uv[-1]):
+        q = next((x for r in rest for x in (list(r), list(r)[::-1]) if near(x[0], p)), None)
+        if q is None:
+            return None
+        X, D = _smooth(S, q, 64)
+        d = sc.surface_derivs(S, float(X[0][0]), float(X[0][1]), 1)
+        w = np.array(d[1][0]) * D[0][0] + np.array(d[0][1]) * D[0][1]
+        if np.linalg.norm(w) <= 1e-300:
+            return None
+        out.append([list(d[0][0]), list(w / np.linalg.norm(w))])
+    return out
+
+
+def _along_borders(ends, N, In, s):
+    """The rows' unit directions: those of `borders` at the ends, turning evenly from one to the other in the tangent planes. An end
+    whose border hardly crosses the edge stays square to it."""
+    d = [np.array(e[1]) if float(np.array(e[1]) @ In[i]) > 0.2 else In[i] for e, i in zip(ends, (0, -1))]
+    D = d[0] * (1.0 - s[:, None]) + d[1] * s[:, None]
+    D = D - N * np.einsum("ij,ij->i", D, N)[:, None]
+    D = D / np.maximum(np.linalg.norm(D, axis=1), 1e-300)[:, None]
+    D = D + In * np.maximum(0.2 - np.einsum("ij,ij->i", D, In), 0.0)[:, None]
+    return D / np.linalg.norm(D, axis=1)[:, None]
 
 
 def _forms(kn, X, s, deg, N):
@@ -585,9 +619,10 @@ def _turned(uv, S, like):
     return uv if best[2] == 1 else uv[::-1]
 
 
-def side(name, edge, like=None, spans=1, lean=None):
+def side(name, edge, like=None, spans=1, lean=None, flow=False):
     """(SurfT in world space, natural edge) of a picked edge, for the tools that join a surface to it. like: the `_ring` of
-    the other side's closed edge: a closed edge starts and turns like it. lean: `leaning` of the surface that will be aligned to it."""
+    the other side's closed edge: a closed edge starts and turns like it. lean: `leaning` of the surface that will be aligned to it.
+    flow: the rows of a trim edge run along the neighbouring edges at its ends (`borders`)."""
     from .surftools import surface_world
     S = surface_world(name)
     if not is_trim(edge):
@@ -603,6 +638,8 @@ def side(name, edge, like=None, spans=1, lean=None):
             return _with_spans(M, e, spans)
     if _closed(uv) and like is not None:
         uv = _turned(uv, S, like)
+    if flow and lean is None and not _closed(uv):
+        lean = borders(ob, S, uv)
     key = (name, json.dumps(uv), hash(json.dumps([list(map(list, S[6])), S[2], S[3]])), hash(json.dumps(loops)), _tolerances(), spans, json.dumps(lean))
     if key not in _made:
         if len(_made) > 32:
@@ -617,12 +654,12 @@ def _start(M, e, f=0.0):
     return _at(edge_curve(M, e), f)
 
 
-def sides(a, ea, b, eb, least=1):
+def sides(a, ea, b, eb, least=1, flow=False):
     """The two sides of a blend: ((SurfT, edge), (SurfT, edge)). Two closed edges start at the same place and turn the same
     way; two ribbons get the same spans (else the blend has the knots of both). least: at least so many spans along a trim
-    edge."""
+    edge. flow: as `side`."""
     from .edges import edge_curve
-    A, B = side(a, ea, spans=least), side(b, eb, spans=least)
+    A, B = side(a, ea, spans=least, flow=flow), side(b, eb, spans=least, flow=flow)
     if not is_trim(ea) and not is_trim(eb):
         return A, B
     ends = [np.linalg.norm(_start(*X) - _start(*X, 1.0)) <= 1e-9 * (1.0 + np.abs(_start(*X)).max()) for X in (A, B)]
@@ -630,14 +667,14 @@ def sides(a, ea, b, eb, least=1):
     if all(ends):
         if is_trim(eb):
             lb = _ring(edge_curve(*A))
-            B = side(b, eb, lb, least)
+            B = side(b, eb, lb, least, flow=flow)
         else:
             la = _ring(edge_curve(*B))
-            A = side(a, ea, la, least)
+            A = side(a, ea, la, least, flow=flow)
     n = [len(set(X[0][2])) - 1 if is_trim(e) and X[1] == "V0" and X[0][7] is None else 0 for X, e in ((A, ea), (B, eb))]
     if n[0] and n[1] and n[0] != n[1]:
         m = max(n)
-        A, B = side(a, ea, la, m), side(b, eb, lb, m)
+        A, B = side(a, ea, la, m, flow=flow), side(b, eb, lb, m, flow=flow)
     return A, B
 
 
@@ -680,20 +717,24 @@ def _straight_over(sc, A, xa, B, xb, *how):
 REFINE = (1, 4, 8, 16, 32, 64)
 
 
-def blend_surface(a, ea, b, eb, la, lb, ta, tb):
+def blend_surface(a, ea, b, eb, la, lb, ta, tb, rule=None):
     """Freeform Blend between two picked edges. Its tangent lengths follow the chord per control point along the edge (Alias'
     rule), which is only tangent with control points enough: with a trim edge spans are added along it until the asked
-    tangent is within the scene's tolerance at the trim edges. Natural edges keep their spans, as Alias."""
+    tangent is within the scene's tolerance at the trim edges. Natural edges keep their spans, as Alias. rule "ALIAS2027": the
+    tangents of a G1 / G1 blend as Alias 2027.1 (alias_check/FREEFORM_BLEND_2027.md); None: older histories."""
     from . import sc
     from .surfedit import polynomial_surface
     trims = [(n, e, s) for n, e, s, lv in ((a, ea, "V0", la), (b, eb, "V1", lb)) if is_trim(e) and lv != "G0"]
+    trimmed = is_trim(ea) or is_trim(eb)
+    new = rule == "ALIAS2027" and la == lb == "G1"
+    how = (la, lb, ta, tb, ("ALIAS_ALONG" if trimmed else "ALIAS") if new else "CHORD")
     best = None
     for least in REFINE if trims else (1,):
-        (A, xa), (B, xb) = sides(a, ea, b, eb, least)
-        if trims or is_trim(ea) or is_trim(eb):
-            R = _straight_over(sc, polynomial_surface(A), xa, polynomial_surface(B), xb, la, lb, ta, tb)
+        (A, xa), (B, xb) = sides(a, ea, b, eb, least, flow=new)
+        if trimmed:
+            R = _straight_over(sc, polynomial_surface(A), xa, polynomial_surface(B), xb, *how)
         else:
-            R = sc.blend_surface(polynomial_surface(A), xa, polynomial_surface(B), xb, la, lb, ta, tb)
+            R = sc.blend_surface(polynomial_surface(A), xa, polynomial_surface(B), xb, *how)
         worst = max((joint(n, e, R, s, 40)[1] for n, e, s in trims), default=0.0)
         if best is None or worst < 0.5 * best[0]:
             best = (worst, R)
@@ -812,6 +853,66 @@ def picked_with(context, curves):
     first = min((order.get(c.name, -1) for c in curves), default=-1)
     out = [e for e in edges if order.get(edge_key(e), -1) >= first]
     return out, len(edges) - len(out)
+
+
+def runs(context, edges, grow):
+    """The picked edges as runs [[(surface, edge)]]: those that go on into each other, tangent and with their surfaces on the same
+    side (chainrun.link's tolerances). grow (Chain Select): with every edge of a visible surface that goes on from them. The members
+    are taken as `rolled` gives them."""
+    from . import DISPLAY_KEY, borders, is_surface, sc
+    from .chainrun import ANGLE, _ends, link
+    from .surftools import surface_world
+
+    def look(n, e):
+        """(surface, edge, curve, its ends [(point, direction out, direction into the surface)], size)."""
+        c, S, tips = rolled(n, e)[0], surface_world(n), []
+        for (p, d), way in zip(_ends(sc, c), (-1.0, 1.0)):
+            m = sc.surface_eval(S, [sc.surface_closest(S, tuple(map(float, p)))[:2]])[1][0]
+            tips.append((p, d, np.cross(way * d, m)))
+        return n, e, c, tips, max(1e-6, float(np.ptp(np.array(c[2], dtype=np.float64), axis=0).max()))
+
+    def go_on(a, b):
+        return any(np.linalg.norm(p - q) <= 1e-4 * max(a[4], b[4]) and float(d @ -f) >= math.cos(math.radians(ANGLE)) and float(s @ t) > 0.0
+                   for p, d, s in a[3] for q, f, t in b[3])
+    pool = [look(n, e) for n, e in dict.fromkeys(edges)]
+    if grow:
+        objects = context.view_layer.objects
+        C = borders._corners(objects)
+        lo, hi = C.min(axis=1), C.max(axis=1)
+        pad = 0.01 * np.linalg.norm(hi - lo, axis=1)[:, None]            # (the display is a little off the surface)
+        seen, known, todo = {x[:2] for x in pool}, {}, list(pool)
+        while todo:
+            a = todo.pop()
+            for p, _d, _s in a[3]:
+                for i in np.nonzero(((p >= lo - pad - 1e-4 * a[4]) & (p <= hi + pad + 1e-4 * a[4])).all(axis=1))[0]:
+                    o = objects[int(i)]
+                    if o is None or DISPLAY_KEY not in o or not is_surface(o.parent) or not o.parent.visible_get():
+                        continue
+                    n = o.parent.name
+                    if n not in known:
+                        known[n] = []
+                        for e in edges_of(o.parent):
+                            try:
+                                known[n].append(look(n, e))
+                            except ValueError:                           # (an edge without length)
+                                continue
+                    for b in known[n]:
+                        if b[:2] not in seen and go_on(a, b):
+                            seen.add(b[:2])
+                            pool.append(b)
+                            todo.append(b)
+    left, out = list(range(len(pool))), []
+    while left:                                 # (link looks at positions and tangents only: keep the two sides of a line apart)
+        group, todo = [left[0]], [left.pop(0)]
+        while todo:
+            a = pool[todo.pop()]
+            for j in [j for j in left if go_on(a, pool[j])]:
+                left.remove(j)
+                group.append(j)
+                todo.append(j)
+        for members, _closed in link(sc, [pool[j][2] for j in group]):
+            out.append([pool[group[i]][:2] for i, _r in members])
+    return out
 
 
 def in_line(inputs):
@@ -1018,7 +1119,7 @@ def _towards(ob, P):
 
 # --------------------------------------------------------------------------- history
 
-ROLLED = ("FILLETFLANGE", "TFLANGE")           # (their natural edges follow the trims too)
+ROLLED = ("FILLETFLANGE", "TFLANGE", "ACCEL")           # (their natural edges follow the trims too)
 
 
 def on_trims_of(spec):
@@ -1026,6 +1127,7 @@ def on_trims_of(spec):
     srf = spec.get("surfaces") or []
     out = [it[1] for it in spec.get("inputs") or [] if it[0] == "E" and is_trim(it[2])]
     out += [srf[it[1]] for it in spec.get("items") or [] if it[0] == "E" and is_trim(it[2])]
+    out += [n for j in spec.get("joint") or [] if "spec" in j for n in on_trims_of(j["spec"])]      # (Accelerated Surface's neighbours)
     if isinstance(spec.get("edge"), str) and srf and (is_trim(spec["edge"]) or spec.get("tool") in ROLLED):
         out.append(srf[0])
     for x, i in (("a", 0), ("b", -1)):

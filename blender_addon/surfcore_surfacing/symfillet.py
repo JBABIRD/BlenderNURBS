@@ -431,7 +431,7 @@ def run_build(sc, run, spec, more, loops):
         mids += [_bezier(row(float(s)), 0.5) for s in np.linspace(a, b, 9)]
     run.only = None
     names, cuts = spec["surfaces"], {}
-    for S, ls, at in ((run.set.S, la, 0), (B.S, lb, spec["n_a"])):
+    for S, ls, at in ((run.set.S, () if "inputs" in spec else la, 0), (B.S, lb, spec["n_a"])):     # (at an edge nothing is left to cut)
         for j, uv, pts in ls:                                   # what lies on the fillet's side of the contact goes
             q = min(mids, key=lambda x: float(np.linalg.norm(x - pts[len(pts) // 2])))
             away = sc.surface_closest(S[j], tuple(map(float, q)))[:2]
@@ -496,7 +496,7 @@ class SURFCORE_OT_symmetric_fillet_line(bpy.types.Operator):
         draw_props(col, self)
 
     def _chain(self, context, run, others):
-        """The fillet along a run of tangent lines [(curve, surface)] against the surfaces `others`."""
+        """The fillet along a run of tangent lines [(curve, surface)] (or edges, chainrun.edge_runs) against the surfaces `others`."""
         from . import remember_selection
         from .chainrun import base_spec, make, members, record_cuts, result
         from .surftools import contact_curves, trim_choice
@@ -515,7 +515,7 @@ class SURFCORE_OT_symmetric_fillet_line(bpy.types.Operator):
         if trim == "COS":
             contact_curves(context, [made[0]])
         elif trim:
-            missed = record_cuts(made[0], spec["surfaces"])
+            missed = record_cuts(made[0], spec["surfaces"][n_a if "inputs" in spec else 0:])
         for o in context.selected_objects:
             o.select_set(False)
         for o in made:
@@ -541,10 +541,32 @@ class SURFCORE_OT_symmetric_fillet_line(bpy.types.Operator):
         from . import create_cage, is_surface, rebuild_display, remember_selection, sc
         from .curves import is_sc_curve
         from .surfedit import COS_KEY, cos_uv, sworld, trim_with_uv
+        from .trimedge import picked_with
         context.view_layer.update()
         sel = [o for o in context.selected_objects if not o.get("sc_display")]
         curves = [o for o in sel if is_sc_curve(o)]
         surfs = [o for o in sel if is_surface(o)]
+        edges = picked_with(context, curves)[0]
+        if edges and curves:
+            self.report({'INFO'}, "Symmetric Fillet: pick curves on surface or surface edges as the tangent line, not both")
+            return {'CANCELLED'}
+        if edges:                               # surface edges, also trim edges
+            from .chainrun import edge_runs
+            from .edges import set_picked
+            try:
+                runs = edge_runs(context, edges, self.chain_select)
+            except ValueError as e:
+                self.report({'WARNING'}, f"Symmetric Fillet: {e}")
+                return {'CANCELLED'}
+            second = [o for o in surfs if o not in {s for _e, s in runs[0]}]
+            if len(runs) > 1 or not second:
+                self.report({'INFO'}, "Symmetric Fillet: " + ("pick the second surface" if len(runs) == 1 else
+                                                              "the picked edges must run on into each other tangentially"))
+                return {'CANCELLED'}
+            r = self._chain(context, runs[0], second)
+            if r == {'FINISHED'}:
+                set_picked(context.scene, [])
+            return r
         if curves and (self.chain_select or len(curves) > 1):
             from .chainrun import picked_runs
             runs, rest = picked_runs(context, curves, surfs, self.chain_select)
@@ -559,7 +581,7 @@ class SURFCORE_OT_symmetric_fillet_line(bpy.types.Operator):
                 self.report({'INFO'}, "Symmetric Fillet: the tangent lines must run on into each other tangentially")
                 return {'CANCELLED'}
         if len(curves) != 1:
-            self.report({'INFO'}, "Symmetric Fillet: pick the tangent line (a curve on surface) and the second surface")
+            self.report({'INFO'}, "Symmetric Fillet: pick the tangent line (a curve on surface or a surface edge) and the second surface")
             return {'CANCELLED'}
         crv = curves[0]
         a_name = json.loads(crv[COS_KEY]).get("surface") if COS_KEY in crv else None

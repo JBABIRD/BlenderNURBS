@@ -79,3 +79,27 @@ Surfcore v0.199.0: Linear with Merge builds that span (before: a separate line j
 
 Not measured: Linear at the curve's start (Surfcore puts the span before the first knot, knots kept), rational
 curves, Along Edge, Linear with Merge off.
+
+## Alias 2027.1, 2026-12-26: rational inputs, Merge off, Along Edge, Chain Select, percentages
+
+Units mm, read over the API to 5e-6 mm. Built in `surfedit.py` / `curveedit.py`; check "Extend and Attach, Alias 2027.1" (`t_extend_attach_2027`).
+
+- Rational, Extrapolate 20 mm: a quarter cylinder of r 50 gets the CVs (50, y, 0), (50, y, 72.65409, w .624264), (-17.86061, y, 46.70116,
+  w 1.212548); an arc curve of r 50 (50, 75.42488, w .615445), (-19.47092, 46.05305, w 1.240695). Surfcore was equal already.
+- Rational, Linear: the new CVs keep the end's weight (1.212548; the curve 1.240695), u knots 0 0 1 1 1.2828427 (second case 1.267344). Before:
+  1.2, 1.137638 and weight 1.
+- Linear at a curve's start (c4 of CLOSE_2027.md, 20 mm): knots 0 0 0 2 2 2 3 4 5 6 6 6 (before -2 .. 4, the same CVs). Linear at a surface's V
+  start (surface A): v knots -0.2191986 (x3), 0 (x3), 1 (x3); end row y -19.53409, z -3.25568 / -1.20909 / -2.55795 / -3.90682.
+- Merge off, Linear: a curve of degree 1, knots 0 2, (-10, 20, 0) to (-14.85071, .59715, 0); a surface of degree 1 across, 0 .. 0.22173 at the U
+  end, -0.2191986 .. 0 at the V start (before: degree 3). Merge off, Extrapolate: U end 1 .. 1.2214247 (end row x 109.92822), V start
+  -1.2185527 .. -1, a two-span U end 1 .. 1.1108046 (x 142.31805).
+- Percentage on surfaces is of the whole length along the middle isoparm (A 90.2435, M 120.3844), before only of the end span.
+- Along Edge, 20 mm: both side edges are extended by exactly 20 mm of arc; every CV row between moves with its two ends and keeps its CVs' offsets from
+  the line between them; the knots stay; Merge is on and greyed. Exact for plates with straight rows. Alias also turns each inner row about its
+  chord by up to 1.6 degrees (rule not found): 0.04 mm on two plates of 90 mm, 0.08 mm on a third; inner CVs of the two-span plate within 0.05 mm.
+- Chain Select: tangent edges to both sides; a kinked neighbour is left. Extrapolate: the picked plate's parameter step for the whole chain
+  (ends x 109.89835, 109.89835, 103.26557). Linear: every plate for itself (109.92533 / 109.88024 / 109.87972; joints open up to 0.005 mm).
+  Along Edge: every side edge +20 mm.
+- Trimmed surfaces are refused (possible after Untrim). Surfcore extends them and keeps the face; left as it is.
+
+Closed surfaces were not measured: Linear with Merge off across the seam of a closed surface is refused in Surfcore, as before.

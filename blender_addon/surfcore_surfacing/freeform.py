@@ -147,6 +147,11 @@ def freeform_blend(sc, MA, ea, MB, eb, link, tol):
         L = float(np.linalg.norm(chord))
         da = np.array(_direction(XA, chord, how)) * L
         db = np.array(_direction(XB, -chord, how)) * L
+        if link.get("rule") == "ALIAS2027" and ka == kb == 1:       # (the handles of an arc: alias_check/FREEFORM_BLEND_2027.md)
+            wa, wb = (x[0] * X[0][1] + x[1] * X[1][0] for x, X in ((da, XA), (db, XB)))
+            if float(wa @ chord) > 0.0 > float(wb @ chord):
+                turn = float(np.arccos(np.clip(-(wa @ wb) / (np.linalg.norm(wa) * np.linalg.norm(wb)), -1.0, 1.0)))
+                da, db = da / np.cos(turn / 4.0) ** 2, db / np.cos(turn / 4.0) ** 2
         if "form_factor" in link:
             s, hit = _form_scale(lambda x, XA=XA, XB=XB, da=da, db=db: _section(XA, XB, da * x, db * x, ka, kb, n), link["form_factor"])
             if not hit:

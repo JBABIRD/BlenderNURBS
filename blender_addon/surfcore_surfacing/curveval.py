@@ -108,14 +108,41 @@ def radius_limit(scene):
 
 def value_colors(k_mm, kind, scene):
     """The colours (linear) of curvatures in 1/mm (Gaussian 1/mm^2) by the scene's settings."""
+    return _colors(k_mm, kind, *_look(kind, scene))
+
+
+def _look(kind, scene):
+    """The scene's settings that colour curvatures of `kind`: (radius limit or None, colour scale, Use Bands)."""
     lim = radius_limit(scene) if kind == scene.surfcore_curv_type else None
+    return lim, scene.surfcore_curv_scale, scene.surfcore_curv_bands
+
+
+def _colors(k_mm, kind, lim, scale, bands):
     if lim is not None:
         k = np.abs(np.asarray(k_mm, dtype=np.float64))
         over = k * lim[1] > 1.0 if lim[0] == "MIN" else k * lim[1] < 1.0
         tab = _srgb_to_linear(np.array(LIMIT_COLORS, dtype=np.float64) / 255.0)
         return np.where(over[..., None], tab[0], tab[1])
-    t = ramp_position(k_mm, kind, scene.surfcore_curv_scale)
-    return band_colors(t) if scene.surfcore_curv_bands else ramp_colors(t)
+    t = ramp_position(k_mm, kind, scale)
+    return band_colors(t) if bands else ramp_colors(t)
+
+
+def _rgba(k_mm, kind, scene, part=20000):
+    """value_colors as Blender's colour attributes take them (float32, with alpha); many at once a part on each core (numpy lets
+    other threads run while it calculates; Blender's data are read here, not in the threads)."""
+    import os
+    from concurrent.futures import ThreadPoolExecutor
+    look = _look(kind, scene)
+    out = np.ones((len(k_mm), 4), dtype=np.float32)
+
+    def fill(a):
+        out[a:a + part, :3] = _colors(k_mm[a:a + part], kind, *look)
+    if len(k_mm) <= part:
+        fill(0)
+        return out
+    with ThreadPoolExecutor(min(os.cpu_count() or 1, 8)) as pool:
+        list(pool.map(fill, range(0, len(k_mm), part)))
+    return out
 
 
 def ramp_blocks(scene):
@@ -312,10 +339,9 @@ def colour_objects(obs, scene):
         from . import mm_per_unit
         mm = mm_per_unit(scene)                 # world units -> mm (curvature 1/length; Gaussian 1/length^2)
         k = np.frombuffer(b"".join(got), dtype=np.float64)
-        rgb = value_colors(k / (mm * mm) if kind == "GAUSS" else k / mm, kind, scene)
-        at = 0
+        rgba, mat, at = _rgba(k / (mm * mm) if kind == "GAUSS" else k / mm, kind, scene), _material(), 0
         for disp, _S, uv in faces:
-            _paint(disp, rgb[at:at + len(uv)])
+            _paint(disp, rgba[at:at + len(uv)], mat)
             at += len(uv)
 
 
@@ -326,9 +352,9 @@ def sc_core():
 
 def _samples(ob):
     """(display, surface by its visual normal, (u, v) of the display's points (n, 2)), or None without a display."""
-    from . import display_child
-    from .surfedit import domain
-    from .visual import opposite, shown_surface
+    from . import _mat, cage_array, display_child, surf_def
+    from .surfedit import domain, reverse_u
+    from .visual import opposite
     disp = display_child(ob)
     if disp is None or disp.type != 'MESH':
         return None
@@ -339,18 +365,20 @@ def _samples(ob):
     uv = np.empty(2 * len(me.vertices), dtype=np.float32)
     a.data.foreach_get("vector", uv)
     uv = uv.reshape(-1, 2).astype(np.float64)
-    S = shown_surface(ob)[0]                    # by the visual normal, as Alias
-    if opposite(ob):                            # (U reversed: the parameters with it)
+    d, m = surf_def(ob), _mat(ob)               # (surface_tuple(ob, True) without its lists: a third of the time)
+    pts = (cage_array(ob) @ m[:3, :3].T + m[:3, 3]).tolist()
+    S = (d["du"], d["dv"], d["ku"], d["kv"], d["nu"], d["nv"], list(map(tuple, pts)), d.get("w"))
+    if opposite(ob):                            # by the visual normal, as Alias (U reversed: the parameters with it)
         (u0, u1), _v = domain(S)
+        S = reverse_u(S)
         uv[:, 0] = u0 + u1 - uv[:, 0]
     return disp, S, uv
 
 
-def _paint(disp, rgb):
-    """The colours (n, 3) of a display's points, and the material that shows them."""
+def _paint(disp, rgba, mat):
+    """The colours (n, 4; float32) of a display's points, and the material that shows them."""
     from .cadio import show_material
     me = disp.data
-    rgba = np.concatenate([rgb, np.ones((len(rgb), 1))], axis=1).astype(np.float32)
     c = me.color_attributes.get(COLOR_ATTR)
     if c is not None and (c.domain != 'POINT' or c.data_type != 'FLOAT_COLOR'):
         me.color_attributes.remove(c)
@@ -359,7 +387,7 @@ def _paint(disp, rgb):
         c = me.color_attributes.new(COLOR_ATTR, 'FLOAT_COLOR', 'POINT')
     c.data.foreach_set("color", rgba.reshape(-1))
     me.color_attributes.active_color = c
-    show_material(disp, _material())
+    show_material(disp, mat)
     me.update()
 
 

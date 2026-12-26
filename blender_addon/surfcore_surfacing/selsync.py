@@ -111,6 +111,18 @@ def selected(view_layer, t):
     return np.isin(t["cu"], s), np.isin(t["du"], s)
 
 
+def only_picks_changed(view_layer):
+    """Is the selection another one than at the last look, and the objects still those of the table? (The first question is
+    asked first: it goes by what is picked, not by the size of the scene, and is a no while objects are dragged.)"""
+    if not _t:
+        return False
+    s = _uids(view_layer.objects.selected)
+    if "picks" in _t and np.array_equal(s, _t["picks"]):
+        return False
+    _t["picks"] = s
+    return np.array_equal(_uids(view_layer.objects), _t["uids"])
+
+
 def pairs(view_layer, rows, t):
     """[(row, display, cage)] of the table's rows; None when the table is out of date."""
     out = []
@@ -191,15 +203,18 @@ def set_pair(view_layer, t, r, disp, cage, a, b, state):
     t["known"][r] = True
 
 
-def displays_decide(view_layer, both):
-    """After an area pick: a pair is picked when either of the two is (`both`: only when both are)."""
+def displays_decide(view_layer, both, area=True):
+    """After an area pick: a pair is picked when either of the two is (`both`: only when both are). A cage without its CVs shown has only its
+    origin for a box to meet (drawn for the active object, and at 0, 0, 0 for most surfaces): there the display alone counts.
+    area False, after an undo: either; Blender stores its step right behind a box, when the cages are not picked yet."""
     t, found, c, d = differing(view_layer, lambda t, c, d: c != d)
     for r, disp, cage in found:
         try:
             a, b = cage.select_get(view_layer=view_layer), disp.select_get(view_layer=view_layer)
         except RuntimeError:
             continue
-        set_pair(view_layer, t, r, disp, cage, a, b, (a and b) if both else (a or b))
+        bare = area and cage.type == 'MESH' and not cage.data.vertices
+        set_pair(view_layer, t, r, disp, cage, a, b, b if bare else (a and b) if both else (a or b))
     same = (c == d) & t["ok"]
     t["lc"][same], t["ld"][same] = c[same], d[same]
     t["known"] |= same

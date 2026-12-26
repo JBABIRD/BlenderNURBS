@@ -136,6 +136,39 @@ def flow_curves(sc, a, b, start, end):
     return a, b
 
 
+def explicit_breaks(breaks, spans):
+    """Alias 2027.1's breaks for an explicit number of spans (Skin, alias_check/SKIN_2027.md): the curves' own united breaks;
+    too many: the one with the shortest two spans beside it goes, again and again; too few: the longest span is halved."""
+    b = [float(x) for x in breaks]
+    while len(b) - 1 > spans:
+        b.pop(min(range(1, len(b) - 1), key=lambda i: b[i + 1] - b[i - 1]))
+    while len(b) - 1 < spans:
+        i = max(range(len(b) - 1), key=lambda j: b[j + 1] - b[j])
+        b.insert(i + 1, 0.5 * (b[i] + b[i + 1]))
+    return b
+
+
+def explicit_skin(sc, S, deg, spans=None, max_spans=None):
+    """A ruled skin S (degree 1 across, V) with this degree and number of spans along the curves as Alias 2027.1: the points
+    at the Greville parameters of the new knots are met exactly. max_spans: S' own spans, fewer when there are more (a lower degree
+    than S': as many as the tolerance needs, by skin_build; Alias' breaks for that were not found)."""
+    from .curveedit import basis_matrix
+    du, dv, ku, kv, nu, nv, P, w = S
+    br = sorted(set(float(x) for x in ku[du:len(ku) - du]))
+    n = spans if spans is not None else min(len(br) - 1, max_spans)
+    if spans is None and n == len(br) - 1 and deg >= du:       # Max U Spans: the curves exactly, their degree raised
+        return S if deg == du else sc.surface_change_degree(S, "u", deg)[0]
+    br = explicit_breaks(br, n)
+    k = [br[0]] * (deg + 1) + br[1:-1] + [br[-1]] * (deg + 1)
+    g = [min(max(sum(k[i + 1:i + deg + 1]) / deg, br[0]), br[-1]) for i in range(len(k) - deg - 1)]
+    out = []
+    for v in (kv[dv], kv[len(kv) - dv - 1]):
+        pts = np.array(sc.surface_eval(S, [(u, float(v)) for u in g])[0], dtype=np.float64)
+        out.append(np.linalg.solve(basis_matrix(k, deg, g), pts))
+    Q = np.stack(out, axis=1)
+    return (deg, 1, k, list(kv), len(g), 2, [tuple(map(float, q)) for q in Q.reshape(-1, 3)], None)
+
+
 def skin_build(sc, curves, spec):
     """Skin with edges, Flow Control, Modify Range, Explicit Control and Bezier surfaces. Returns (surface, note)."""
     from . import surftools as st
@@ -152,15 +185,19 @@ def skin_build(sc, curves, spec):
     if ex:
         full, tol = S, _tol()
         dv, sv = (1, 1) if ruled else (ex["deg_v"], ex["spans_v"])
-        for su in ([ex["spans_u"]] if "spans_u" in ex else range(1, ex["max_spans"] + 1)):
-            S = sc.surface_rebuild(full, ex["deg_u"], dv, su, sv)
+        if ruled and spec.get("rule") == "ALIAS2027" and ("spans_u" in ex or ex["deg_u"] >= full[0]):
+            S = explicit_skin(sc, full, ex["deg_u"], ex.get("spans_u"), ex.get("max_spans"))
             dev = st._deviation(sc, full, S, 41)
-            if dev <= tol:
-                break
+        else:
+            for su in ([ex["spans_u"]] if "spans_u" in ex else range(1, ex["max_spans"] + 1)):
+                S = sc.surface_rebuild(full, ex["deg_u"], dv, su, sv)
+                dev = st._deviation(sc, full, S, 41)
+                if dev <= tol:
+                    break
         if dev > tol:
             notes.append(f"the curves are met within {dev * mm_per_unit():.3g} mm (Explicit Control)")
     if crown:
-        S = st.crown_surface(S, crown)
+        S = st.crown_surface(S, crown, sc=sc, skin=True) if spec.get("rule") == "ALIAS2027" else st.crown_surface(S, crown)
     if ex and ruled:                            # across: exact, the ruling (or crown) at the degree and spans asked for
         if S[1] < ex["deg_v"]:
             S = sc.surface_change_degree(S, "v", ex["deg_v"])[0]

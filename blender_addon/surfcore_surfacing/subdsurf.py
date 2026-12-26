@@ -14,6 +14,8 @@ import bpy
 import numpy as np
 from bpy.props import BoolProperty, FloatProperty, IntProperty, StringProperty
 
+from . import renames
+
 TOOL = "SUBDNURBS"
 MARKS = "sc_settled"                # face attribute: the number of the settled area a face belongs to (subdsettle.py)
 SETTLED_KEY = "sc_settled"          # on a surface: {"mesh", "id"} of its area
@@ -37,7 +39,7 @@ def cage(ob):
         names = [m.name for m in ob.modifiers]
         before = [m for m in before if names.index(m.name) < names.index(sub.name)]
     tmp = None
-    if before:                                                  # evaluated on a copy that ends before the subdivision
+    if before or ob.data.shape_keys is not None:                # evaluated on a copy that ends before the subdivision
         keep = {m.name for m in before}
         tmp = ob.copy()
         for m in list(tmp.modifiers):
@@ -58,7 +60,7 @@ def cage(ob):
         if tmp is not None:
             bpy.data.objects.remove(tmp, do_unlink=True)
     out["smooth"] = sub is not None and sub.boundary_smooth == 'ALL'
-    out["base"] = tmp is None
+    out["base"] = not before                                    # (shape keys move points only)
     return out
 
 
@@ -178,6 +180,7 @@ def remember(ob, spec, r, kf):
     p = {k: v for k, v in _patterns(ob).items() if k in used}
     p[str(spec["batch"])] = {"cage": kf, "again": r["again"]}
     ob[PATTERN_KEY] = json.dumps(p, separators=(",", ":"))
+    renames._sign(ob)                                           # (so that a copy by Blender is known for one)
 
 
 def surface_of(r, i):
@@ -207,15 +210,21 @@ def _middle(X):
     return np.asarray(X, dtype=np.float64).reshape(-1, 3).mean(axis=0)
 
 
+def _run_of(o):
+    """(number, mesh) of the run a surface with history came out of: copied together with its mesh it keeps the number."""
+    spec = json.loads(o["sc_build"])
+    return str(spec.get("batch")), spec["meshes"][0]
+
+
 def sync(o, spec, running):
     """History of a run whose cage has other faces now: the old surfaces keep the new ones nearest to them, missing ones are
     made, surplus ones deleted (once in a history run). Returns the spec of `o`, None when it was deleted."""
     from .surftools import BUILD_KEY, make_or_update, surface_world
     done = running.setdefault("subdiv", set())
     run = str(spec.get("batch"))
-    if run in done:
+    if (run, spec["meshes"][0]) in done:
         return json.loads(o[BUILD_KEY])
-    done.add(run)
+    done.add((run, spec["meshes"][0]))
     mesh = bpy.data.objects.get(spec["meshes"][0])
     try:
         r, kf = result(spec)
@@ -224,8 +233,7 @@ def sync(o, spec, running):
     was = _patterns(mesh).get(run)
     if was and was["cage"] == kf:
         return spec
-    obs = [b for b in bpy.data.objects if BUILD_KEY in b and '"SUBDNURBS"' in b[BUILD_KEY]
-           and str(json.loads(b[BUILD_KEY]).get("batch")) == run]
+    obs = [b for b in bpy.data.objects if BUILD_KEY in b and '"SUBDNURBS"' in b[BUILD_KEY] and _run_of(b) == (run, mesh.name)]
     old = np.array([_middle(surface_world(b.name)[6]) for b in obs])
     new = np.array([_middle(s[4]) for s in r["surfaces"]])
     d = np.linalg.norm(old[:, None] - new[None], axis=2)
@@ -265,8 +273,7 @@ def area_of(obs):
     """The other surfaces that came out of the same runs as these (one Surface From Subdiv, one settled area); copies without
     history and shells of copies count apart."""
     def run(o):
-        spec = o.get("sc_build", "")
-        x = str(json.loads(spec).get("batch")) if '"SUBDNURBS"' in spec else o.get(SETTLED_KEY)
+        x = _run_of(o) if '"SUBDNURBS"' in o.get("sc_build", "") else o.get(SETTLED_KEY)
         return (x, o.get("sc_shell")) if x else None
     mine = {run(o) for o in obs} - {None}
     return [o for o in bpy.data.objects if "sc_surface" in o and o not in obs and run(o) in mine] if mine else []

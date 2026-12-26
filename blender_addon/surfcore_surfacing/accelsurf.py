@@ -43,7 +43,7 @@ def section_spacing(g, f):
 
 def accelerated_surface(sc, S, crv, opts, tol, stations=41):
     """(SurfT, contact (u, v) list, contact points O) of the Accelerated Surface along `crv` on S."""
-    from .fflange import _fit_tracks, _basis
+    from .fflange import _fit_tracks
     g = {"G1": 1, "G2": 2, "G3": 3}[opts.get("continuity", "G2")]
     m = g + 1
     L = float(opts.get("length", 20.0))
@@ -63,6 +63,9 @@ def accelerated_surface(sc, S, crv, opts, tol, stations=41):
     deg, kn = crv[0], crv[1]
     ta, tb = float(kn[deg]), float(kn[-deg - 1])
     (u0, u1), (v0, v1) = (S[2][S[0]], S[2][-S[0] - 1]), (S[3][S[1]], S[3][-S[1] - 1])
+    loops = opts.get("loops")                   # a picked edge (trimedge.rolled): None, or its surface's trims ([]: none)
+    if loops is not None:
+        side = -side                            # (what is kept of the surface lies on t x n)
 
     def on_surface(q):
         cu, cv, _d = sc.surface_closest(X, tuple(map(float, q)))
@@ -100,12 +103,14 @@ def accelerated_surface(sc, S, crv, opts, tol, stations=41):
         cu, cv, _d = sc.surface_closest(S, tuple(map(float, o)))
         e = 1e-6 * span
         return u0 + e < cu < u1 - e and v0 + e < cv < v1 - e and _d < 1e-6 * (1.0 + L)
-    if not inside(offset_point(p_m, t_m, w_m)[0]) and inside(offset_point(p_m, t_m, -w_m)[0]):
+    if loops is None and not inside(offset_point(p_m, t_m, w_m)[0]) and inside(offset_point(p_m, t_m, -w_m)[0]):
         side = -side
 
     def off_surface(x):                         # how far O lies off S (past its edge) at curve fraction x
         _c, p, n, t = frame(x)
         o, _no = offset_point(p, t, _unit(np.cross(n, t)) * side)
+        if loops:
+            return sc.face_closest_many(S, loops, [tuple(map(float, o))])[0][3]
         return sc.surface_closest(S, tuple(map(float, o)))[2]
 
     # Alias starts and ends the surface where the offset line meets the surface's edge
@@ -185,15 +190,29 @@ def accelerated_surface(sc, S, crv, opts, tol, stations=41):
     return F, [table[q][1] for q in ps], [tuple(map(float, table[q][2])) for q in ps]
 
 
+def on_edge(sc, spec, S):
+    """accelerated_surface along the picked edge of the history `spec` on S, and a note when the surface is trimmed away where it leaves."""
+    from .fflange import OFF_PART, _tol
+    from .trimedge import rolled
+    crv, loops, _uv = rolled(spec["surfaces"][0], spec["edge"])
+    F, uv, P = accelerated_surface(sc, S, crv, {**spec, "loops": loops}, _tol())
+    off = bool(loops) and max(r[3] for r in sc.face_closest_many(S, loops, P)) > 10.0 * _tol()
+    return F, uv, P, OFF_PART if off else ""
+
+
 def compute_build(sc, curves, surfs, spec):
-    """sc_build ACCEL (history): the surface again from the curve and its surface (world tuples)."""
+    """sc_build ACCEL (history): the surface again from the curve (or "edge") and its surface (world tuples)."""
     from .fflange import _tol
+    if "edge" in spec:
+        r = on_edge(sc, spec, surfs[0])
+        return r[0], r[3]
     F, _uv, _p = accelerated_surface(sc, surfs[0], curves[0], spec, _tol())
     return F, ""
 
 
-def chain_members(context, curves, surfs, opts):
-    """Chain Select: {curve: (its surface, its options)} of every run of tangent curves through the picked ones (chainrun.py).
+def chain_members(context, curves, surfs, opts, edges=()):
+    """Chain Select: {curve: (its surface, its options)} of every run of tangent curves through the picked ones (chainrun.py), and
+    {(surface name, edge): ...} of the runs of the picked `edges`; these go into their surfaces by themselves.
     Each member is built as one curve; where it runs against the run or its surface's normal is turned, Flip and the Normal
     Distance's sign are turned for it, so that all surfaces leave on the run's side and end above it (the side and the normal
     most of the run's length says: chainrun.Run). Neighbours on tangent surfaces then share the section at the joint. Not
@@ -203,15 +222,16 @@ def chain_members(context, curves, surfs, opts):
     from .chainrun import Run, joint_ends, picked_runs
     from .surfedit import sworld
     from .surftools import curve_world
+    from .chainrun import _line, edge_runs
     out, meets = {}, []
-    for run in picked_runs(context, curves, surfs, True)[0]:
+    for run in picked_runs(context, curves, surfs, True)[0] + edge_runs(context, edges):
         on = list(dict.fromkeys(s for _c, s in run))
-        R = Run(sc, [curve_world(c) for c, _s in run], [sworld(s) for s in on], [on.index(s) for _c, s in run],
-                names=[c.name for c, _s in run])
+        R = Run(sc, [_line(["E", *c]) if isinstance(c, tuple) else curve_world(c) for c, _s in run], [sworld(s) for s in on],
+                [on.index(s) for _c, s in run], names=["|".join(c) if isinstance(c, tuple) else c.name for c, _s in run])
         last = len(R.members) - 1
         for i, m in enumerate(R.members):
             c, so = run[m.idx]
-            turn = (-1.0 if m.rev else 1.0) * m.sign < 0.0
+            turn = not isinstance(c, tuple) and (-1.0 if m.rev else 1.0) * m.sign < 0.0
             joints = [i > 0 or R.closed, i < last or R.closed]     # (where the run goes on: no end slid to the surface's edge)
             out[c] = (so, {**opts, "flip": bool(opts.get("flip")) != turn, "normal_distance": opts["normal_distance"] * m.sign,
                            "joints": joints[::-1] if m.rev else joints})
@@ -220,8 +240,8 @@ def chain_members(context, curves, surfs, opts):
 
 
 class SURFCORE_OT_accelerated_surface(bpy.types.Operator):
-    """Accelerated Surface (Alias): a surface leaving the picked curve's surface tangent / curvature continuous a
-    Length across from the curve and ending a Normal Distance above the curve"""
+    """Accelerated Surface (Alias): a surface leaving the surface of the picked curve or edge tangent / curvature continuous a
+    Length across from it and ending a Normal Distance above it"""
     bl_idname = "surfcore.accelerated_surface"
     bl_label = "Accelerated Surface"
     bl_options = {'REGISTER', 'UNDO'}
@@ -259,14 +279,17 @@ class SURFCORE_OT_accelerated_surface(bpy.types.Operator):
     def execute(self, context):
         from . import create_cage, is_surface, rebuild_display, remember_selection, sc
         from .curves import is_sc_curve
+        from .edges import set_picked
         from .fflange import _tol
         from .surfedit import COS_KEY, sworld
         from .surftools import BUILD_KEY, curve_world
+        from .trimedge import picked_with
         sel = [o for o in context.selected_objects if not o.get("sc_display")]
         curves = [o for o in sel if is_sc_curve(o)]
         surfs = [o for o in sel if is_surface(o)]
-        if not curves:
-            self.report({'INFO'}, "Accelerated Surface: pick a curve on a surface (or a curve and its surface)")
+        edges = picked_with(context, curves)[0]
+        if not curves and not edges:
+            self.report({'INFO'}, "Accelerated Surface: pick a curve on a surface (or a curve and its surface), or a surface edge (Pick > Edge)")
             return {'CANCELLED'}
         opts = {"length": self.length, "normal_distance": self.normal_distance, "continuity": self.continuity,
                 "form": self.form, "flip": self.flip}
@@ -275,8 +298,9 @@ class SURFCORE_OT_accelerated_surface(bpy.types.Operator):
         made, notes = [], []
         own, meets = {}, []                     # Chain Select: a run's members, each on its surface, to the run's side
         if self.chain_select:
-            own, meets = chain_members(context, curves, surfs, opts)
-            curves += [c for c in own if c not in curves]
+            own, meets = chain_members(context, curves, surfs, opts, edges)
+            curves += [c for c in own if not isinstance(c, tuple) and c not in curves]
+            edges += [e for e in own if isinstance(e, tuple) and e not in edges]
         built = []                              # (curve, surface, history, surface built, offset points)
         for crv in curves:
             so, opts_c = own.get(crv, (None, opts))
@@ -295,14 +319,24 @@ class SURFCORE_OT_accelerated_surface(bpy.types.Operator):
                 notes.append(f"{crv.name}: {e}")
                 continue
             built.append((crv, so, {"tool": TOOL, "curves": [crv.name], "surfaces": [so.name], **opts_c}, F, offs))
+        for n, e in edges:                      # surface edges, also trim edges
+            so = bpy.data.objects[n]
+            spec = {"tool": TOOL, "curves": [], "surfaces": [n], "edge": e, **own.get((n, e), (so, opts))[1]}
+            try:
+                F, _uv, offs, note = on_edge(sc, spec, sworld(so))
+            except (ValueError, ZeroDivisionError, FloatingPointError, np.linalg.LinAlgError) as err:
+                notes.append(f"{n}: {err}")
+                continue
+            notes += [f"{n}: {note}"] if note else []
+            built.append(((n, e), so, spec, F, offs if self.offset_cos else None))
         at = {b[0]: i for i, b in enumerate(built)}
         pairs = [(at[a], ea, at[b], eb) for a, ea, b, eb in meets if a in at and b in at]
         if pairs:                               # the neighbours meet exactly, as their histories build them again
-            from .chainrun import add_joints, joined
+            from .chainrun import add_joints, called, joined
             specs = [b[2] for b in built]
             add_joints(specs, pairs)
-            raw = {b[0].name: b[3] for b in built}
-            built = [(c, so, sp, joined(sc, F, c.name, sp["joint"], lambda p: raw[p["curves"][0]]) if "joint" in sp else F, offs)
+            raw = {called(b[2]): b[3] for b in built}
+            built = [(c, so, sp, joined(sc, F, called(sp), sp["joint"], lambda p: raw[called(p)]) if "joint" in sp else F, offs)
                      for (c, so, _s, F, offs), sp in zip(built, specs)]
         for crv, so, spec, F, offs in built:
             ob = create_cage("AcceleratedSurface", F, list(so.users_collection))
@@ -323,6 +357,8 @@ class SURFCORE_OT_accelerated_surface(bpy.types.Operator):
         if not made:
             self.report({'WARNING'}, "Accelerated Surface: " + ("; ".join(notes) or "nothing built"))
             return {'CANCELLED'}
+        if edges:
+            set_picked(context.scene, [])
         for o in context.selected_objects:
             o.select_set(False)
         for o in made:

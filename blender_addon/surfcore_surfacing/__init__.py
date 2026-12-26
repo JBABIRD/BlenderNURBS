@@ -415,6 +415,11 @@ def _after_undo(*_args):
     selsync.forget()
     borders.invalidate()                    # undo and redo can put meshes back at the same addresses
     xsections.invalidate()
+    try:
+        if bpy.context.mode == 'OBJECT':
+            selsync.displays_decide(bpy.context.view_layer, False, area=False)
+    except (AttributeError, ReferenceError):
+        pass
 
 
 def with_display(ob):
@@ -1214,11 +1219,12 @@ def _sblend_surface(link):
         from .freeform import freeform_blend
         from .fflange import _tol
         from .surfedit import polynomial_surface
-        (A, ea), (B, eb) = trimedge.sides(a.name, link["edge_a"], b.name, link["edge_b"])
+        (A, ea), (B, eb) = trimedge.sides(a.name, link["edge_a"], b.name, link["edge_b"],
+                                          flow=link.get("rule") == "ALIAS2027" and link["la"] == link["lb"] == "G1")
         res, part_a, part_b, notes = freeform_blend(sc, polynomial_surface(A), ea, polynomial_surface(B), eb, link, _tol())
     else:
         res = trimedge.blend_surface(a.name, link["edge_a"], b.name, link["edge_b"], link["la"], link["lb"], link.get("ta", 1.0),
-                                     link.get("tb", 1.0))
+                                     link.get("tb", 1.0), link.get("rule"))
     return res, part_a, part_b, notes
 
 
@@ -1453,7 +1459,7 @@ def refresh(ob, depth=0, used=None, touched=None):
 def sync_display_selection(view_layer):
     """A surface is picked through its cage; its displayed surface shows the highlight.
     Whichever of the two changed since the last look decides the state of both (selsync.py)."""
-    if bpy.context.mode == 'OBJECT':
+    if bpy.context.mode == 'OBJECT' and not renames._state_["undoing"]:      # (after an undo: _after_undo)
         selsync.sync(view_layer)
 
 
@@ -1720,6 +1726,26 @@ def _alive(ob):
         return bool(ob.name)
     except ReferenceError:
         return False
+
+
+@persistent
+def before_depsgraph_update(scene, *_args):
+    """A new pick: cage and display are made the same before Blender evaluates the scene. Done after it (on_depsgraph_update, which
+    still sees to everything else) the change makes Blender evaluate a second time: 0.3 s at 60000 objects."""
+    global _busy
+    ctx = bpy.context
+    if _busy or ctx.scene != scene or ctx.mode != 'OBJECT':
+        return
+    try:
+        _busy = True
+        vl = ctx.view_layer
+        if selsync.only_picks_changed(vl):
+            filter_area_pick(scene, vl)
+            sync_display_selection(vl)
+    except (AttributeError, ReferenceError):
+        pass
+    finally:
+        _busy = False
 
 
 @persistent
@@ -2306,7 +2332,7 @@ class SURFCORE_OT_blend_surface(bpy.types.Operator):
         if "AUTO" in (ea, eb):
             ea, eb = trimedge.facing(a, b, ea, eb)
         link = {"a": a.name, "edge_a": ea, "b": b.name, "edge_b": eb, "la": self.continuity_a,
-                "lb": self.continuity_b, "ta": self.tangent_a, "tb": self.tangent_b}
+                "lb": self.continuity_b, "ta": self.tangent_a, "tb": self.tangent_b, "rule": "ALIAS2027"}
         if self.continuity_a == self.continuity_b == "G0":
             from .surftools import crown_spec
             cr = crown_spec(self)
@@ -2958,6 +2984,8 @@ def register():
     bpy.types.VIEW3D_MT_surface_add.append(menu_add)
     if on_depsgraph_update not in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.append(on_depsgraph_update)
+    if before_depsgraph_update not in bpy.app.handlers.depsgraph_update_pre:
+        bpy.app.handlers.depsgraph_update_pre.append(before_depsgraph_update)
     if _clear_display_cache not in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.append(_clear_display_cache)
     for hl in (bpy.app.handlers.undo_post, bpy.app.handlers.redo_post):
@@ -2981,6 +3009,8 @@ def unregister():
         _draw_handle = None
     if on_depsgraph_update in bpy.app.handlers.depsgraph_update_post:
         bpy.app.handlers.depsgraph_update_post.remove(on_depsgraph_update)
+    if before_depsgraph_update in bpy.app.handlers.depsgraph_update_pre:
+        bpy.app.handlers.depsgraph_update_pre.remove(before_depsgraph_update)
     for h in [h for h in bpy.app.handlers.load_post if getattr(h, "__name__", "") == "_clear_display_cache"]:
         bpy.app.handlers.load_post.remove(h)
     for hl in (bpy.app.handlers.undo_post, bpy.app.handlers.redo_post):

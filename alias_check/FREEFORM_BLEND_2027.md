@@ -68,3 +68,38 @@ to 1e-6 mm (Rust test `freeform_blend_like_alias`); default continuity G1 / G1 a
 
 Not compared: G2 / G3 sides (Surfcore keeps its Align rows there), Blend Control Shape values other than 1,
 Modify Parameter, Flow options, Crown, trimmed or chained edges.
+
+## The tangents' lengths and directions (Alias 2027.1, 2026-12-26)
+
+The rule above (a third of the chord) came from parts whose tangents are parallel. Five more blends G1 / G1 with the defaults, on bicubic
+plates 100 x 100 mm (CVs on an even grid, z of CV (u, v) = fa = 60 u (1 - u) + 20 v^2 - 12 u v, or fb = 12 + 14 u - 10 u^2 + 36 v (1 - v),
+f2 = fb + 20 u). Picks: click both edges, then Build in the view.
+
+| case | side A | side B |
+|---|---|---|
+| facing | x 60..160, y 150..250, fa, edge u1 | x 200..300, f2, edge u0 |
+| away | the same plate, edge u0 (x 60) | the same edge |
+| outer | x 300..400, fa, edge u0 | x 430..530, fb, edge u1 |
+| trim | x 300..400, fa, trimmed at uv (.828,0) (.90,.33) (.80,.66) (.741,1) | x 430..530, fb, trimmed at (.257,1) (.32,.66) (.31,.33) (.25,0) |
+| slanted | x 60..160, y 300..400, fa, trimmed at the line (.95,0) - (.5,1) | x 200..300, y 300..400, f2, edge u0 |
+
+Lengths of the tangents (first CV to second), as a multiple of a third of the chord there; turn = the angle between the two tangents:
+- facing: at the ends 1.029296 and 1.038711 on both sides = **1 / cos^2(turn / 4)**, the handles of a circular arc (parallel tangents: 1,
+  the older cases). Between the ends b runs linearly as before (inner CVs within 0.012 mm of that).
+- away, outer (a tangent points away from the other edge): 1.000000 at the ends, and all along the edge a third of the chord **there**
+  (within 0.04 %, Alias' own fit), not linear.
+- trim, slanted (a trim edge on a side): 1 / cos^2(turn / 4) at **every** point of the edge (within 5e-5).
+
+Directions along a trim edge: at the two ends exactly along the trimmed surface's neighbouring edges (Flow Control's default Edge Align),
+inside within 0.6 deg (trim) and 0.8 deg (slanted, the edge 24 deg from square) of the direction turned evenly between them. Surfcore went
+square to the edge (12 deg off at the ends). The small rest inside was not solved (tried: the surface's own lines, parallel transport). A sixth case (trim edge a quarter arc from the edge
+v0 to the edge u0) turns Alias' tangents over near the end (the last 2nd CV (60, 191.8) from (60, 245)) and folds the surface: 33 CVs along,
+not a result to copy; Surfcore keeps an end square to the edge when the neighbouring edge hardly crosses it.
+
+Structure: trim: degree 3 along, 4 even spans over the edge's length (edge 0.0079 mm and 0.034 deg off on A, 0.0009 mm and 0.008 deg on B);
+slanted: 1 span. Surfcore: degree 5, fewest spans within the scene's tolerances (0.0011 mm, 0.024 deg on A).
+
+Largest distance of Alias' surface from Surfcore's, before / after (mm): facing 0.153 / 0.003, away 0.041 / 0.005, trim 1.494 / 0.017,
+slanted 2.877 / 0.043. In the core: `TangentLaw` in align.rs; new histories hold `"rule": "ALIAS2027"`, older ones keep the chord's third and
+the rows square to a trim edge. Only for G1 on both sides: G2 / G3 were not compared and stay as they were. Flow, Modify Range, Form Factor
+and Explicit Control (freeform.py) take the arc's length at the two ends too (facing with Explicit Control on: 0.0005 mm from Alias).

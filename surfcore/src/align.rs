@@ -984,6 +984,103 @@ pub fn blend_surface(
     tangent_scale_a: f64,
     tangent_scale_b: f64,
 ) -> Result<NurbsSurface, Error> {
+    blend_surface_arc(a, edge_a, b, edge_b, level_a, level_b, tangent_scale_a, tangent_scale_b, TangentLaw::Chord)
+}
+
+/// How long a G1 / G1 blend's tangents are (alias_check/FREEFORM_BLEND_2027.md).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TangentLaw {
+    /// A third of the chord at the two ends of the edges, linear in between.
+    Chord,
+    /// Alias 2027.1 between natural edges: at the ends chord / 3 / cos2(turn / 4), the handles of a circular arc, linear in
+    /// between; where a tangent points away from the other edge a third of the chord, all along the edges.
+    Alias,
+    /// Alias 2027.1 with a trim edge: the same lengths, taken all along the edges.
+    AliasAlong,
+}
+
+/// The tangents' reach on one side of a blend.
+#[derive(Clone)]
+enum Reach {
+    /// The chord at the slave's u start and u end.
+    Ends(f64, f64),
+    /// b1 per control point along the master's edge.
+    Columns(Vec<f64>),
+}
+
+/// The tangents of `TangentLaw::Alias` / `AliasAlong` on both sides (edges at V1, compatible, running the same way).
+fn blend_tangents(ma: &NurbsSurface, mb: &NurbsSurface, along: bool) -> Result<(Option<Reach>, Option<Reach>), Error> {
+    use crate::basis::{basis_derivatives, find_span};
+    let (p, n, kn) = (ma.degree_u, ma.count_u, &ma.knots_u);
+    let sides = [ma, mb].map(|m| (0..n).map(|i| column(m, i).derivatives(m.domain_v().1, 1)).collect::<Vec<_>>());
+    let at = |t: f64| -> (Vec<f64>, [Vec3; 4]) {
+        let span = find_span(kn, p, n, t);
+        let b = &basis_derivatives(kn, p, span, t, 0)[0];
+        let mut row = vec![0.0; n];
+        let mut x = [Vec3::default(); 4];
+        for (j, w) in b.iter().enumerate() {
+            let i = span - p + j;
+            row[i] = *w;
+            for s in 0..2 {
+                x[2 * s] = x[2 * s] + sides[s][i][0] * *w;
+                x[2 * s + 1] = x[2 * s + 1] + sides[s][i][1] * *w;
+            }
+        }
+        (row, x)
+    };
+    let sites: Vec<_> = (0..n).map(|i| at(kn[i + 1..=i + p].iter().sum::<f64>() / p as f64)).collect();
+    if sites.iter().any(|(_, x)| x[1].norm() < 1e-300 || x[3].norm() < 1e-300) {
+        return Err(Error::Invalid("master has no tangent at the joint".into()));
+    }
+    // (edges that share a corner have no chord there: that says nothing about the direction)
+    let none = 1e-9 * sites.iter().map(|(_, x)| x[0].distance(x[2])).fold(0.0, f64::max);
+    let facing = sites
+        .iter()
+        .all(|(_, x)| x[0].distance(x[2]) <= none || (x[1].dot(x[2] - x[0]) > 0.0 && x[3].dot(x[0] - x[2]) > 0.0));
+    let reach: Vec<f64> = sites
+        .iter()
+        .map(|(_, x)| {
+            let turn = (-x[1].dot(x[3]) / (x[1].norm() * x[3].norm())).clamp(-1.0, 1.0).acos();
+            x[0].distance(x[2]) / if facing { (turn / 4.0).cos().powi(2) } else { 1.0 }
+        })
+        .collect();
+    if facing && !along {
+        let ends = Reach::Ends(reach[0], reach[n - 1]);
+        return Ok((Some(ends.clone()), Some(ends)));
+    }
+    // (so that the row b1 D is as long as asked at the Greville points)
+    let solve = |s: usize| -> Result<Vec<f64>, Error> {
+        let rows = sites
+            .iter()
+            .map(|(row, x)| {
+                let d = x[2 * s + 1] * (1.0 / x[2 * s + 1].norm());
+                row.iter().zip(&sides[s]).map(|(w, c)| w * c[1].dot(d)).collect()
+            })
+            .collect();
+        Ok(crate::ops::solve_dense(rows, reach.iter().map(|r| vec![*r]).collect())?.into_iter().map(|r| r[0]).collect())
+    };
+    let (b0, b1) = (solve(0)?, solve(1)?);
+    // tangents that turn wildly along the edge: the lengths of the two ends are safer than ones that change sign
+    if b0.iter().chain(&b1).any(|x| *x < 0.0) {
+        let ends = Reach::Ends(reach[0], reach[n - 1]);
+        return Ok((Some(ends.clone()), Some(ends)));
+    }
+    Ok((Some(Reach::Columns(b0)), Some(Reach::Columns(b1))))
+}
+
+/// `blend_surface` with the tangents' lengths by `law`.
+#[allow(clippy::too_many_arguments)]
+pub fn blend_surface_arc(
+    a: &NurbsSurface,
+    edge_a: Edge,
+    b: &NurbsSurface,
+    edge_b: Edge,
+    level_a: Level,
+    level_b: Level,
+    tangent_scale_a: f64,
+    tangent_scale_b: f64,
+    law: TangentLaw,
+) -> Result<NurbsSurface, Error> {
     let ka = check_order(level_a)?;
     let kb = check_order(level_b)?;
     if a.is_rational() || b.is_rational() {
@@ -1030,9 +1127,15 @@ pub fn blend_surface(
     }
     let ruled = NurbsSurface::new(ma.degree_u, degree, ma.knots_u.clone(), crate::basis::bezier_knots(degree), ma.count_u, nv, pts, None)?;
     let n = ra.len();
-    let chords = Some((ra[0].distance(rb[0]), ra[n - 1].distance(rb[n - 1])));
-    let s1 = align_surface_inner(&ma, Edge::V1, &ruled, Edge::V0, &AlignOptions { continuity: level_a, tangent_scale: tangent_scale_a, ..Default::default() }, chords)?;
-    let s2 = align_surface_inner(&mb, Edge::V1, &s1.result, Edge::V1, &AlignOptions { continuity: level_b, tangent_scale: tangent_scale_b, ..Default::default() }, chords)?;
+    let (reach_a, reach_b) = match law {
+        TangentLaw::Chord => (None, None),
+        _ if ka != 1 || kb != 1 => (None, None),
+        _ => blend_tangents(&ma, &mb, law == TangentLaw::AliasAlong)?,
+    };
+    let ends = Reach::Ends(ra[0].distance(rb[0]), ra[n - 1].distance(rb[n - 1]));
+    let (reach_a, reach_b) = (reach_a.unwrap_or_else(|| ends.clone()), reach_b.unwrap_or(ends));
+    let s1 = align_surface_inner(&ma, Edge::V1, &ruled, Edge::V0, &AlignOptions { continuity: level_a, tangent_scale: tangent_scale_a, ..Default::default() }, Some(reach_a))?;
+    let s2 = align_surface_inner(&mb, Edge::V1, &s1.result, Edge::V1, &AlignOptions { continuity: level_b, tangent_scale: tangent_scale_b, ..Default::default() }, Some(reach_b))?;
     Ok(s2.result)
 }
 
@@ -1066,7 +1169,7 @@ fn align_surface_inner(
     slave: &NurbsSurface,
     slave_edge: Edge,
     opts: &AlignOptions,
-    chords: Option<(f64, f64)>,
+    chords: Option<Reach>,
 ) -> Result<AlignResult<NurbsSurface>, Error> {
     let k = check_order(opts.continuity)?;
     if master.is_rational() {
@@ -1107,7 +1210,13 @@ fn align_surface_inner(
         .collect();
     let mut betas = default_betas(&pairs, k, opts)?;
     let per_column: Option<Vec<f64>> = match chords {
-        Some((c0, c1)) if k >= 1 => {
+        Some(Reach::Columns(b)) if k >= 1 => {
+            if b.len() != m.count_u {
+                return Err(Error::Invalid("blend tangents do not fit the edge".into()));
+            }
+            Some(b.iter().map(|x| x * opts.tangent_scale).collect())
+        }
+        Some(Reach::Ends(c0, c1)) if k >= 1 => {
             let (c0, c1) = if flip { (c1, c0) } else { (c0, c1) };
             let n = m.count_u;
             let (m0, m1) = (pairs[0].0[1].norm(), pairs[n - 1].0[1].norm());

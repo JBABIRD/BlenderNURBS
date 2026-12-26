@@ -165,25 +165,49 @@ def picked_runs(context, curves, surfs, chain, angle=ANGLE):
 SHARP = 60.0            # degrees: a run over sharp edges (Panel Gap, gapcrease.py) may turn so much at each
 
 
+def edge_runs(context, edges, grow=True):
+    """The runs of picked surface edges (trimedge.runs) as [((surface name, edge), surface)] for `base_spec`."""
+    from .trimedge import runs
+    return [[((n, e), bpy.data.objects[n]) for n, e in r] for r in runs(context, edges, grow)]
+
+
+def _line(it):
+    """The curve of a run's member in the history: ["C", curve name] or ["E", surface name, edge] (what is kept on its side t x n)."""
+    if it[0] == "E":
+        from .trimedge import rolled
+        return rolled(it[1], it[2])[0]
+    from .surftools import curve_world
+    return curve_world(bpy.data.objects[it[1]])
+
+
+def keeps_right(spec):
+    """Of a run of surface edges: whether what is kept lies on its side t x n (as `rolled` turns a single edge)."""
+    rev, turned = spec["run"]["flags"][0]
+    return rev == turned
+
+
 def base_spec(tool, run, others=(), crease=False, **more):
-    """The history of what is built from a run [(curve, surface)]; `others`: further surfaces its contacts may lie on. Every piece adds
+    """The history of what is built from a run [(curve, surface)], or [((surface name, edge), surface)] of edges ("inputs"); `others`: further surfaces its contacts may lie on. Every piece adds
     its "k" (the member; None: one surface for all). crease: the run goes over sharp edges ("part": which stretch between them each
     curve belongs to)."""
     from . import sc
     from .importing import TRIM_KEY
     from .surfedit import sworld
-    from .surftools import curve_world
     surfs = list(dict.fromkeys([s for _c, s in run] + list(others)))
-    R = Run(sc, [curve_world(c) for c, _s in run], [sworld(s) for s in surfs], [surfs.index(s) for _c, s in run],
-            names=[c.name for c, _s in run], angle=SHARP if crease else ANGLE)
+    items = [["E", *c] if isinstance(c, tuple) else ["C", c.name] for c, _s in run]
+    R = Run(sc, [_line(it) for it in items], [sworld(s) for s in surfs], [surfs.index(s) for _c, s in run],
+            names=["|".join(it[1:]) for it in items], angle=SHARP if crease else ANGLE)
     order, more_run = [m.idx for m in R.members], {}
     if crease:
         from .gapcrease import parts_of
         part = {m.idx: i for i, p in enumerate(parts_of(R)[0]) for m in p.members}
         more_run = {"crease": True, "part": [part[i] for i in order]}
-    return {"tool": tool, "curves": [run[i][0].name for i in order], "surfaces": [s.name for s in surfs],
+    if any(it[0] == "E" for it in items):
+        more["inputs"] = [items[i] for i in order]
+    return {"tool": tool, "curves": [items[i][1] for i in order if items[i][0] == "C"], "surfaces": [s.name for s in surfs],
             "run": {"of": [surfs.index(run[i][1]) for i in order], "flags": [[bool(m.rev), m.sign < 0] for m in R.members], **more_run},
-            "loops": {s.name: json.loads(s[TRIM_KEY])["loops"] if TRIM_KEY in s else None for s in surfs}, **more}
+            "loops": {s.name: json.loads(s[TRIM_KEY])["loops"] if TRIM_KEY in s and not any(s.name == it[1] for it in items if it[0] == "E")
+                      else None for s in surfs}, **more}                  # (of edges: read when it is built, see `result`)
 
 
 # --------------------------------------------------------------------------- the surfaces under a run
@@ -745,9 +769,14 @@ def joined(sc, S, name, joints, raw):
     S = ready(sc, S)
     for j in joints:
         N = ready(sc, raw(j["spec"]))
-        other = j["spec"]["curves"][0]
+        other = called(j["spec"])
         S = meet(S, j["end"], N, j["their"])[0] if name < other else meet(N, j["their"], S, j["end"])[1]
     return S
+
+
+def called(spec):
+    """What tells the pieces of one run apart: the piece's curve, or its surface and edge."""
+    return f"{spec['surfaces'][0]}|{spec['edge']}" if "edge" in spec else spec["curves"][0]
 
 
 def add_joints(specs, pairs):
@@ -778,6 +807,10 @@ def result(sc, spec, curves=None, surfs=None):
         curves = [curve_world(bpy.data.objects[n]) for n in spec["curves"]]
         surfs = [surface_world(n) for n in spec["surfaces"]]
     loops = {**spec["loops"], **{n: v for n, v in (spec.get("retrim") or {}).items() if n in spec["loops"]}}
+    if "inputs" in spec:                                        # surface edges: with the trims they have now
+        from .trimedge import loops_of
+        curves = [_line(it) for it in spec["inputs"]]
+        loops.update({it[1]: loops_of(bpy.data.objects[it[1]]) or None for it in spec["inputs"] if it[0] == "E"})
     key = json.dumps({k: v for k, v in spec.items() if k not in _OWN and k != "loops"}, sort_keys=True) + json.dumps(loops) \
         + repr((curves, surfs))
     if _cache.get("key") != key:

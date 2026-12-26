@@ -548,7 +548,7 @@ def _piece(spec):
         return json.dumps([spec["source"], spec["key"]])
     return json.dumps([spec.get("tool"), spec.get("piece"), spec.get("part"), spec.get("idx"), spec.get("k"),
                        spec.get("curves") if spec.get("tool") != "COPYSURF" else None,
-                       spec.get({"OFFSETWALL": "edge", "TUBOFFCOS": "side", "FILLETFLANGE": "edge", "TFLANGE": "edge", "FILLETCOS": "edge"}.get(spec.get("tool"), "")), spec.get("seg")], sort_keys=True)
+                       spec.get({"OFFSETWALL": "edge", "TUBOFFCOS": "side", "FILLETFLANGE": "edge", "TFLANGE": "edge", "FILLETCOS": "edge", "ACCEL": "edge"}.get(spec.get("tool"), "")), spec.get("seg")], sort_keys=True)
 
 
 def family(ob):

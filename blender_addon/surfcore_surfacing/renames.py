@@ -282,6 +282,9 @@ def _copies(batch):
         if change:
             _in(o, change, _forms(change))
         o[OWN] = o.name
+    if any("sc_settled" in o or (o.type == 'MESH' and "sc_settled" in o.data.attributes) for o in batch):
+        from .subdsettle import copied
+        copied(batch)
 
 
 def _settle():

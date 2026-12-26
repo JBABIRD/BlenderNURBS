@@ -252,8 +252,43 @@ class _Edge:
         return float(np.linalg.norm(np.diff(q, axis=0), axis=1).sum())
 
 
+def _across(A, t):
+    """The way over the surface from edge A's points t to the opposite edge: lengths."""
+    P, d = A.P, 1 - A.d
+    uv = np.empty((len(t), 17, 2))
+    uv[..., A.d], uv[..., d] = np.asarray(t)[:, None], np.linspace(P.lo[d], P.hi[d], 17)
+    return np.linalg.norm(np.diff(P.at(uv.reshape(-1, 2), 0)[0].reshape(len(t), 17, 3), axis=1), axis=2).sum(axis=1)
+
+
+def _others(found):
+    """Pairs (link, another link that covers most of its stretch on one of its edges)."""
+    at = {}
+    for y in found:
+        for e in (y[0], y[3]):
+            at.setdefault(id(e), []).append(y)
+    for z in found:
+        for e, a, b in (z[:3], z[3:6]):
+            lo, hi = min(a, b), max(a, b)
+            for y in at[id(e)]:
+                for f, c, d in (y[:3], y[3:6]):
+                    if y is not z and f is e and min(hi, max(c, d)) - max(lo, min(c, d)) > 0.5 * (hi - lo):
+                        yield z, y
+
+
+def _crowded(found):
+    """Do more than two surfaces meet at an edge?"""
+    return any(True for _ in _others(found))
+
+
+def _nearer(found):
+    """Without the links across a strip narrower than the gap: where an edge has a much nearer partner on the same stretch."""
+    drop = {id(x) for x, y in _others(found) if y[6] < 0.25 * x[6]}
+    return [x[:6] for x in found if id(x) not in drop]
+
+
 def links(patches, gap, short):
-    """The stretches where two edges lie within `gap` of each other: [(edge, a0, a1, edge, b0, b1)], a0 beside b0."""
+    """The stretches where two edges lie within `gap` of each other: [(edge, a0, a1, edge, b0, b1)], a0 beside b0. The two long edges of
+    a strip that is no wider than the gap are no joint: a closed surface is much longer across than its edges are apart."""
     E = [_Edge(i, P, e) for i, P in enumerate(patches) for e in EDGES]
     out = []
     for x, A in enumerate(E):
@@ -278,10 +313,12 @@ def links(patches, gap, short):
                 step = np.diff(t) * np.sign(t[-1] - t[0])       # (a fold: the edge comes back on itself)
                 if (step <= 0).any() or B.between(t[0], t[-1]) < 0.5 * A.between(a0, a1):
                     continue
+                if A.i == B.i and A.d == B.d and (off > 0.5 * _across(A, inner)).any():
+                    continue
                 ends = [B.t[0] if B.between(B.t[0], v) <= short else B.t[-1] if B.between(v, B.t[-1]) <= short else v for v in (t[0], t[-1])]
                 if ends[0] != ends[1]:
-                    out.append((A, a0, a1, B, ends[0], ends[1]))
-    return out
+                    out.append((A, a0, a1, B, ends[0], ends[1], float(off.max())))
+    return _nearer(out)
 
 
 def even(P, d, b, n):
@@ -388,7 +425,8 @@ class Cage:
                         self.part[y], self.flip[y] = i, self.flip[x] ^ t
                         todo.append(y)
                     elif self.flip[y] != self.flip[x] ^ t:
-                        raise CannotConvert("the surfaces have no two sides (a Moebius strip)")
+                        raise CannotConvert("more than two surfaces meet at one edge" if _crowded(found) else
+                                            "the surfaces have no two sides (a Moebius strip)")
         flat = np.array([find(x) for x in range(n)])
         names, self.ids = np.unique(flat, return_inverse=True)
         self.count = len(names)
@@ -929,7 +967,7 @@ def convert(surfaces, tol=1e-5, spans=None, gap=1e-3, short=3e-4, smooth=True, b
         if kind == "many":
             raise CannotConvert("more than two surfaces meet at one edge")
         if kind:
-            raise CannotConvert("the surfaces' edges fold onto themselves")
+            raise CannotConvert("the surfaces' edges fold onto themselves, or a surface is there twice")
         cage.start([all(x is not None for x in exact[i]) and _is_even(cage.lines[i]) for i in range(len(patches))], 10 * SAME * size)
         regular = all(x is not None for q in exact for x in q)
         got = None

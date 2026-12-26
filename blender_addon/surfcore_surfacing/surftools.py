@@ -969,10 +969,11 @@ def keep_continuity(sc, S, edge, N, nedge, rev):
     return _with_next_row(S, edge, R + a[:, None] * ns), True
 
 
-def surface_offset_fit(S, dist, tol, per_span=6, max_spans=64, edge_accuracy=False, mode="AUTOMATIC", explicit=None):
+def surface_offset_fit(S, dist, tol, per_span=6, max_spans=64, edge_accuracy=False, mode="AUTOMATIC", explicit=None, old=False,
+                       rational=True):
     """Surface Offset as Alias 2027.1 (alias_check/OFFSET_2027.md; CVs within 5e-6 mm on its recorded surfaces): the
-    exact offset sampled at `per_span` equal steps of the original's parameter per span (Alias: 6; a degree-1
-    direction only at the span ends); the samples' parameters on the result follow the chord ratio (offset chord /
+    exact offset sampled at 2 x degree equal steps of the original's parameter per span (Alias, degrees 2 to 5; a degree-1
+    direction only at the span ends; old: `per_span` up to degree 5, as before 2026-12-26); the samples' parameters on the result follow the chord ratio (offset chord /
     original chord) along the middle isoparm of the other direction, scaled to the original's range, and the
     result's knots are those parameters at the span breaks; offsetrule.end_weighted_fit in u and in v. While the
     deviation at the sample points (the result's distance to the original against the offset distance) is above tol,
@@ -984,10 +985,12 @@ def surface_offset_fit(S, dist, tol, per_span=6, max_spans=64, edge_accuracy=Fal
     original's parameter, 2 x degree samples per span of the result, the same map and fit. A negative spans value in
     explicit is Alias' Max UV: the Automatic refinement with the explicit degrees, at most that many spans in each direction (Alias 2027.1,
     alias_check/offset_maxuv_2027.json).
+    A rational surface's offset is rational (Alias 2027.1; not with old or rational=False): the original's weights with the
+    breaks inserted, the points fitted with them (a cylinder's offset is the exact cylinder, one span).
     Returns (SurfT, (spans u, spans v), deviation)."""
     from . import sc
     from .curveedit import basis_matrix
-    from .offsetrule import MIN_SPAN_MM, end_weighted_fit, keep_clear
+    from .offsetrule import MIN_SPAN_MM, end_weighted_fit, keep_clear, rational_surface_fit, weights_on
     from .surfedit import clamped_surface
     if mode != "CV":                            # a closed (periodic) surface: the fit needs clamped knots
         S = clamped_surface(S)
@@ -1026,8 +1029,8 @@ def surface_offset_fit(S, dist, tol, per_span=6, max_spans=64, edge_accuracy=Fal
     def steps(d, p):
         # Alias' 6 per span; from degree 6 on that is not more samples than CVs (the fit then passes through them all
         # and the deviation there is always 0: a degree 7 offset stayed 1 span, 0.19 mm off at tolerance 0.1): 2 x degree
-        # as the curve offset (offsetrule.sample_count; not compared with Alias)
-        return 1 if d == 1 else per_span if p < per_span else 2 * p
+        # as the curve offset (offsetrule.sample_count)
+        return 1 if d == 1 else per_span if old and p < per_span else 2 * p
 
     def fit(fu, fv, pu=du, pv=dv, nsu=None, nsv=None):
         us, su, bu = params(fu, pu, nsu or steps(du, pu))
@@ -1047,21 +1050,36 @@ def surface_offset_fit(S, dist, tol, per_span=6, max_spans=64, edge_accuracy=Fal
                 G[q] = G[q].mean(axis=0)        # a smooth pole (sphere) stays one point: its normal is a limit, with noise
         Bu, Bv = basis_matrix(ru, pu, mu), basis_matrix(rv, pv, mv)
         nu_, nv_ = Bu.shape[1], Bv.shape[1]
-        Q = np.einsum("ai,ijk,bj->abk", end_weighted_fit(Bu, np.eye(len(us))), G, end_weighted_fit(Bv, np.eye(len(vs))))
+        Wn = None
+        if W is not None and rational and not old and (pu, pv) == (du, dv):
+            Wn = weights_on(du, ku, np.asarray(W, dtype=np.float64).reshape(nu, nv), fu)
+            Wn = None if Wn is None else weights_on(dv, kv, Wn.T, fv)
+        if Wn is not None:
+            Wn = Wn.T
+            Q = rational_surface_fit(Bu, Bv, Wn, G)
+            Fw = Bu @ Wn @ Bv.T
+        else:
+            Q = np.einsum("ai,ijk,bj->abk", end_weighted_fit(Bu, np.eye(len(us))), G, end_weighted_fit(Bv, np.eye(len(vs))))
         # the deviation at the sample points (as Alias): how far the result's distance to the original is from the
         # offset distance there (along the surface the result may run off the samples' parameters)
-        F = np.einsum("ia,abk,jb->ijk", Bu, Q, Bv)
+        F = np.einsum("ia,abk,jb->ijk", Bu, Q if Wn is None else Q * Wn[:, :, None], Bv)
+        if Wn is not None:
+            F = F / Fw[:, :, None]
         E = np.zeros(F.shape[:2])
-        # a rational surface (cylinder, cone ...) is checked on its edges too: the result has no weights, and a
+        # a rational surface (cylinder, cone ...) is checked on its edges too: a result without weights of a
         # 2 x 1 cylinder sampled only on its edges kept 1 x 1 spans, millimetres off
-        lo = 0 if edge_accuracy or W is not None else 1
+        # Alias 2027.1 checks the edge samples too with Edge Accuracy off (a 2 x 3 degree surface: its 7 x 3 spans come
+        # out so), but not where a direction has no samples inside (a ruled skin stays 1 x 1, 0.14 mm off at 0.1)
+        inside = min(F.shape[0], F.shape[1]) > 2
+        lo = 0 if edge_accuracy or W is not None or (inside and not old) else 1
         for i in range(lo, F.shape[0] - lo):
             for j in range(lo, F.shape[1] - lo):
                 want = float(np.linalg.norm(G[i, j] - base[i, j]))
                 E[i, j] = abs(float(sc.surface_closest(S, tuple(map(float, F[i, j])))[2]) - want)
         # equal deviations (a symmetric surface): the last one, as Alias on mx_a
         i, j = (int(x) for x in np.argwhere(E >= E.max() * (1.0 - 1e-6))[-1])
-        res = (pu, pv, ru, rv, Q.shape[0], Q.shape[1], [tuple(map(float, q)) for q in Q.reshape(-1, 3)], None)
+        res = (pu, pv, ru, rv, Q.shape[0], Q.shape[1], [tuple(map(float, q)) for q in Q.reshape(-1, 3)],
+               None if Wn is None else [float(x) for x in Wn.reshape(-1)])
 
         def worst():
             """The original's parameters of the largest deviation: the peak next to the worst sample."""
@@ -1097,7 +1115,7 @@ def surface_offset_fit(S, dist, tol, per_span=6, max_spans=64, edge_accuracy=Fal
             pu, pv, cap = max(1, eu), max(1, ev), max(1, -int(explicit[2]))
             bku0 = sorted(set(ku[du:len(ku) - du]))
             bkv0 = sorted(set(kv[dv:len(kv) - dv]))
-            nsu, nsv = (per_span if pu == du else 2 * pu), (per_span if pv == dv else 2 * pv)
+            nsu, nsv = (per_span if old and pu == du else 2 * pu), (per_span if old and pv == dv else 2 * pv)
             fitp = (lambda a, b: fit(a, b, pu, pv, nsu, nsv))
 
             def thin(b, c):
@@ -1468,7 +1486,7 @@ def _ball_side(sc, piece, surfs, sides):
     return None if best is None else best[1]
 
 
-def crown_surface(S, cr, near=None, inside=None, sc=None):
+def crown_surface(S, cr, near=None, inside=None, sc=None, skin=False):
     """Alias' Crown Options (Surface Tool Common Parameters, 2027 help: Crown Shape 1 = one centre CV row, degree 2)
     on a ruled surface (degree 1 with two CV rows across): the middle row of a degree 2 section is lifted along the
     ruled surface's normal so the surface's middle is the crown height off the ruling (Proportional: height = value x
@@ -1485,7 +1503,9 @@ def crown_surface(S, cr, near=None, inside=None, sc=None):
     ball at the middle row; Alias lifts the crown away from it, toward the corner (Flip: toward the ball).
     sc given (Multi-Surface Draft, as Alias 2027.1, alias_check/DRAFT_2027.md): each CV's lift is along the ruled
     surface's normal (Su x Sv) at the closest point of the first row's CV on that row's curve (within 4e-4 mm of
-    Alias; the CV polygon's normal was 0.25 mm off)."""
+    Alias; the CV polygon's normal was 0.25 mm off).
+    skin (with sc): as Alias 2027.1's Skin (alias_check/SKIN_2027.md, exact): each CV's lift is against the normal (Su x Sv)
+    halfway across at the CV's Greville parameter, Proportional times the ruling's width there square to Su."""
     du, dv, ku, kv, nu, nv, pts, w = S
     P = np.asarray(pts, dtype=np.float64).reshape(nu, nv, 3)
     W = None if w is None else np.asarray(w, dtype=np.float64).reshape(nu, nv)
@@ -1535,11 +1555,28 @@ def crown_surface(S, cr, near=None, inside=None, sc=None):
 
         def normal_at(i):                       # noqa: F811 (the draft's rule replaces the polygon normal)
             return _exact.get(i, _poly(i))
+    widths = {}
+    if skin and W is None:
+        ca, cb = (du, list(ku), [tuple(map(float, q)) for q in A], None), (du, list(ku), [tuple(map(float, q)) for q in B], None)
+        _lift = {}
+        for i in range(n_):
+            g = min(max(sum(ku[i + 1:i + du + 1]) / du, ku[du]), ku[len(ku) - du - 1])
+            a0, a1 = (np.array(x) for x in sc.curve_eval(ca, float(g), 1)[:2])
+            b0, b1 = (np.array(x) for x in sc.curve_eval(cb, float(g), 1)[:2])
+            su, sv = 0.5 * (a1 + b1), b0 - a0
+            nn = -np.cross(su, sv)
+            if np.linalg.norm(nn) > 1e-300:
+                _lift[i] = nn / np.linalg.norm(nn)
+                widths[i] = float(np.linalg.norm(nn) / np.linalg.norm(su))
+        _before = normal_at
+
+        def normal_at(i):                       # noqa: F811 (the skin's rule)
+            return _lift.get(i, -_before(i))
     sgn = -1.0 if inside is not None and float(normal_at(n_ // 2) @ np.asarray(inside, dtype=np.float64)) > 0 else 1.0
     for i in range(n_):
         across = B[i] - A[i]
         nrm = sgn * normal_at(i)
-        width = float(np.linalg.norm(across))
+        width = widths.get(i, float(np.linalg.norm(across)))
         h = cr["value"] * width if cr["mode"] == "PROPORTIONAL" else cr["value"]
         if cr.get("flip"):
             h = -h
@@ -1593,10 +1630,25 @@ def _compute(spec):
             curves = [curve_part(sc, c, *spec["segments"][str(k)]) if str(k) in (spec.get("segments") or {}) else c
                       for k, c in enumerate(curves)]
             curves = rebuild_inputs(sc, curves, spec.get("rebuild", ()), onotes)
+        if spec.get("rule") == "ALIAS2027":         # (a closed curve's knots run past its ends: clamped, the same shape)
+            from .blender_nurbs import clamp_curve
+            curves = [clamp_curve(c) for c in curves]
         profiles, rails = orient_rails(sc, curves[:nprof], curves[nprof:])
         if len(rails) == 2 and nprof < 3:
             rails = list(compatible_rails(sc, *rails))
-        if len(rails) == 1:
+        S = None
+        if spec.get("rule") == "ALIAS2027" and nprof < 3 and spec.get("sweep_mode") != "VIEW" and not spec.get("pivot") \
+                and spec.get("fixed") != "GEN":     # as Alias 2027.1 (railrule.py); None: not recorded, built as before
+            from . import railrule
+            ro, ex = spec.get("rail_opts") or (0.5, False), spec.get("explicit")
+            how = spec.get("transform") or ("NONPROP" if ro[1] else "SCALE")
+            S = railrule.build(sc, profiles[:nprof], rails, float(ro[0]), how, float(spec.get("end_scale", 1.0)), float(spec.get("rotate", 0.0)),
+                               spec.get("sweep_mode") == "PARALLEL",
+                               ex and (ex["deg_gen"], ex["deg_path"], ex["spans_gen"], ex["spans_path"]))
+        ruled = S is not None
+        if ruled:
+            pass
+        elif len(rails) == 1:
             two = nprof >= 2                    # two generation curves: blended along the rail (Scale / Rotate Xform: one only)
             es = 1.0 if two else spec.get("end_scale", 1.0)
 
@@ -1627,7 +1679,7 @@ def _compute(spec):
             ro = spec.get("rail_opts")
             S = sc.surface_rail2_opts(profiles, rails[0], rails[1], float(ro[0]), bool(ro[1])) if ro else \
                 sc.surface_rail2(profiles, rails[0], rails[1])
-        if spec.get("explicit"):                # Alias' Explicit Control: degree and spans per direction
+        if spec.get("explicit") and not ruled:              # Alias' Explicit Control: degree and spans per direction
             ex = spec["explicit"]
             S = explicit_rebuild(sc, S, along_dir(sc, S, profiles[0]), ex["deg_gen"], ex["deg_path"],
                                  ex["spans_gen"], ex["spans_path"])
@@ -1669,9 +1721,9 @@ def _compute(spec):
         from .tuboffset import compute_build
         return compute_build(sc, curves[0], surfs[0] if surfs else None, spec)
     if "joint" in spec:                         # Chain Select of Draft Type Normal, Accelerated Surface: the neighbours met exactly
-        from .chainrun import joined
+        from .chainrun import called, joined
         out = list(_compute({k: v for k, v in spec.items() if k != "joint"}))
-        out[0] = joined(sc, out[0], spec["curves"][0], spec["joint"], lambda p: _compute(p)[0])
+        out[0] = joined(sc, out[0], called(spec), spec["joint"], lambda p: _compute(p)[0])
         return tuple(out)
     if tool in ("DRAFT", "FLANGE") and "miter" in spec:      # Intersect Flanges: built without it, then ended at its neighbours
         from .draftcorner import intersect_flanges
@@ -1764,7 +1816,7 @@ def _compute(spec):
             curves = [rolled(spec["surfaces"][0], spec["edge"])[0]]
         return _tube_flange(sc, curves[0], surfs[0], spec), ""
     if tool == "VAROFFSET":
-        s, (su, sv), dev = surface_offset_fit(surfs[0], tuple(spec["corners"]), spec["tolerance"])
+        s, (su, sv), dev = surface_offset_fit(surfs[0], tuple(spec["corners"]), spec["tolerance"], old=spec.get("rule") != "ALIAS2027B")
         notes = [f"{su} x {sv} spans, deviation {dev:.3g}"] if dev > spec["tolerance"] else []
         if creased(surfs[0]):
             notes.append(CREASED_LATER)
@@ -1772,7 +1824,8 @@ def _compute(spec):
     if tool == "OFFSETWALL":                              # Surface Offset's Create Wall
         s, _sp, _dev = surface_offset_fit(surfs[0], spec["distance"], spec["tolerance"],
                                           edge_accuracy=spec.get("edge_accuracy", False),
-                                          mode=spec.get("mode", "AUTOMATIC"), explicit=spec.get("explicit"))
+                                          mode=spec.get("mode", "AUTOMATIC"), explicit=spec.get("explicit"),
+                                          old=spec.get("rule") != "ALIAS2027B")
         return offset_wall(sc, surfs[0], s, spec["edge"]), ""
     if tool == "FEATUREMOD":                              # Object Edit > Feature Modifier (trims at the same (u, v))
         from .featuremod import compute
@@ -1801,7 +1854,8 @@ def _compute(spec):
             return sc.surface_offset(surfs[0], spec["distance"]), ""
         s, (su, sv), dev = surface_offset_fit(surfs[0], spec["distance"], spec["tolerance"],
                                               edge_accuracy=spec.get("edge_accuracy", False),
-                                              mode=spec.get("mode", "AUTOMATIC"), explicit=spec.get("explicit"))
+                                              mode=spec.get("mode", "AUTOMATIC"), explicit=spec.get("explicit"),
+                                              old=spec.get("rule") != "ALIAS2027B", rational=not spec.get("keep"))
         notes = [f"{su} x {sv} spans, deviation {dev:.3g}"] if dev > spec["tolerance"] else []
         if creased(surfs[0]):
             notes.append(CREASED_LATER)
@@ -1809,7 +1863,8 @@ def _compute(spec):
             Nb = surfs[spec["surfaces"].index(nb)]
             o = surface_offset_fit(Nb, spec["distance"], spec["tolerance"],
                                    edge_accuracy=spec.get("edge_accuracy", False),
-                                   mode=spec.get("mode", "AUTOMATIC"), explicit=spec.get("explicit"))[0]
+                                   mode=spec.get("mode", "AUTOMATIC"), explicit=spec.get("explicit"),
+                                   old=spec.get("rule") != "ALIAS2027B", rational=False)[0]
             s, done = keep_continuity(sc, s, ea, o, eb, rev)
             if not done:
                 notes.append(f"Keep Continuity: the offsets' edges with {nb} are not compatible")
@@ -1912,6 +1967,8 @@ def _compute(spec):
                                     spec.get("section", "G1_TANGENT"), spec.get("form", 0.5), spec.get("within"))
         return half, "", None, {spec["surfaces"][0]: ua}
     if tool == "PLANAR":
+        if "inputs" in spec:                    # curves and surface edges
+            curves = [rail_input_curve(it) for it in spec["inputs"]]
         if spec.get("offset"):                  # Extrude's end cap: the profile moved by the extrusion vector
             v = tuple(map(float, spec["offset"]))
             curves = [(c[0], c[1], [tuple(p[i] + v[i] for i in range(3)) for p in c[2]], c[3]) for c in curves]
@@ -1924,7 +1981,14 @@ def _compute(spec):
         return _revolve_periodic(sc, curves[0], spec["origin"], spec["axis"], spec["sweep"], *spec["periodic"]), ""
     if tool == "REVOLVE":
         if spec.get("rational"):                # Alias' Rational construction setting: exact circles
-            S = _revolve_rational(curves[0], spec["origin"], spec["axis"], spec["sweep"])
+            if spec.get("rule") != "ALIAS2027":     # (from before 2026-12-26: always degree 2)
+                S = _revolve_rational(curves[0], spec["origin"], spec["axis"], spec["sweep"])
+            elif spec["degree"] < 2:            # Alias: one chord, not rational
+                S = sc.surface_revolve(curves[0], tuple(spec["origin"]), tuple(spec["axis"]), spec["sweep"], 1, 1)
+            else:
+                S = _revolve_rational(curves[0], spec["origin"], spec["axis"], spec["sweep"], spec["degree"], spec.get("pitch", 0.0),
+                                      spec.get("start", 0.0))
+                spec = {**spec, "pitch": 0.0}
         else:
             S = sc.surface_revolve(curves[0], tuple(spec["origin"]), tuple(spec["axis"]), spec["sweep"],
                                    spec["degree"], spec["spans"])
@@ -1949,7 +2013,7 @@ def _compute(spec):
             return skin_build(sc, curves, spec)
         S = sc.surface_skin(curves)
         if spec.get("crown"):
-            S = crown_surface(S, spec["crown"])
+            S = crown_surface(S, spec["crown"], sc=sc, skin=True) if spec.get("rule") == "ALIAS2027" else crown_surface(S, spec["crown"])
         return S, ""
     if tool == "SQUARE":
         if "inputs" in spec:                    # curves and surface edges in pick order (v0.266.0)
@@ -4320,11 +4384,14 @@ def _revolve_periodic(sc, prof, origin, axis, sweep, deg, spans):
     return (pd, rd, pk, list(rk), len(pp), len(rp), pts, w if pw is not None else None)
 
 
-def _revolve_rational(prof, origin, axis, sweep):
+def _revolve_rational(prof, origin, axis, sweep, degree=2, pitch=0.0, start=0.0):
     """Revolve with Rational (Alias 2027 help: with the Rational settings of Construction Options "the revolve will be created with weighted
     CVs", exact circles; Periodic not available): the standard rational arc, degree 2, one piece per 90 degrees or less with double knots, the
     middle CVs pushed out by 1 / cos(half the piece) and weighted cos(half the piece), times the profile's CVs (their weights kept). U along the
-    profile (its knots normalized), V around, as the ordinary Revolve. Not compared with Alias (its Construction Options were not read)."""
+    profile (its knots normalized), V around, as the ordinary Revolve.
+    degree: the arc raised to it, as Alias 2027.1 does with Degree (alias_check/REVOLVE_2027.md). pitch: the length the full turn moves AGAINST the
+    axis (Alias), each piece's CVs so that the share of the angle reached at its Greville parameters is met; start: the angle (degrees) the
+    surface begins at, for the pitch only (`_revolve_segment` turns it)."""
     pd, pk, pp, pw = prof
     pk = [float(x) for x in pk]
     k0, k1 = pk[0], pk[-1]
@@ -4340,7 +4407,26 @@ def _revolve_rational(prof, origin, axis, sweep):
         c = math.cos(d / 2.0)
         ring += [(math.cos(a0 + d / 2.0) / c, math.sin(a0 + d / 2.0) / c), (math.cos(a0 + d), math.sin(a0 + d))]
         rw += [c, 1.0]
-    kv = [0.0] * 3 + [x / n for j in range(1, n) for x in (j, j)] + [1.0] * 3
+    p = max(2, int(degree))
+    H = np.array([(x * w_, y * w_, w_) for (x, y), w_ in zip(ring, rw)])
+    for q in range(2, p):                       # raised piece by piece
+        out = [H[0]]
+        for j in range(n):
+            B = H[j * q:j * q + q + 1]
+            out += [B[i - 1] * i / (q + 1.0) + B[min(i, q)] * (1.0 - i / (q + 1.0)) for i in range(1, q + 2)]
+        H = np.array(out)
+    ring, rw = [(x / w_, y / w_) for x, y, w_ in H], [float(w_) for w_ in H[:, 2]]
+    lift = np.zeros(len(ring))
+    if pitch:
+        t = np.arange(p + 1) / p
+        B = np.array([[math.comb(p, i) * u ** i * (1.0 - u) ** (p - i) for i in range(p + 1)] for u in t])
+        h = H[:p + 1]
+        X = B @ h
+        turned = np.arctan2(X[:, 1], X[:, 0]) / d
+        c = np.linalg.solve(B * h[:, 2][None, :], X[:, 2] * turned)
+        for j in range(n):
+            lift[j * p:(j + 1) * p + 1] = -pitch * (start + math.degrees(d) * (j + c)) / 360.0
+    kv = [0.0] * (p + 1) + [j / n for j in range(1, n) for _i in range(p)] + [1.0] * (p + 1)
     o = np.asarray(origin, dtype=np.float64)
     a = np.asarray(axis, dtype=np.float64)
     a = a / (np.linalg.norm(a) or 1.0)
@@ -4350,10 +4436,10 @@ def _revolve_rational(prof, origin, axis, sweep):
         foot = o + a * float(np.dot(q - o, a))
         rv = q - foot
         e2 = np.cross(a, rv)
-        for (cx, cy), wj in zip(ring, rw):
-            pts.append(tuple(map(float, foot + rv * cx + e2 * cy)))
+        for (cx, cy), wj, up in zip(ring, rw, lift):
+            pts.append(tuple(map(float, foot + rv * cx + e2 * cy + a * up)))
             w.append(wj * (1.0 if pw is None else float(pw[i])))
-    return (pd, 2, pk, kv, len(pp), len(ring), pts, w)
+    return (pd, p, pk, kv, len(pp), len(ring), pts, w)
 
 
 def _revolve_segment(S, spec):
@@ -4373,7 +4459,7 @@ def _revolve_segment(S, spec):
         g = np.array([sum(kv_[j + 1:j + dv + 1]) / dv for j in range(nv)])
         g = (g - kv_[0]) / ((kv_[-1] - kv_[0]) or 1.0)
         ang = spec.get("start", 0.0) + g * spec["sweep"]
-        lift = pitch * ang / 360.0
+        lift = (-pitch if spec.get("rule") == "ALIAS2027" else pitch) * ang / 360.0        # (Alias 2027.1: against the axis)
         P = P + np.tile(lift, nu)[:, None] * a[None, :]
     return (du, dv, ku, kv, nu, nv, [tuple(map(float, p)) for p in P], w)
 
@@ -4573,7 +4659,7 @@ class SURFCORE_OT_revolve(_CurveTool, bpy.types.Operator):
     degree: IntProperty(name="Degree", default=5, min=1, max=9)
     spans: IntProperty(name="Spans", default=1, min=1, max=64, description="Spans per segment")
     pitch: FloatProperty(name="Pitch", default=0.0, unit='LENGTH',
-                         description="Displacement along the axis per full revolution (a helix; Alias: 0)")
+                         description="Displacement per full revolution (a helix; Alias: 0). A positive pitch runs against the axis, as in Alias")
     periodic: bpy.props.BoolProperty(name="Periodic", default=False,
                                      description="A full turn as one periodic surface, smooth all round (Alias: off; "
                                                  "only for 360 degrees, one segment, no pitch)")
@@ -4582,8 +4668,8 @@ class SURFCORE_OT_revolve(_CurveTool, bpy.types.Operator):
     periodic_spans: IntProperty(name="Periodic Spans", default=12, min=3, max=64,
                                 description="Spans around the axis with Periodic (Alias default 12)")
     rational: bpy.props.BoolProperty(name="Rational", default=False,
-                                     description="Weighted CVs: exact circles (degree 2 around, double knots); Periodic, Degree and Spans "
-                                                 "do not apply (Alias: the Rational settings of Construction Options, off)")
+                                     description="Weighted CVs: exact circles, one piece per 90 degrees or less in the chosen Degree (2 or more); "
+                                                 "Periodic and Spans do not apply (Alias: the Rational settings of Construction Options, off)")
     sc_axis: bpy.props.StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'})      # where the axis was: the curve may move later
     __annotations__["chain_select"] = chain_props()["chain_select"]         # (Alias' mo_revolve_chain_select: off)
 
@@ -4598,23 +4684,19 @@ class SURFCORE_OT_revolve(_CurveTool, bpy.types.Operator):
         for p in ("sweep", "per_segment", "segments", "rational") + (() if self.rational else ("periodic",)):
             col.prop(self, p)
         if self.rational:                       # Alias: Periodic is not available with Rational
-            pass
+            col.prop(self, "degree")
         elif self.periodic:
             col.prop(self, "periodic_degree")
             col.prop(self, "periodic_spans")
         else:
             col.prop(self, "degree")
             col.prop(self, "spans")
-        if not self.rational:
-            col.prop(self, "pitch")
+        col.prop(self, "pitch")
 
     def execute(self, context):
         curves = _input_curves(context)
         if not curves:
             self.report({'INFO'}, "Pick one or more curves first")
-            return {'CANCELLED'}
-        if self.rational and self.pitch:
-            self.report({'INFO'}, "Revolve: Rational builds exact circles, without Pitch")
             return {'CANCELLED'}
         if abs(self.sweep) > 360.0 + 1e-9 and not self.pitch:
             self.report({'INFO'}, "Revolve: a sweep above 360 degrees needs a Pitch (Alias)")
@@ -4661,7 +4743,7 @@ class SURFCORE_OT_revolve(_CurveTool, bpy.types.Operator):
             org, ax = used[o.name] = known.get(o.name) or [org, [float(x) for x in axis]]
             self.sc_axis = json.dumps({key: used})
             seg = step if k < n - 1 else self.sweep - step * (n - 1)
-            spec = {"tool": "REVOLVE", "curves": [o.name], "origin": org, "axis": ax,
+            spec = {"tool": "REVOLVE", "rule": "ALIAS2027", "curves": [o.name], "origin": org, "axis": ax,
                     "sweep": seg, "degree": self.degree, "spans": self.spans, "start": k * step,
                     "pitch": self.pitch}
             if periodic:
@@ -4719,12 +4801,11 @@ class SURFCORE_OT_skin(_CurveTool, bpy.types.Operator):
                                              description="Set the degree and spans of the result (Alias: off)")
     deg_u: IntProperty(name="U Degree", default=3, min=1, max=7, description="Degree along the curves (Alias: 3)")
     deg_v: IntProperty(name="V Degree", default=3, min=1, max=7, description="Degree from curve to curve (Alias: 3)")
-    explicit_spans: bpy.props.BoolProperty(name="Explicit", default=False,
-                                           description="Set the U spans; off: as many as needed, up to Max U Spans")
+    explicit_spans: bpy.props.BoolProperty(name="Explicit", default=True,
+                                           description="Set the U spans (Alias' default); off: the curves' own spans, up to Max U Spans")
     spans_u: IntProperty(name="U Spans", default=1, min=1, max=100, description="Spans along the curves (Alias: 1)")
     max_spans_u: IntProperty(name="Max U Spans", default=100, min=1, max=100,
-                             description="Most spans along the curves; the fewest that meet them within the position tolerance are "
-                                         "taken (Alias: 100)")
+                             description="Most spans along the curves (Alias: 100)")
     spans_v: IntProperty(name="V Spans", default=1, min=1, max=100, description="Spans from curve to curve (Alias: 1)")
     flow_start: EnumProperty(name="Start", items=SKIN_FLOW, default="CONNECT", description="Where the surface starts on the two curves")
     flow_end: EnumProperty(name="End", items=SKIN_FLOW, default="CONNECT", description="Where the surface ends on the two curves")
@@ -4773,6 +4854,8 @@ class SURFCORE_OT_skin(_CurveTool, bpy.types.Operator):
                 ext["range"] = [[round(x, 6) for x in r] for r in (self.range_1, self.range_2)]
             else:
                 self.report({'INFO'}, "Skin: Modify Range needs two curves")
+        if self.explicit_control or self.crown_mode != "OFF":
+            ext["rule"] = "ALIAS2027"           # (without it, histories from before 2026-12-26: their own crown side and even spans)
         return ext
 
     def execute(self, context):
@@ -5650,7 +5733,7 @@ class SURFCORE_OT_rail(_CurveTool, bpy.types.Operator):
         # as Alias: continuity applies to inputs that are surface edges (Pick > Edge); a plain curve has
         # no surface to be tangent to (one lying on several edges would be ambiguous)
         neighbours = {str(k): [it[1], it[2]] for k, it in enumerate(inputs) if it[0] == "E"}
-        spec = {"tool": "RAIL", "inputs": inputs, "curves": [it[1] for it in inputs if it[0] == "C"],
+        spec = {"tool": "RAIL", "rule": "ALIAS2027", "inputs": inputs, "curves": [it[1] for it in inputs if it[0] == "C"],
                 "surfaces": sorted({it[1] for it in inputs if it[0] == "E"} | {n[0] for n in neighbours.values()}),
                 "profiles": self.profiles, "end_scale": self.end_scale, "neighbours": neighbours}
         if abs(self.rotate_xform) > 1e-12:
@@ -5777,6 +5860,10 @@ class SURFCORE_OT_tube_flange(_CurveTool, bpy.types.Operator):
         if cs and self.chain_select:
             from .chainrun import picked_runs
             runs, cs = picked_runs(context, cs, ss, True)
+        if edges and self.chain_select:         # ... the runs of two or more edges
+            from .chainrun import edge_runs
+            more = [r for r in edge_runs(context, edges) if len(r) > 1]
+            runs, edges = runs + more, [e for e in edges if not any(e == x for r in more for x, _s in r)]
         if not runs and not edges and (not cs or not ss):
             self.report({'INFO'}, "Pick a curve on a surface and the surface")
             return {'CANCELLED'}
@@ -5804,13 +5891,14 @@ class SURFCORE_OT_tube_flange(_CurveTool, bpy.types.Operator):
         specs.update({(bpy.data.objects[n], p, e): {"tool": "TFLANGE", "rule": "STATIONS", "curves": [], "surfaces": [n], "edge": e,
                                                     "side": 1.0, "part": p, **opts} for n, e in edges for p in parts})
         for run in runs:                        # Chain Select: built through along the run
-            from .chainrun import base_spec, members, result
+            from .chainrun import base_spec, keeps_right, members, result
+            at = run[0][1] if isinstance(run[0][0], tuple) else run[0][0]
             try:
                 spec = base_spec("TFLANGE", run, surface_type=self.surface_type, chain_select=True, rule="STATIONS", **opts)
-                spec["tube_side"] = _run_tube_side(sc, spec)
-                specs.update({(run[0][0], p, k): {**spec, "part": p, "k": k} for k in members(spec, result(sc, spec)) for p in parts})
+                spec["tube_side"] = _run_tube_side(sc, spec) if "inputs" not in spec else 1.0 if keeps_right(spec) else -1.0
+                specs.update({(at, p, k, *run[0][0]) if "inputs" in spec else (at, p, k): {**spec, "part": p, "k": k} for k in members(spec, result(sc, spec)) for p in parts})
             except (ValueError, ZeroDivisionError, np.linalg.LinAlgError) as e:
-                self.report({'WARNING'}, f"Tube Flange: {run[0][0].name} ...: {e}")
+                self.report({'WARNING'}, f"Tube Flange: {at.name} ...: {e}")
         res = self.run(context, lambda g: specs[tuple(g)], "tube flange", list(specs))
         if res == {'FINISHED'}:
             filletcheck.warn(self, context.selected_objects)
@@ -7899,7 +7987,7 @@ class SURFCORE_OT_surface_offset(_CurveTool, bpy.types.Operator):
                                 for ea, eb, rev in shared_edges(W[a.name], W[b.name], tol)]
 
         def spec(g):
-            sp = {"tool": "OFFSET" if len(g) == 2 else "OFFSETWALL", "curves": [], "surfaces": [g[0].name],
+            sp = {"tool": "OFFSET" if len(g) == 2 else "OFFSETWALL", "rule": "ALIAS2027B", "curves": [], "surfaces": [g[0].name],
                   "distance": d * g[1], "tolerance": self.tolerance, "create_trim": self.create_trim,
                   "edge_accuracy": self.edge_accuracy, "mode": self.mode,
                   "explicit": ([self.u_degree, self.v_degree] if self.degree_type == 'EXPLICIT'
@@ -7948,7 +8036,7 @@ class SURFCORE_OT_variable_offset(_CurveTool, bpy.types.Operator):
         if not ss:
             return {'CANCELLED'}
         corners = [self.d00, self.d10, self.d01, self.d11]
-        res = self.run(context, lambda g: {"tool": "VAROFFSET", "curves": [], "surfaces": [g[0].name],
+        res = self.run(context, lambda g: {"tool": "VAROFFSET", "rule": "ALIAS2027B", "curves": [], "surfaces": [g[0].name],
                                            "corners": corners, "tolerance": self.tolerance}, "varoffset",
                        [[s] for s in ss])
         made = context.view_layer.objects.active
@@ -7959,7 +8047,7 @@ class SURFCORE_OT_variable_offset(_CurveTool, bpy.types.Operator):
 
 
 class SURFCORE_OT_set_planar(_CurveTool, bpy.types.Operator):
-    """Set Planar: a trimmed plane bounded by closed planar curves (outer boundary and holes)"""
+    """Set Planar: a trimmed plane bounded by closed planar curves or surface edges (outer boundary and holes)"""
     bl_idname = "surfcore.set_planar"
     bl_label = "Set Planar"
 
@@ -7968,12 +8056,28 @@ class SURFCORE_OT_set_planar(_CurveTool, bpy.types.Operator):
                                                      "as part of the boundary (Alias: on)")
 
     def execute(self, context):
+        from .edges import set_picked
+        from .trimedge import picked_with, runs
         cs = _input_curves(context)
-        if not cs:
-            self.report({'INFO'}, "Pick closed planar curves")
+        edges = picked_with(context, cs)[0]
+        if not cs and not edges:
+            self.report({'INFO'}, "Pick closed planar curves or surface edges (Pick > Edge)")
             return {'CANCELLED'}
         from .chainrun import chain_on
-        if chain_on(self):                      # the tangent runs through the picked curves (curveedit.chain_runs); not compared with Alias
+        on = chain_on(self)
+        if edges:                               # surface edges, also trim edges, with the curves
+            if on:
+                from .curveedit import chained
+                cs = chained(context, cs)
+                edges = [e for r in runs(context, edges, True) for e in r]
+            names = list(dict.fromkeys(n for n, _e in edges))
+            spec = {"tool": "PLANAR", "curves": [o.name for o in cs], "surfaces": names,
+                    "inputs": [["C", o.name] for o in cs] + [["E", n, e] for n, e in edges]}
+            r = self.run(context, lambda _g: spec, "planar", [[bpy.data.objects[names[0]]]])
+            if r == {'FINISHED'}:
+                set_picked(context.scene, [])
+            return r
+        if on:                                  # the tangent runs through the picked curves (curveedit.chain_runs); not compared with Alias
             from .curveedit import chained
             cs = chained(context, cs)
         return self.run(context, lambda g: {"tool": "PLANAR", "curves": [o.name for o in g]}, "planar", [cs])

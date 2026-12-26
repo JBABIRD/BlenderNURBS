@@ -324,6 +324,52 @@ fn freeform_blend_like_alias() {
                  [100., y(3.), 0.], [129.8142397, y(3.), 0.], [150.1857603, y(3.), 40.], [180., y(3.), 40.]], 4);
 }
 
+/// Freeform Blend between edges whose tangents are not parallel (Alias 2027.1, alias_check/FREEFORM_BLEND_2027.md): the handles of
+/// an arc at the ends when both tangents point towards the other edge, a third of the chord when one points away.
+#[test]
+fn freeform_blend_arc_like_alias() {
+    let k = vec![0., 0., 0., 0., 1., 1., 1., 1.];
+    let plate = |x0: f64, f: &dyn Fn(f64, f64) -> f64| {
+        let mut pts = vec![];
+        for i in 0..4 {
+            for j in 0..4 {
+                let (u, v) = (i as f64 / 3., j as f64 / 3.);
+                pts.push(Vec3::new(x0 + 100. * u, 150. + 100. * v, f(u, v)));
+            }
+        }
+        NurbsSurface::new(3, 3, k.clone(), k.clone(), 4, 4, pts, None).unwrap()
+    };
+    let a = plate(60., &|u, v| 60. * u * (1. - u) + 20. * v * v - 12. * u * v);
+    let b = plate(200., &|u, v| 12. + 34. * u - 10. * u * u + 36. * v * (1. - v));
+    let check = |ea: Edge, tol: f64, want: [[f64; 3]; 8]| {
+        let bl = blend_surface_arc(&a, ea, &b, Edge::U0, Level::G1, Level::G1, 1.0, 1.0, TangentLaw::Alias).unwrap();
+        assert_eq!((bl.degree_u, bl.degree_v, bl.count_u, bl.count_v), (3, 3, 4, 4));
+        for i in 0..4 {
+            for j in 0..2 {
+                let (g, w) = (bl.cp(i, j + 1), want[i * 2 + j]);
+                assert!(g.distance(Vec3::new(w[0], w[1], w[2])) < if i % 3 == 0 { 2e-5 } else { tol }, "CV {i},{j}: {g:?} vs {w:?}");
+            }
+        }
+    };
+    check(Edge::U1, 0.015, [[173.30341, 150., -5.32137], [186.30145, 150., 7.79911], [172.98287, 183.33371, -7.50309], [186.43321, 183.33333, 15.83952],
+                     [172.66638, 216.66793, -5.20341], [186.56134, 216.66667, 15.87881], [172.34878, 250., 1.57864], [186.6931, 250., 7.91922]]);
+    check(Edge::U0, 0.06, [[16.51221, 150., -17.39512], [155.22054, 150., -1.73237], [15.64477, 183.3336, -13.76453], [154.9502, 183.3336, 6.18468],
+                     [15.68797, 216.6664, -5.30637], [155.54553, 216.6664, 6.36725], [14.98837, 250., 7.39674], [155.31135, 250., -1.70452]]);
+    // edges that share a corner: no chord there, the other end as long as an arc's handles
+    let flat = |x0: f64, open: f64, h: f64| {
+        let q = |x: f64, y: f64, z: f64| Vec3::new(x, y, z);
+        NurbsSurface::new(1, 1, vec![0., 0., 1., 1.], vec![0., 0., 1., 1.], 2, 2,
+                          vec![q(x0, 0., 0.), q(x0 + open, 100., 0.), q(x0 + 50. * open.signum(), 0., h), q(x0 + open + 50. * open.signum(), 100., h)], None).unwrap()
+    };
+    for law in [TangentLaw::Alias, TangentLaw::AliasAlong] {
+        let bl = blend_surface_arc(&flat(0., -20., -20.), Edge::U0, &flat(0., 20., -20.), Edge::U0, Level::G1, Level::G1, 1., 1., law).unwrap();
+        let far = (0..bl.count_u).map(|i| (bl.cp(i, 0).distance(bl.cp(i, 3)), bl.cp(i, 0).distance(bl.cp(i, 1)))).collect::<Vec<_>>();
+        let (near, wide) = (far.iter().map(|x| x.1).fold(1e9, f64::min), far.iter().cloned().fold((0., 0.), |a, b| if b.0 > a.0 { b } else { a }));
+        let turn = 2. * (20f64 / 50.).atan();
+        assert!(near < 1e-9 && (wide.1 - 40. / 3. / (turn / 4.).cos().powi(2)).abs() < 1e-6, "{law:?}: {far:?}");
+    }
+}
+
 /// Blends between lines recorded in Alias 2027 (alias_check/BLEND_CURVE_2027.md): G2/G2, degree 5.
 /// Alias' CVs were read off the screen (about +-0.5 mm); the Relaxed G2 energy gets all within 0.7 mm.
 #[test]

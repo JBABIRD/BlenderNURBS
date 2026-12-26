@@ -263,12 +263,16 @@ fn blend_curve(a: CurveT, end_a: &str, b: CurveT, end_b: &str, level_a: &str, le
 
 /// Blend surface between edge_a of `a` and edge_b of `b`. Returns a surface tuple (v = 0 at a, v = 1 at b).
 #[pyfunction]
-#[pyo3(signature = (a, edge_a, b, edge_b, level_a="G2", level_b="G2", tangent_scale_a=1.0, tangent_scale_b=1.0))]
+#[pyo3(signature = (a, edge_a, b, edge_b, level_a="G2", level_b="G2", tangent_scale_a=1.0, tangent_scale_b=1.0, law="CHORD"))]
 #[allow(clippy::too_many_arguments)]
-fn blend_surface(a: SurfT, edge_a: &str, b: SurfT, edge_b: &str, level_a: &str, level_b: &str, tangent_scale_a: f64, tangent_scale_b: f64) -> PyResult<SurfT> {
+fn blend_surface(a: SurfT, edge_a: &str, b: SurfT, edge_b: &str, level_a: &str, level_b: &str, tangent_scale_a: f64, tangent_scale_b: f64, law: &str) -> PyResult<SurfT> {
     let sa = to_surface(a)?;
     let sb = to_surface(b)?;
-    let s = surfcore::blend_surface(&sa, edge(edge_a)?, &sb, edge(edge_b)?, level(level_a)?, level(level_b)?, tangent_scale_a, tangent_scale_b).map_err(err)?;
+    let s = surfcore::blend_surface_arc(&sa, edge(edge_a)?, &sb, edge(edge_b)?, level(level_a)?, level(level_b)?, tangent_scale_a, tangent_scale_b, match law {
+        "ALIAS" => surfcore::TangentLaw::Alias,
+        "ALIAS_ALONG" => surfcore::TangentLaw::AliasAlong,
+        _ => surfcore::TangentLaw::Chord,
+    }).map_err(err)?;
     Ok(from_surface(&s))
 }
 

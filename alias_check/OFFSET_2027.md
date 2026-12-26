@@ -764,3 +764,22 @@ corner was fitted as if it were smooth. Not compared: Blend off, G2, Restore Con
 
 Surfcore (until v0.465.0: a surface with the crease's CVs moved along one side's normal, up to 2 mm off at 5 mm): the same, `surftools.without_creases` with the scene's tangent tolerance
 (`surfcore_tol_angle`), `objoffset.crease_piece`. An offset made before, or whose original gets a crease later, is kept with a note in its report. Smoke test "Offset over a crease".
+
+## Alias 2027.1, 2026-12-26: samples per degree, weights, edges
+
+5 mm, Automatic, tolerance 0.01, Edge Accuracy off. New histories hold `"rule": "ALIAS2027B"`; check "Offset degrees and weights, Alias 2027.1".
+
+- Surface Offset takes 2 x degree samples per span in each direction (degrees 2 to 5; degree 1 only the ends): five surfaces within 5e-6 mm, one of them
+  0.011 mm off before (136.43997 against 136.45109).
+- With inner samples in both directions the edges' samples are checked too, unrefined (a ruled skin stays 1 x 1, 0.14 mm off at tolerance 0.1).
+  Degree 2 x 3, 2 spans: Alias 7 x 3 spans, u .50428 1.03318 1.15215 1.27207 1.51363 1.78101 2, v .50936 .85465; Surfcore 7 x 3, u .50299 .. 1.78098,
+  v .50936 .85466 (before 6 x 5). What Edge Accuracy itself changes in Alias is not measured.
+- Rational: a quarter cylinder of r 50 gives the exact cylinder of r 45 / 55, one span, its weights kept (before 8 plain spans). General: one joint
+  rational least-squares fit, end samples x10, corners on their points (5e-6 mm at Alias' own breaks). A mild rational plate: Alias' break .4994753,
+  Surfcore's .5, CVs within 0.05 mm, weights within 0.001. A plate with strong weights: Alias 5 x 6 spans (u .498218 .783246 .872169 .998639; v .236419
+  .498420 .810203 .904103 .998881), Surfcore 4 x 5: where the breaks go there is not solved.
+- Curve & COS Offset now: degree 7 equal (5 spans); degree 4 7 spans, CVs within .0084 mm; degree 5 6 spans, .037; degree 2 7 spans (before 8), .0009; an arc is an
+  exact arc of r 45 in one span (before 8 plain); a rational cubic 6 spans, .0009, weights as Alias (before 8 plain); a degree-1 polyline is mitred
+  (247, 4) (289.24797, 35.68598) (341.85695, 14.64238), equal.
+- Not compared: Create Wall with Both Sides or trimmed, Keep Continuity with several spans at the edge (plain fit without weights there), cusps in the other
+  modes, connected and closed curves with this rule.

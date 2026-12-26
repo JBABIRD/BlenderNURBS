@@ -12,10 +12,87 @@ MIN_SPAN_MM = 0.1       # Alias' default Min. Spans Length
 MAX_SPANS = 100
 
 
+RULE = "ALIAS2027B"     # an offset's history key "rule": built with 2 x degree samples and the original's weights
+_OLD = [False]
+
+
+class old_rule:
+    """with old_rule(on): offsets as before 2026-12-26 (histories without the key "rule" keep their result): 6 samples per
+    span also at degree 2, rational originals fitted without weights."""
+
+    def __init__(self, on):
+        self.on = bool(on)
+
+    def __enter__(self):
+        self.was, _OLD[0] = _OLD[0], self.on
+
+    def __exit__(self, *exc):
+        _OLD[0] = self.was
+        return False
+
+
 def sample_count(spans, degree=3):
-    """Samples per span: 6 for up to 14 spans, 4 from 15 on (Alias 2027.1, degree 3); at least 2 x degree up to 14
-    spans (degree 5: 10), from 15 on degree + 1 (not compared)."""
-    return max(6, 2 * degree) if spans < 15 else max(4, degree + 1)
+    """Samples per span: 2 x degree for up to 14 spans (Alias 2027.1: degrees 2, 3, 4, 5 and 7), 4 from 15 on (degree 3;
+    other degrees degree + 1, not compared)."""
+    if spans < 15:
+        return max(6, 2 * degree) if _OLD[0] else 2 * degree
+    return max(4, degree + 1)
+
+
+def weights_on(p, k, w, knots):
+    """The weights (n x m array, one column per CV line) of a rational curve or surface direction written on `knots`, a
+    refinement of its own knots k (knot insertion on the weight function), or None when they are no refinement."""
+    if _OLD[0]:
+        return None
+    k, w = [float(x) for x in k], np.asarray(w, dtype=np.float64)
+    tol = 1e-12 * max(abs(k[-1] - k[0]), 1e-300)
+    rest = [float(x) for x in knots]
+    for x in k:
+        i = min(range(len(rest)), key=lambda j: abs(rest[j] - x), default=None)
+        if i is None or abs(rest[i] - x) > tol:
+            return None
+        rest.pop(i)
+    for x in rest:
+        if not k[p] < x < k[-p - 1]:
+            return None
+        s = int(np.searchsorted(k, x, side="right")) - 1
+        out = []
+        for i in range(len(w) + 1):
+            if i <= s - p:
+                out.append(w[i])
+            elif i > s:
+                out.append(w[i - 1])
+            else:
+                a = (x - k[i]) / (k[i + p] - k[i])
+                out.append((1 - a) * w[i - 1] + a * w[i])
+        w = np.array(out)
+        k.insert(s + 1, x)
+    return w
+
+
+def rational_surface_fit(Bu, Bv, W, G):
+    """The rational surface with the given weights W whose points at the samples (basis values Bu, Bv) are closest to G: one
+    least squares over the whole grid, the end samples of each direction weighted 10, the corners then put on theirs
+    (Alias 2027.1 to its 5e-6 mm read-out). Very many CVs: one direction after the other (up to 0.006 mm off)."""
+    D = Bu @ W @ Bv.T
+    nu, nv = W.shape
+    if nu * nv > 900:
+        X = np.stack([end_weighted_fit(Bu * (W @ b) / (Bu @ (W @ b))[:, None], G[:, j]) for j, b in enumerate(Bv)], axis=1)
+        return np.stack([end_weighted_fit(Bv * W[i] / (Bv @ W[i])[:, None], X[i]) for i in range(nu)])
+    wu, wv = np.ones(len(Bu)), np.ones(len(Bv))
+    wu[[0, -1]] = wv[[0, -1]] = 10.0
+    ww = np.outer(wu, wv)
+    M = (np.einsum("ia,jb->ijab", Bu, Bv) * W * (ww / D)[:, :, None, None]).reshape(ww.size, -1)
+    H = (G * ww[:, :, None]).reshape(-1, 3)
+    if nu * nv <= 150:
+        Q = np.linalg.lstsq(M, H, rcond=None)[0]
+    else:
+        Q = np.linalg.solve(M.T @ M, M.T @ H)
+    Q = Q.reshape(nu, nv, 3)
+    for i in (0, -1):
+        for j in (0, -1):
+            Q[i, j] = G[i, j]
+    return Q
 
 
 def end_weighted_fit(N, O):

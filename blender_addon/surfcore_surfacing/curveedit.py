@@ -664,25 +664,23 @@ def extend_curve(crv, at_end, length, kind="EXTRAPOLATE", merge=True, span=None)
     t = np.asarray(d1, dtype=np.float64)
     t = t / np.linalg.norm(t) * (1.0 if at_end else -1.0)
     q = np.asarray(p, dtype=np.float64) + t * length
+    from .units import mm_per_unit
+    span = length * mm_per_unit() / 10.0 if span is None else span
     if merge:
-        from .units import mm_per_unit
         deg, k, P, w = crv
         k = [float(x) for x in k]
-        span = length * mm_per_unit() / 10.0 if span is None else span
         p = np.asarray(p, dtype=np.float64)
         steps = [tuple(map(float, p + t * length * i / deg)) for i in range(1, deg + 1)]
         P = [tuple(map(float, x)) for x in P]
         if at_end:
             return (deg, k[:-1] + [k[-1] + span] * (deg + 1), P + steps,
-                    None if w is None else list(w) + [1.0] * deg), None
-        return (deg, [k[0] - span] * (deg + 1) + k[1:], steps[::-1] + P,
-                None if w is None else [1.0] * deg + list(w)), None
-    line = sc.curve_from_cvs([tuple(map(float, p)), tuple(map(float, q))] if at_end else
-                             [tuple(map(float, q)), tuple(map(float, p))], 1, "chord")
-    if not merge:
-        return crv, line
-    joined, _gap = sc.curve_join(crv, line) if at_end else sc.curve_join(line, crv)
-    return joined, None
+                    None if w is None else list(w) + [w[-1]] * deg), None
+        # at the start (Alias 2027.1): the new span takes the curve's first parameter, the old knots move on by it
+        return (deg, [k[0]] * (deg + 1) + [x + span for x in k[1:]], steps[::-1] + P,
+                None if w is None else [w[0]] * deg + list(w)), None
+    # Merge off (Alias 2027.1): a line of degree 1, its parameter as long as the extension in centimetres
+    a, b = (tuple(map(float, x)) for x in ((p, q) if at_end else (q, p)))
+    return crv, (1, [0.0, 0.0, span, span], [a, b], None)
 
 
 class SURFCORE_OT_curve_extend(_Edit, bpy.types.Operator):
@@ -828,6 +826,8 @@ def offset_fit(crv, dist, normal, tol, mode="AUTOMATIC", degree=3, spans=1, max_
     chord), and the result's knots are those parameters at the breaks; the CVs are offsetrule.end_weighted_fit.
     While the worst sample is more than tol from the true offset one break is added where offsetrule.next_break
     puts it (173 of 184 recorded breaks of Alias 2027.1 within 1e-5 of the parameter).
+    A rational curve's offset is rational (Alias 2027.1): the original's weights with the breaks inserted, the points
+    fitted with them (an arc's offset is the exact arc, one span).
     max_spans (Alias' Explicit "Max"): Automatic with the given degree and at most `spans` spans, the closest result
     met on the way (Alias: Max 5 gives the 4-span curve where 5 spans are worse).
     mode "ORIGINAL" (Alias' Offset Mode Original): the original's spans only, no splits and no tolerance;
@@ -880,9 +880,20 @@ def offset_fit(crv, dist, normal, tol, mode="AUTOMATIC", degree=3, spans=1, max_
         ratio = np.where(dc > 1e-300, do / np.maximum(dc, 1e-300), 1.0)
         us = u_start + np.concatenate([[0.0], np.cumsum(np.diff(ts) * ratio)])
         ku = list(us[::ns])
-        knots = [ku[0]] * rdeg + ku + [ku[-1]] * rdeg
-        Q = rule.end_weighted_fit(basis_matrix(knots, rdeg, us), O)
-        res = (rdeg, [float(x) for x in knots], [tuple(map(float, q)) for q in Q], None)
+        W = None
+        if crv[3] is not None and piece is None and rdeg == deg:
+            m = [max(1, sum(1 for y in crv[1] if abs(float(y) - x) < 1e-12)) for x in breaks[1:-1]]     # (repeated knots stay)
+            W = rule.weights_on(deg, crv[1], np.asarray(crv[3], dtype=np.float64)[:, None],
+                                [breaks[0]] * (deg + 1) + [x for x, r in zip(breaks[1:-1], m) for _ in range(r)] + [breaks[-1]] * (deg + 1))
+        if W is not None:
+            knots = [ku[0]] * (deg + 1) + [x for x, r in zip(ku[1:-1], m) for _ in range(r)] + [ku[-1]] * (deg + 1)
+            W = W[:, 0]
+            N = basis_matrix(knots, deg, us) * W
+            Q = rule.end_weighted_fit(N / N.sum(axis=1)[:, None], O)
+        else:
+            knots = [ku[0]] * rdeg + ku + [ku[-1]] * rdeg
+            Q = rule.end_weighted_fit(basis_matrix(knots, rdeg, us), O)
+        res = (rdeg, [float(x) for x in knots], [tuple(map(float, q)) for q in Q], None if W is None else [float(x) for x in W])
 
         def R(u):
             D = [np.asarray(x, dtype=np.float64) for x in sc.curve_eval(res, min(max(float(u), ku[0]), ku[-1]), 2)[:3]]
@@ -1226,7 +1237,8 @@ def update_offset_build(ob, spec):
     n = np.array(_plane_normal(c, None) if _is_planar(c) and not fixed else n0, dtype=np.float64)
     if float(np.dot(n, n0)) < 0:
         n = -n
-    with min_span_length(spec.get("min_span")):
+    from .offsetrule import RULE, old_rule
+    with min_span_length(spec.get("min_span")), old_rule(spec.get("rule") != RULE):
         res = offset_curve_pieces(c, spec["distance"], tuple(map(float, n)), spec.get("tol", 1e-4),
                                   spec.get("mode", "AUTOMATIC"), spec.get("degree", 3), spec.get("spans", 1),
                                   spec.get("spans_type", "EXPLICIT") == "MAX", spec.get("cut_loops", False),
@@ -1251,7 +1263,8 @@ def update_offset_chain_build(ob, spec):
     n = np.array(_plane_normal(pc, None) if _is_planar(pc) and not fixed else n0, dtype=np.float64)
     if float(np.dot(n, n0)) < 0:
         n = -n
-    with min_span_length(spec.get("min_span")):
+    from .offsetrule import RULE, old_rule
+    with min_span_length(spec.get("min_span")), old_rule(spec.get("rule") != RULE):
         res = offset_chain(crvs, spec["distance"], tuple(map(float, n)), spec.get("tol", 1e-4),
                            spec.get("restore", True), spec.get("blend", True), spec.get("attach", False),
                            spec.get("mode", "AUTOMATIC"), spec.get("degree", 3), spec.get("spans", 1),
@@ -1741,7 +1754,7 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
                             info.append(note.replace("{mm}", f"{note_mm(note, self._mm(context))}"))
                         ob = new_curve(context, "offset", r, o)
                         if self.history:
-                            ob[BUILD_KEY] = json.dumps({"tool": "OFFSET_CURVE", "curves": [o.name], "surfaces": [],
+                            ob[BUILD_KEY] = json.dumps({"tool": "OFFSET_CURVE", "rule": "ALIAS2027B", "curves": [o.name], "surfaces": [],
                                                         "distance": d, "normal": list(nrm), "tol": self.tolerance,
                                                         "mode": self.mode, "degree": self._deg(),
                                                         "spans": self.spans, "spans_type": self.spans_type,
@@ -1837,7 +1850,7 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
                     import json
                     from .surftools import BUILD_KEY
                     ob[BUILD_KEY] = json.dumps({
-                        "tool": "OFFSET_CHAIN", "curves": [o.name for o in objs], "surfaces": [], "distance": d,
+                        "tool": "OFFSET_CHAIN", "rule": "ALIAS2027B", "curves": [o.name for o in objs], "surfaces": [], "distance": d,
                         "normal": list(nrm), "tol": self.tolerance, "mode": self.mode, "degree": self._deg(),
                         "spans": self.spans, "spans_type": self.spans_type, "restore": self.restore,
                         "blend": self.blend, "attach": self.attach, "g2": self.blend_continuity == "G2",
@@ -2385,7 +2398,49 @@ def _reverse_curve(crv):
     return deg, [k[0] + k[-1] - x for x in reversed(k)], list(reversed(P)), None if w is None else list(reversed(w))
 
 
-def attach_curves(a, b, mode="BLEND", position=0.1, bias=0.5, insert_spans=False, orient=True):
+def raise_degree(crv, q):
+    """The same curve at the higher degree q, as Alias' Attach raises it (alias_check/ATTACH_2027.md): cut into its Bezier
+    pieces, each raised exactly (weights carried along), so every inner knot becomes full."""
+    p, k, P, w = crv
+    if q <= p:
+        return p, [float(x) for x in k], [tuple(map(float, x)) for x in P], w
+    c = (p, [float(x) for x in k], P, w)
+    for x in sorted({x for x in c[1][p + 1:-p - 1]}):
+        for _ in range(p - sum(1 for y in c[1] if abs(y - x) < 1e-12)):
+            c = insert_knot(c, x)
+    W = np.ones(len(c[2])) if w is None else np.asarray(c[3], dtype=np.float64)
+    H = np.hstack([np.asarray(c[2], dtype=np.float64) * W[:, None], W[:, None]])
+    br = [c[1][0]] + sorted({x for x in c[1][p + 1:-p - 1]}) + [c[1][-1]]
+    out = []
+    for i in range(len(br) - 1):
+        B = H[i * p:(i + 1) * p + 1]
+        for n in range(p, q):
+            j = np.arange(n + 2)[:, None] / (n + 1.0)
+            B = j * np.vstack([B[:1], B]) + (1 - j) * np.vstack([B, B[-1:]])
+        out.append(B if i == 0 else B[1:])
+    H = np.vstack(out)
+    knots = [br[0]] * (q + 1) + [x for x in br[1:-1] for _ in range(q)] + [br[-1]] * (q + 1)
+    return (q, knots, [tuple(map(float, x)) for x in H[:, :3] / H[:, 3:]], None if w is None else [float(x) for x in H[:, 3]])
+
+
+def attach_ends(cs, crvs):
+    """For two picked curves which ends Attach joins, as Alias: those nearer to where the curves were picked:
+    (first at its end?, second at its end?), or None when a pick is not known (the closest ends then)."""
+    from .surftools import _pick_where
+    out = []
+    for o, c in zip(cs, crvs):
+        w = _pick_where.get(o.name)
+        if w is None:
+            return None
+        a, b = _domain(c)
+        t = _sc().curve_closest(c, tuple(map(float, w)))[0]
+        s = np.array([_sc().curve_eval(c, float(x), 0)[0] for x in np.linspace(a, b, 201)])
+        s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(s, axis=0), axis=1))])
+        out.append(float(np.interp(t, np.linspace(a, b, 201), s)) >= 0.5 * s[-1])
+    return tuple(out)
+
+
+def attach_curves(a, b, mode="BLEND", position=0.1, bias=0.5, insert_spans=False, orient=True, ends=None, per_span=False):
     """Alias' Object Edit > Attach for two curves (alias_check/ATTACH_2027.md). The closest pair of ends is joined
     (the curves are turned around as needed); the result runs along the first curve.
     BLEND (Alias' default): with Insert Spans, a knot is first put into the end span of each curve at Position (a
@@ -2393,14 +2448,22 @@ def attach_curves(a, b, mode="BLEND", position=0.1, bias=0.5, insert_spans=False
     one CV between the two end CVs (Blend Bias 1: at the first curve's end, 0: at the second's), with one simple
     knot at the joint: the curve is C2 there and its shape changes near the joint.
     CONNECT: each curve's parameter range is scaled to its span count, and a straight span (as long in the parameter
-    as the mean of the two end spans) joins the ends, with full knots: the shape is kept."""
+    as the mean of the two end spans) joins the ends, with full knots: the shape is kept.
+    Alias 2027.1 besides: the lower of two degrees is raised exactly (raise_degree); at degree 2 the CVs at the ends are not
+    dropped but moved half way to the joint's CV; rational curves are blended in homogeneous coordinates.
+    ends (first at its end, second at its end): which ends are joined, instead of the closest; per_span: also Blend scales
+    each parameter range to its span count (Alias does for surfaces)."""
     if a[0] != b[0]:
-        raise ValueError("the curves must have the same degree")
-    ends = lambda c: (np.asarray(c[2][0], dtype=np.float64), np.asarray(c[2][-1], dtype=np.float64))
-    a0, a1 = ends(a)
-    b0, b1 = ends(b)
+        if _is_periodic(a) or _is_periodic(b):
+            raise ValueError("a closed curve can only be attached to one of the same degree")
+        a, b = raise_degree(a, max(a[0], b[0])), raise_degree(b, max(a[0], b[0]))
+    tips = lambda c: (np.asarray(c[2][0], dtype=np.float64), np.asarray(c[2][-1], dtype=np.float64))
+    a0, a1 = tips(a)
+    b0, b1 = tips(b)
     d = [np.linalg.norm(a1 - b0), np.linalg.norm(a1 - b1), np.linalg.norm(a0 - b0), np.linalg.norm(a0 - b1)]
     i = int(np.argmin(d)) if orient else 0          # orient False: a's end meets b's start as given
+    if ends is not None:
+        i = (0 if ends[0] else 2) + (1 if ends[1] else 0)
     if i in (2, 3):
         a = _reverse_curve(a)
     if i in (1, 3):
@@ -2417,13 +2480,13 @@ def attach_curves(a, b, mode="BLEND", position=0.1, bias=0.5, insert_spans=False
     Pa, Pb = [tuple(map(float, q)) for q in a[2]], [tuple(map(float, q)) for q in b[2]]
     wa = [1.0] * na if a[3] is None else [float(x) for x in a[3]]
     wb = [1.0] * nb if b[3] is None else [float(x) for x in b[3]]
-    Ta = ka[-1]
-    if mode == "CONNECT":
-        def per_span(k):
+    if mode == "CONNECT" or per_span:
+        def by_spans(k):
             sp = len(set(k[p:len(k) - p])) - 1
             return [(x - k[0]) * sp / (k[-1] - k[0]) for x in k]
-        ka, kb = per_span(ka), per_span(kb)
-        Ta = ka[-1]
+        ka, kb = by_spans(ka), by_spans(kb)
+    Ta = ka[-1]
+    if mode == "CONNECT":
         la = Ta - max(x for x in ka if x < Ta - 1e-12)
         lb = min(x for x in kb if x > 1e-12)
         Tc = Ta + (la + lb) / 2
@@ -2437,12 +2500,16 @@ def attach_curves(a, b, mode="BLEND", position=0.1, bias=0.5, insert_spans=False
         raise ValueError("too few CVs to blend")
     da = (p + 1) // 2
     db = p + 1 - da
-    J = tuple(map(float, bias * np.array(Pa[-1]) + (1 - bias) * np.array(Pb[0])))
-    wj = bias * wa[-1] + (1 - bias) * wb[0]
+    h = lambda q, w: np.append(np.array(q) * w, w)
+    J = bias * h(Pa[-1], wa[-1]) + (1 - bias) * h(Pb[0], wb[0])
+    mid = [J]
+    if p == 2:                                       # Alias: two CVs, beside the joint, for the two of each curve there
+        da, db = 2, 2
+        mid = [0.5 * (h(Pa[-2], wa[-2]) + J), 0.5 * (J + h(Pb[1], wb[1]))]
     shift = Ta - kb[0]
     knots = ka[:na] + [Ta] + [x + shift for x in kb[p + 1:]]
-    pts = Pa[:na - da] + [J] + Pb[db:]
-    return p, knots, pts, (wa[:na - da] + [wj] + wb[db:]) if rational else None
+    pts = Pa[:na - da] + [tuple(map(float, m[:3] / m[3])) for m in mid] + Pb[db:]
+    return p, knots, pts, (wa[:na - da] + [float(m[3]) for m in mid] + wb[db:]) if rational else None
 
 
 class SURFCORE_OT_curve_attach(_Edit, bpy.types.Operator):
@@ -2500,8 +2567,9 @@ class SURFCORE_OT_curve_attach(_Edit, bpy.types.Operator):
                                                                 self.insert_spans, orient=False)
                 crvs.append(part)
             crv = crvs[0]
+            ends = attach_ends(cs, crvs) if len(crvs) == 2 and not self.chain_select else None
             for c in crvs[1:]:
-                crv = attach_curves(crv, c, self.mode, self.position, self.blend_bias, self.insert_spans)
+                crv = attach_curves(crv, c, self.mode, self.position, self.blend_bias, self.insert_spans, ends=ends)
         except ValueError as e:
             self.report({'WARNING'}, str(e))
             return {'CANCELLED'}

@@ -15,6 +15,7 @@ import bpy
 import numpy as np
 from bpy.props import BoolProperty, FloatProperty, IntProperty
 
+from . import renames
 from .subdsurf import MARKS, ROW, SETTLED_KEY, cages, convert_mesh, finish, modifier_of, selected_faces
 
 GROUP = "Surfcore Settled Areas"
@@ -114,12 +115,40 @@ def set_marks(ob, values):
 
 
 def area_of(s):
-    """(mesh, number) of the area a surface belongs to, or None."""
+    """(mesh, number) of the area a surface belongs to, or None (also for a copy of such a surface: no part of the area)."""
     try:
         d = json.loads(s[SETTLED_KEY]) if SETTLED_KEY in s else None
     except ValueError:
         return None
-    return (d["mesh"], d["id"]) if d else None
+    return (d["mesh"], d["id"]) if d and not d.get("copy") else None
+
+
+def copied(batch):
+    """Blender copied these objects (Shift+D, Separate, paste ...; renames.py has put the new names into them): a mesh keeps the areas whose
+    surfaces came along, the others are subdivision there (else holes without surfaces); a surface without its mesh is no part of an area."""
+    names = {o.name for o in batch}
+    for s in batch:
+        a = area_of(s)
+        if a is not None and a[0] not in names:
+            s[SETTLED_KEY] = json.dumps({"mesh": a[0], "id": a[1], "copy": 1})
+    for o in batch:
+        if o.type != 'MESH' or "sc_surface" in o or not (marks(o).any() or _filter(o) is not None):
+            continue
+        have = [a[1] for a in map(area_of, batch) if a is not None and a[0] == o.name]
+        if any(x.data == o.data for x in bpy.data.objects if x != o):       # (Alt+D: the marks are the other one's too)
+            if not have and _filter(o) is not None:
+                o.modifiers.remove(_filter(o))
+            continue
+        m = marks(o)
+        m[~np.isin(m, have)] = 0
+        set_marks(o, m)
+        show_rest(o)
+
+
+def sharing(o):
+    """Another object with the same mesh that has areas of its own: the faces' numbers are the mesh's, one object's change would leave
+    the other with holes or doubled faces."""
+    return next((x for x in bpy.data.objects if x != o and x.data == o.data and (_filter(x) is not None or surfaces_of(x.name))), None)
 
 
 def surfaces_of(name, number=None):
@@ -208,7 +237,14 @@ class SURFCORE_OT_subdiv_settle(bpy.types.Operator):
         _picked.clear()
         made, notes, warn, free = [], [], False, []
         for o in [x for x in obs if not picked or x.name in picked]:
+            other = sharing(o)
+            if other is not None:
+                self.report({'WARNING'}, f"Settle Area: {o.name} shares its mesh with {other.name}, which has settled areas: "
+                                         "Object > Relations > Make Single User > Object & Data first")
+                continue
             was = marks(o)
+            if was.any() and _filter(o) is None and not surfaces_of(o.name):
+                was[:] = 0                                      # (numbers that came with the mesh from another object)
             if self.mark and (was == self.mark).any() and not picked:
                 a = self.mark
             else:
@@ -219,6 +255,7 @@ class SURFCORE_OT_subdiv_settle(bpy.types.Operator):
                     self.mark = a
                 set_marks(o, now)
             show_rest(o)
+            o[renames.OWN] = o.name                             # (so that a copy by Blender is known for one)
             context.view_layer.update()
             try:
                 new, text, bad = convert_mesh(self, context, o, {"mark": a}, self.link)
@@ -286,6 +323,14 @@ class SURFCORE_OT_subdiv_take_back(bpy.types.Operator):
             if not todo:
                 self.report({'WARNING'}, "Take Back Area: pick a surface of a settled area, or the mesh")
                 return {'CANCELLED'}
+        for n in list(todo):                                    # (the areas of another object with the same mesh stay)
+            other = sharing(bpy.data.objects[n])
+            if other is not None:
+                del todo[n]
+                self.report({'WARNING'}, f"Take Back Area: {n} shares its mesh with {other.name}, which has settled areas: pick that one, or "
+                                         "Object > Relations > Make Single User > Object & Data first")
+        if not todo:
+            return {'CANCELLED'}
         faces = gone = 0
         free = []
         for n, now in todo.items():

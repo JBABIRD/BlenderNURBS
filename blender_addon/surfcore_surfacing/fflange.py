@@ -954,10 +954,12 @@ class SURFCORE_OT_fillet_flange(bpy.types.Operator):
 
     def _chain(self, context, run, opts):
         """The surfaces along a run of curves and the contact lines on its surfaces (the objects)."""
-        from .chainrun import base_spec, make, members, result
+        from .chainrun import base_spec, keeps_right, make, members, result
         from . import sc
         from .surfedit import _make_cos
         spec = base_spec(TOOL, run, surface_type=self.surface_type, chain_select=True, **opts)
+        if "inputs" in spec and not keeps_right(spec):          # (surface edges: into the surface, as one edge)
+            spec["fillet_flip"] = not spec["fillet_flip"]
         ks = members(spec, result(sc, spec))
         made, res = make(context, spec, [(k, "piece", p, n) for k in ks for p, n in (("fillet", "Fillet_srf"), ("flange", "Flange_srf"))],
                          self.bl_label)
@@ -1001,13 +1003,15 @@ class SURFCORE_OT_fillet_flange(bpy.types.Operator):
             opts.update(explicit=True, u_degree=self.u_degree, v_degree=self.v_degree, max_spans=self.max_spans)
         made, notes = [], []
         if self.chain_select:
-            from .chainrun import picked_runs
+            from .chainrun import edge_runs, picked_runs
             runs, curves = picked_runs(context, curves, surfs, True)
+            more = [r for r in edge_runs(context, edges) if len(r) > 1]
+            runs, edges = runs + more, [e for e in edges if not any(e == x for r in more for x, _s in r)]
             for run in runs:
                 try:
                     made += self._chain(context, run, opts)
                 except (ValueError, ZeroDivisionError, FloatingPointError, np.linalg.LinAlgError) as e:
-                    notes.append(f"{run[0][0].name} ...: {e}")
+                    notes.append(f"{run[0][1].name} ...: {e}")
         for crv in curves:
             so = None
             if COS_KEY in crv:
