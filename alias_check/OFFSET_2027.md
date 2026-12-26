@@ -796,7 +796,7 @@ Bicubic one-span patches (16 mm CV grid), Explicit Control off or Max. Spans Fac
   whose line of samples through the worst one the errors are **smaller on the average** (mean over the whole line), but the longer side of the piece when the
   offset's piece is about 6 times as long as wide (any limit from 5.5 to 7 fits). Of equally bad samples the first (u, then v). This gives Alias' knots in
   7 of the 9 runs that add spans (the longer side alone: 1), also the useless halves; the two rough patches at 20 mm part from it at the 9th of 16 and
-  the 19th of 23 steps (15 x 14 and 9 x 10 spans, Alias 13 x 12 and 8 x 10). Not built into Surfcore: it goes on with the longer side until the rule is proven (diff of the trial: notes/al3_offset_halving.diff).
+  the 19th of 23 steps (15 x 14 and 9 x 10 spans, Alias 13 x 12 and 8 x 10). (Tested on new patches and built in changed: see the next section.)
   **Fitted, not proven**: it is the best of several hundred variants (what is averaged, over which samples, which length, which limit) scored on these same
   9 runs, 5 of them on one patch; no run was left over to test it on (Alias was gone by then). The two misses say that it is not Alias' whole rule.
   First thing to do with Alias again: record a few new patches and score this rule on them unchanged.
@@ -808,6 +808,26 @@ Bicubic one-span patches (16 mm CV grid), Explicit Control off or Max. Spans Fac
   original's (1.5 x 3 = 4). The split rule of 2026-12-16 holds, but Alias now goes on to 0.01 mm (8 and 27 spans; 0.1 mm gave 6 and 15), with the
   factor and with Explicit Control off alike. The tool has no such option, so the limit probably is
   Construction Options > Curve Fit Distance (0.01 mm today; what it was on 2026-12-16 was not recorded, and it was not changed for a test). Surfcore takes the scene's position tolerance (0.01 mm by default; spec key "fit"); older histories keep 0.1 mm.
+
+### The same evening: 34 new patches (offset_halving_2027.json)
+
+Made-up patches of degree 2 to 6, 1 to 4 spans, 35 to 200 mm, 8 to 25 mm distance, Explicit Control off. With Alias' knots every compared CV is within 0.00005 mm.
+"Same" = exactly Alias' knots; "off" = knots missing plus knots too many, added up.
+
+| rule | n0 to n13 (14) | o0 to o9 (10) | p0 to p9 (10) |
+|---|---|---|---|
+| longer side (Surfcore until now) | 0 same, 112 off | 0 same, 42 off | 0 same, 65 off |
+| trial rule above, unchanged | **4 same, 60 off** (unseen) | 3 same, 15 off (unseen) | 3 same, 31 off (unseen) |
+| built in now | 7 same, 40 off (fitted) | 8 same, 3 off (fitted) | **5 same, 21 off (unseen)** |
+
+- The trial rule was scored unchanged on n first, as planned: far better than the longer side, but not Alias' whole rule.
+- Built in (spec key "halve": "ERROR"; older histories keep the longer side): the direction along whose line of samples through the worst one the errors are smaller as **root mean
+  square**; but a direction with **more than 3 times** the other's spans is not halved. Fitted on the 6 old runs, n and o (20 of 30 by the plain reconstruction), then recorded p: 5 of 10.
+  The limit of 3 was never wrong in the 30 fitted runs and stands out (2.8: 15 runs, 3.2: 19). So it is still **not the whole rule**: where it misses it mostly halves 1 to 3 times too often; every result is within 0.01 mm.
+- Which span: the one with the worst sample, first of equals; on a knot the span after it, but the one before when the knot's single-precision value is below it (.35, .7). Explains all 20 old and n runs.
+- Alias goes down to 1/512 of the range (Surfcore stopped at 1/128, which left n9 and n12 0.06 mm off; now 1/2048, Surfcore's own).
+- Alias gives up on some rough patches: n8 at 0.117 mm (16 x 20 spans), p3 at 0.020 (17 x 6), p8 at 0.014 (24 x 12). n8 and p8 both have 36 spans in all, 31 added; p3 only 23. Why is not known; Surfcore
+  goes on to 0.01 mm.
 
 ## Surface Offset where the surface bends tighter than the offset (Alias 2027.1, 2026-12-26)
 

@@ -264,6 +264,10 @@ def _loop_points(lp, evaluate, tol, max_edge, halve=False):
             k = (b - a) // 2 - 1
         keep.add(a + 1 + k)
         stack += [(a, a + 1 + k), (a + 1 + k, b)]
+    # a run along a side closed to a point (all in one place): its ends are kept, without them the loop cuts across the parameter plane there
+    ring = np.concatenate([lp, lp[:1]])
+    still = (np.linalg.norm(np.diff(p, axis=0), axis=1) <= 1e-9 * np.ptp(p, axis=0).max()) & (np.abs(np.diff(ring, axis=0)).max(axis=1) > 1e-6)
+    keep |= {int(i) for i in np.flatnonzero(still & ~np.roll(still, 1))} | {int(i + 1) % n for i in np.flatnonzero(still & ~np.roll(still, -1))}
     if halve and max_edge > 0.0:
         out, ring = [], np.concatenate([lp, lp[:1]])
         ks = sorted(keep | {n})
@@ -274,6 +278,20 @@ def _loop_points(lp, evaluate, tol, max_edge, halve=False):
             out.append(np.column_stack([np.interp(t, s, ring[a:b + 1, i]) for i in (0, 1)]))
         return np.concatenate(out)
     return lp[sorted(k for k in keep if k < n)]
+
+
+def _tip_points(lp, grid, at, size):
+    """The trim loop with the cells' corners put back where it runs along a side closed to a point: that has no length in space and lost its points,
+    but the triangles beside it (a cone's tip) need them. size: the surface's, in space."""
+    out = []
+    for p, q in zip(lp, np.roll(lp, -1, axis=0)):
+        out.append(p[None])
+        d = q - p
+        if np.abs(d).max() > 1e-6 and np.ptp(at(p + d * np.linspace(0.0, 1.0, 5)[:, None]), axis=0).max() <= 1e-9 * size:
+            t = (grid - p) @ d / (d @ d)
+            on = (np.abs(grid - p - t[:, None] * d).max(axis=1) < 1e-9) & (t > 1e-6) & (t < 1.0 - 1e-6)
+            out.append(p + np.sort(t[on])[:, None] * d)
+    return np.concatenate(out)
 
 
 def _crossings(loops, c, lo, size):
@@ -331,11 +349,14 @@ def triangles(evaluate, c, tol, max_edge=0.0, loops=None, cross=False):
     q = at(np.array([(0, 0), (1, 0), (0, 1), (0.5, 0), (0, 0.5)], float))
     lu = np.linalg.norm(q[3] - q[0]) + np.linalg.norm(q[1] - q[3])
     lv = np.linalg.norm(q[4] - q[0]) + np.linalg.norm(q[2] - q[4])
-    asp = np.array([1.0, min(max(lv / lu, 0.02), 50.0) if lu > 0.0 and lv > 0.0 else 1.0])
+    # (a side closed to a point says nothing about them, also when rounding left it a length)
+    asp = np.array([1.0, min(max(lv / lu, 0.02), 50.0) if lu > 1e-9 * lv and lv > 1e-9 * lu else 1.0])
     edges, rim, ls = [], np.zeros((0, 2)), []
     if loops:
         ls = [_loop_points((np.asarray(lp, float).reshape(-1, 2) - lo) / size, at, 0.5 * tol, max_edge, cross) for lp in loops]
         ls = [lp for lp in ls if len(lp) >= 3]
+        room = float(np.ptp(at(grid), axis=0).max())
+        ls = [_tip_points(lp, grid, at, room) for lp in ls]
         if cross and ls:
             ls = _crossings(ls, c, lo, size)
         n = 0

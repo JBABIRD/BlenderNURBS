@@ -17,6 +17,7 @@ use crate::align::{align_surface, check_slave, solve_start_rows, start_derivativ
 use crate::basis::{clamped_end, clamped_start};
 use crate::continuity::Level;
 use crate::fit::{basis_row, solve};
+use crate::iges_read::pole_side;
 use crate::ops::surface_insert_knot;
 use crate::surface::{Edge, NurbsSurface};
 use crate::{Error, Vec3};
@@ -225,6 +226,8 @@ struct Place {
     col: Vec<Vec3>,
     /// The slave's own derivatives across.
     own: Vec<Vec3>,
+    /// The slave is closed to a point here too: its CVs only go along with the edge.
+    still: bool,
 }
 
 impl Place {
@@ -249,13 +252,45 @@ impl Place {
     }
 }
 
+/// The master's derivatives (as [`Place::d`]) in a corner where its edge ends on a side closed to a point (a dome's tip). The derivative across
+/// the edge is only rounding there: in its place the direction it has just beside the tip (the mixed derivative), with the normal curvature that
+/// the master has there along it (none at a sharp tip, where it grows without bound: the second value).
+fn at_tip(m: &NurbsSurface, u: f64, vm: f64, start: bool) -> (Vec<Vec<Vec3>>, bool) {
+    let (a, b) = m.domain_u();
+    let (mut d, inward) = (m.derivatives(u, vm, 3), if start { 1.0 } else { -1.0 });
+    let n = m.point_normal(u, vm).1;
+    let step = |x: f64| u + inward * x * (b - a);
+    let mut t = d[1][1] * (inward * (b - a));
+    if t.norm() <= 1e-6 * d[1][0].norm() * (b - a) {
+        t = m.derivatives(step(1e-3), vm, 1)[0][1] * 1e3;
+    }
+    let t = t - n * t.dot(n);
+    let bend = |x: f64| {
+        let f = m.frame(step(x), vm);
+        f.normal * f.normal_curvature(t)
+    };
+    let (near, by) = (bend(1e-4), bend(1e-3));
+    let sharp = near.norm() > 3.0 * by.norm() && near.norm() * t.norm() > 1e-3;
+    d[0][1] = t;
+    d[0][2] = if sharp { Vec3::ZERO } else { n * (near.dot(n) * t.norm2()) };
+    for (i, j) in [(0, 3), (1, 2), (2, 1)] {
+        d[i][j] = Vec3::ZERO;
+    }
+    // (how the normal turns along the edge: the second fundamental form's mixed part, in the length of `t`)
+    d[1][1] = if sharp { Vec3::ZERO } else { n * (m.derivatives(step(1e-4), vm, 1)[1][1].dot(m.frame(step(1e-4), vm).normal) * inward * (b - a)) };
+    (d, sharp)
+}
+
 /// A difference at the two ends spread over the edge.
 fn lerp(e: &[(f64, f64); 2], w: f64) -> (f64, f64) {
     (e[0].0 * (1.0 - w) + e[1].0 * w, e[0].1 * (1.0 - w) + e[1].1 * w)
 }
 
 /// The coefficients (across, along) of the first to third derivative on the master's tangents.
-fn coefficients(places: &[Place], k: usize, o: &AliasAlign) -> Result<Vec<[(f64, f64); 3]>, Error> {
+///
+/// `tip`: the master's edge ends in a side closed to a point. Its lines across the edge run round that point in ever smaller circles, and what they
+/// bend within the surface would throw the rows out there: with G2 and G3 the rows go straight on over the master instead.
+fn coefficients(places: &[Place], k: usize, o: &AliasAlign, tip: bool) -> Result<Vec<[(f64, f64); 3]>, Error> {
     let np = places.len();
     let mut out = vec![[(0.0, 0.0); 3]; np];
     if k == 0 {
@@ -302,7 +337,15 @@ fn coefficients(places: &[Place], k: usize, o: &AliasAlign) -> Result<Vec<[(f64,
             }
         }
     }
-    for (i, p) in places.iter().enumerate() {
+    if tip {
+        // (the master's derivative across runs out to nothing at the tip: the difference is spread as a length)
+        for (i, p) in places.iter().enumerate() {
+            let part = |e: usize| diff[e].0 * places[ends[e]].d[0][1].norm() / p.d[0][1].norm();
+            let x = lerp(&[(part(0), diff[0].1), (part(1), diff[1].1)], p.w);
+            out[i][0] = (base[i] + x.0, x.1);
+        }
+    }
+    for (i, p) in places.iter().enumerate().filter(|_| !tip) {
         let x = lerp(&diff, p.w);
         out[i][0] = (base[i] + x.0, x.1);
     }
@@ -316,6 +359,20 @@ fn coefficients(places: &[Place], k: usize, o: &AliasAlign) -> Result<Vec<[(f64,
         let own = own_dir(p).map_or(0.0, |t| p.own[order].dot(t));
         (own - (rest + p.d[1][0] * side).dot(dir)) / p.d[0][1].dot(dir)
     };
+    if tip {
+        let beside = |p: &Place, r: Vec3| -in_plane(p.d[0][1], p.d[1][0], p.flat(r)).1;
+        for (i, p) in places.iter().enumerate() {
+            let rest = p.n2(out[i][0]);
+            let side = beside(p, rest);
+            out[i][1] = (along(p, out[i][0], rest, side, 2), side);
+            if k == 3 {
+                let rest = p.n3(out[i][0], out[i][1]);
+                let side = beside(p, rest);
+                out[i][2] = (along(p, out[i][0], rest, side, 3), side);
+            }
+        }
+        return Ok(out);
+    }
     let own2: Vec<f64> = places
         .iter()
         .enumerate()
@@ -514,6 +571,10 @@ pub fn align_surface_alias(
     }
     let m = m;
     let (mu0, mu1) = m.domain_u();
+    let tips = (pole_side(&m, true, true), pole_side(&m, true, false));
+    if k > 0 && pole_side(&m, false, false) {
+        return Err(Error::Invalid("the master has no normal at the joint".into()));     // (its edge is a point)
+    }
     let map = ArcMap::new(|u| m.derivatives(u, vm, 1)[1][0].norm(), &m.knots_u, mu0, mu1);
     let (ra, rb) = if o.partial {
         // the plane at the slave's corner that holds its tangent across the edge and its normal
@@ -542,6 +603,7 @@ pub fn align_surface_alias(
         let ts = places_along(&s.knots_u, pu, nu);
         let rows: Vec<Vec<f64>> = ts.iter().map(|&t| basis_row(&s.knots_u, pu, nu, t, 0)).collect();
         let mut places = Vec::with_capacity(ts.len());
+        let mut tipped = [false; 2];
         {
             let own = ArcMap::new(|u| s.derivatives(u, vs, 1)[1][0].norm(), &s.knots_u, su0, su1);
             for (&t, row) in ts.iter().zip(&rows) {
@@ -549,7 +611,11 @@ pub fn align_surface_alias(
                 let f = (t - su0) / (su1 - su0);
                 let g = if own.total() > 0.0 { own.length_at(t) / own.total() } else { f };
                 let u = map.at_length(la + (lb - la) * g) * (1.0 - o.influence) + (ra + (rb - ra) * f) * o.influence;
-                let d = m.derivatives(u, vm, 3);
+                let near = 1e-9 * (mu1 - mu0);
+                let tip = tips.0 && u - mu0 <= near || tips.1 && mu1 - u <= near;
+                tipped[0] |= tip && t <= su0;
+                tipped[1] |= tip && t >= su1;
+                let (d, sharp) = if tip && k > 0 { at_tip(&m, u, vm, u - mu0 <= near) } else { (m.derivatives(u, vm, 3), false) };
                 let n = d[0][1].cross(d[1][0]).normalized(1e-300).unwrap_or(Vec3::ZERO);
                 if k > 0 && n.norm() == 0.0 {
                     return Err(Error::Invalid("the master has no normal at the joint".into()));
@@ -557,14 +623,25 @@ pub fn align_surface_alias(
                 let col: Vec<Vec3> =
                     (0..nv).map(|j| (0..nu).fold(Vec3::ZERO, |a, i| a + s.cp(i, j) * row[i])).collect();
                 let own = (0..=k).map(|r| start_derivative(&col, &s.knots_v, s.degree_v, r)).collect::<Result<Vec<_>, _>>()?;
-                places.push(Place { w: ((u - ra) / (rb - ra)).clamp(0.0, 1.0), d, n, col, own });
+                let reach = col.iter().map(|c| c.distance(col[0])).fold(0.0, f64::max);
+                let still = reach <= 1e-9 * p0.distance(p1);
+                if sharp && !still && k > 1 {
+                    return Err(Error::Invalid("the master's edge ends in a sharp point, where its curvature has no limit: G1 at most".into()));
+                }
+                places.push(Place { w: ((u - ra) / (rb - ra)).clamp(0.0, 1.0), d, n, col, own, still });
             }
         }
         // the rows at the places, then the CVs through them
         let mut values: Vec<Vec<Vec3>> = Vec::with_capacity(ts.len());
         let mut moves: Vec<Vec<Vec3>> = Vec::new();
-        let cs = if vector.is_none() { coefficients(&places, k, o)? } else { Vec::new() };
+        let cs = if vector.is_none() { coefficients(&places, k, o, tipped[0] || tipped[1])? } else { Vec::new() };
         for (i, p) in places.iter().enumerate() {
+            if p.still {
+                let by = p.d[0][0] - p.col[0];
+                values.push(p.col.iter().map(|&c| c + by).collect());
+                moves.push(vec![by; k + 1]);
+                continue;
+            }
             if let Some(v) = vector {
                 let (col, moved) = along_vector(p, &s, k, v)?;
                 values.push(col);
@@ -585,6 +662,21 @@ pub fn align_surface_alias(
             let mut col = p.col.clone();
             solve_start_rows(&mut col, &s.knots_v, s.degree_v, &targets)?;
             values.push(col);
+        }
+        if vector.is_none() && nu > pu + 1 && values.len() > 3 {
+            // at a tip the higher derivatives are taken from the three places beside it, h, 2 h and 3 h away
+            let l = values.len() - 1;
+            for (at, by) in [(0, [1, 2, 3]), (l, [l - 1, l - 2, l - 3])] {
+                if tipped[usize::from(at > 0)] && !places[at].still {
+                    if k == 3 && values[by[0]][3].distance(values[by[2]][3]) > 0.1 * p0.distance(p1) {
+                        // (its curvature differs by direction there: the change of it beside the tip grows without bound)
+                        return Err(Error::Invalid("the master's edge ends in a point where its curvature is not the same all round: G2 at most".into()));
+                    }
+                    for j in 2..=k {
+                        values[at][j] = (values[by[0]][j] - values[by[1]][j]) * 3.0 + values[by[2]][j];
+                    }
+                }
+            }
         }
         let through = |vals: Vec<Vec3>| fit_places(&s.knots_u, pu, nu, &ts, &rows, vals);
         let mut out = s.clone();

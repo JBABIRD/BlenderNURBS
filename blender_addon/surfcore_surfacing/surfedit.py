@@ -1358,9 +1358,14 @@ class SURFCORE_OT_untrim(bpy.types.Operator):
         from . import display_child, rebuild_display
         from .importing import TRIM_KEY
         from .trimtool import STAGE_COS_KEY, USED_KEY
-        for ob in picked_surfaces(context):
+        obs = picked_surfaces(context)
+        for ob in obs:
             freed = set()
-            if TRIM_KEY in ob:
+            if TRIM_KEY not in ob:                   # Alias takes trimmed surfaces only ("Select a TRIMMED surface to
+                if len(obs) == 1:                    # untrim."): the free curves of an untrimmed one stay
+                    self.report({'WARNING'}, f"{ob.name} is not trimmed")
+                continue
+            else:
                 prev = ""
                 cos_st = json.loads(ob.get(STAGE_COS_KEY, "[]"))
                 if self.stages == "LAST":
@@ -1431,55 +1436,6 @@ def _loop_corners(S, loop, min_turn=30.0):
     return sorted(picked), P                    # (the four sharpest before: a five-sided region lost a corner)
 
 
-def _spline(x, y, xs):
-    """Natural cubic spline through (x, y), evaluated at xs (x increasing). The trim polyline's
-    vertices lie on the true trim curve; straight chords between them sag, a spline does not."""
-    n = len(x)
-    if n < 3:
-        return np.interp(xs, x, y)
-    h = np.diff(x)
-    A = np.zeros((n, n))
-    r = np.zeros(n)
-    A[0, 0] = A[-1, -1] = 1.0
-    for i in range(1, n - 1):
-        A[i, i - 1], A[i, i], A[i, i + 1] = h[i - 1], 2 * (h[i - 1] + h[i]), h[i]
-        r[i] = 6 * ((y[i + 1] - y[i]) / h[i] - (y[i] - y[i - 1]) / h[i - 1])
-    M = np.linalg.solve(A, r)
-    j = np.clip(np.searchsorted(x, xs) - 1, 0, n - 2)
-    a, b = x[j + 1] - xs, xs - x[j]
-    hj = h[j]
-    return (M[j] * a ** 3 + M[j + 1] * b ** 3) / (6 * hj) + (y[j] / hj - M[j] * hj / 6) * a + (y[j + 1] / hj - M[j + 1] * hj / 6) * b
-
-
-def _resample_param(uv, P3, m):
-    """m uv points along a trim side, evenly spaced in the surface parameter it mainly runs along
-    (keeps the original parametrization, so a side that is a cubic in u stays one); by model
-    length when the side is not monotonic in that parameter."""
-    uv = np.array(uv)
-    k = int(np.argmax(np.ptp(uv, axis=0)))
-    t = uv[:, k]
-    d = np.diff(t)
-    if not (np.all(d > 0) or np.all(d < 0)):
-        return _resample(None, uv, P3, m)
-    o = 1 - k
-    tt = np.linspace(t[0], t[-1], m)
-    if d[0] < 0:
-        other = _spline(-t, uv[:, o], -tt)
-    else:
-        other = _spline(t, uv[:, o], tt)
-    out = np.empty((m, 2))
-    out[:, k], out[:, o] = tt, other
-    return out
-
-
-def _resample(S, uv, P3, m):
-    """m uv points along a polyline, evenly spaced by model-space length."""
-    L = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P3, axis=0), axis=1))])
-    t = np.linspace(0.0, L[-1], m)
-    uv = np.array(uv)
-    return np.stack([np.interp(t, L, uv[:, 0]), np.interp(t, L, uv[:, 1])], axis=1)
-
-
 def _iso_rect(S, loop, tol=1e-6):
     """(ua, ub, va, vb) when the trim loop runs only along isoparms of S (a parameter rectangle)."""
     (u0, u1), (v0, v1) = domain(S)
@@ -1515,72 +1471,67 @@ def _spans(knots, p):
     return max(len(inner) - 1, 1)
 
 
-def trim_convert_surface(S, loop, du=3, dv=3, su=5, sv=5, grid=41, keep_structure=True, tol=None):
-    """Alias Trim Convert: (untrimmed surface along the four sides of a trimmed region, largest
-    deviation from the region), or None. As Alias 2027 (alias_check/TRIM_CONVERT_2027.md):
-    a region bounded by isoparms becomes the exact sub-surface; other four-sided regions are
-    fitted with the original surface's degrees and spans (keep_structure; Alias does not add
-    spans by itself, it shows the deviation). With `tol`, spans are added only where they help
-    until the fit is within tol. With keep_structure off: degree du x dv, su x sv spans."""
-    rect = _iso_rect(S, loop)
-    if rect is not None:
-        sub = _sub_surface(S, rect)
-        if keep_structure:
-            return sub, 0.0
-        # other degrees / spans asked for (the options window after the pick): refit the exact sub-surface
-        new = _sc().surface_rebuild(sub, du, dv, su, sv)
-        g = np.linspace(0.0, 1.0, 21)
-        (a0, a1), (b0, b1) = domain(sub)
-        (c0, c1), (e0, e1) = domain(new)
-        A = np.array(_sc().surface_eval(sub, [(a0 + (a1 - a0) * x, b0 + (b1 - b0) * y) for x in g for y in g])[0])
-        B = np.array(_sc().surface_eval(new, [(c0 + (c1 - c0) * x, e0 + (e1 - e0) * y) for x in g for y in g])[0])
-        return new, float(np.max(np.linalg.norm(A - B, axis=1)))
-    corners, P = _loop_corners(S, loop)
-    if len(corners) != 4:                       # sides of only a few points (a quad of 4): again with more on them
-        loop = [tuple(np.array(p) + (np.array(q) - np.array(p)) * t / 4) for p, q in zip(loop, loop[1:] + loop[:1])
-                for t in range(4)]
-        corners, P = _loop_corners(S, loop)
+def _region_sides(S, loop):
+    """The four sides of a trim loop as (u, v) polylines B, T (along U), Lf, R (along V), all in the direction of
+    growing u / v; None when the loop has not four corners."""
+    size = np.array([b - a for a, b in domain(S)])
+    loop = [p for p, q in zip(loop, loop[-1:] + loop[:-1])          # (doubled points, apart by rounding only, look like bends)
+            if np.abs((np.array(p) - np.array(q)) / size).max() > 1e-7]
+    if len(loop) < 4:
+        return None
+    corners, _ = _loop_corners(S, loop)
+    if len(corners) != 4:                       # sides of only a few points (a quad of 4): again with more on the long
+        # stretches; a finely drawn curve stays as it is
+        far = [np.linalg.norm((np.array(q) - np.array(p)) / size) for p, q in zip(loop, loop[1:] + loop[:1])]
+        loop = [tuple(np.array(p) + (np.array(q) - np.array(p)) * t / m)
+                for p, q, f in zip(loop, loop[1:] + loop[:1], far) for m in [4 if f > 0.1 * max(far) else 1] for t in range(m)]
+        corners, _ = _loop_corners(S, loop)
     if len(corners) != 4:
         return None
     n = len(loop)
-    sides = []
-    for k in range(4):
-        i, j = corners[k], corners[(k + 1) % 4]
-        idx = [(i + q) % n for q in range(((j - i) % n) + 1)]
-        res = _resample_param if keep_structure else _resample
-        sides.append(res([loop[q] for q in idx], P[idx], grid) if keep_structure else res(S, [loop[q] for q in idx], P[idx], grid))
-    B, R, T, Lf = sides[0], sides[1], sides[2][::-1], sides[3][::-1]
-    c00, c10, c11, c01 = B[0], B[-1], T[-1], T[0]
-    (u0, u1), (v0, v1) = domain(S)
-    g = np.linspace(0.0, 1.0, grid)
-    uvs = []
-    for i, s_ in enumerate(g):
-        for j, t_ in enumerate(g):
-            q = ((1 - t_) * B[i] + t_ * T[i] + (1 - s_) * Lf[j] + s_ * R[j]
-                 - ((1 - s_) * (1 - t_) * c00 + s_ * (1 - t_) * c10 + s_ * t_ * c11 + (1 - s_) * t_ * c01))
-            uvs.append((min(max(q[0], u0), u1), min(max(q[1], v0), v1)))
-    UV = np.array(uvs).reshape(grid, grid, 2)
-    pts = np.array(_sc().surface_eval(S, uvs)[0]).reshape(grid, grid, 3)
-    # orient like the original: rows (first index) along its U, increasing
-    dB = UV[-1, 0] - UV[0, 0]
-    if abs(dB[1] / (v1 - v0)) > abs(dB[0] / (u1 - u0)):       # side B runs along V: swap
-        UV, pts = UV.transpose(1, 0, 2), pts.transpose(1, 0, 2)
-    if UV[-1, 0, 0] < UV[0, 0, 0]:
-        UV, pts = UV[::-1], pts[::-1]
-    if UV[0, -1, 1] < UV[0, 0, 1]:
-        UV, pts = UV[:, ::-1], pts[:, ::-1]
-    flat = [tuple(p) for p in pts.reshape(-1, 3)]
+    X = np.array(loop, dtype=float) / size
+
+    def bend(i):                                # _loop_corners looks two points far: the corner may be the next one
+        a, b = X[i % n] - X[(i - 1) % n], X[(i + 1) % n] - X[i % n]
+        la, lb = np.linalg.norm(a), np.linalg.norm(b)
+        return float(np.dot(a, b) / (la * lb)) if la > 0 and lb > 0 else 1.0
+    corners = sorted(min((i, i - 1, i + 1, i - 2, i + 2), key=bend) % n for i in corners)
+    if len(set(corners)) != 4:
+        return None
+    q = [np.array([loop[(i + x) % n] for x in range(((j - i) % n) + 1)], dtype=float)
+         for i, j in zip(corners, corners[1:] + corners[:1])]
+    run = np.array([np.abs(x[-1] - x[0]) / size for x in q])
+    if run[0, 0] + run[2, 0] + run[1, 1] + run[3, 1] < run[0, 1] + run[2, 1] + run[1, 0] + run[3, 0]:
+        q = q[1:] + q[:1]
+    B, R, T, Lf = q[0], q[1], q[2][::-1], q[3][::-1]
+    if B[-1][0] + T[-1][0] < B[0][0] + T[0][0]:
+        B, T, Lf, R = B[::-1], T[::-1], R, Lf
+    if Lf[-1][1] + R[-1][1] < Lf[0][1] + R[0][1]:
+        B, T, Lf, R = T, B, Lf[::-1], R[::-1]
+    return B, T, Lf, R
+
+
+def trim_convert_surface(S, loop, du=3, dv=3, su=5, sv=5, keep_structure=True, tol=None):
+    """Alias Trim Convert: (untrimmed surface along the four sides of a trimmed region, largest
+    deviation from the region), or None. As Alias 2027.1 (alias_check/TRIM_CONVERT_2027.md, convertfit.py): the
+    original's degrees and numbers of spans on even knots (keep_structure; Alias does not add spans by itself, it
+    shows the deviation). With `tol`: the exact piece where the region is bounded by isoparms, else spans are added
+    only where they help until the fit is within tol. With keep_structure off: degree du x dv, su x sv spans."""
+    from .convertfit import convert
+    rect = _iso_rect(S, loop)
+    if rect is not None and keep_structure and tol is not None:
+        return _sub_surface(S, rect), 0.0
+    sides = _region_sides(S, loop)
+    if sides is None:
+        return None
     if keep_structure:
         du, dv = S[0], S[1]
         su, sv = _spans(S[2], du), _spans(S[3], dv)
-    g2 = [(a, b) for a in g for b in g]
-    target = pts.reshape(-1, 3)
 
     def fit(a, b):
-        f = _sc().surface_fit_grid(flat, grid, grid, du, dv, a, b)
-        return f, float(np.max(np.linalg.norm(np.array(_sc().surface_eval(f, g2)[0]) - target, axis=1)))
+        return convert(S, sides, du, dv, a, b)
 
-    cap_u, cap_v = grid // 2 - du, grid // 2 - dv
+    cap_u, cap_v = max(su, 20 - du), max(sv, 20 - dv)
     new, dev = fit(su, sv)
     while tol is not None and dev > tol and (su < cap_u or sv < cap_v):
         # more spans only where they help (Alias keeps the structure as far as it can)
@@ -1594,6 +1545,9 @@ def trim_convert_surface(S, loop, du=3, dv=3, su=5, sv=5, grid=41, keep_structur
             a, b = tries[0][0], tries[1][1]
             best = fit(a, b) + (a, b)
         new, dev, su, sv = best
+    P = np.array(_sc().surface_eval(S, [tuple(p) for p in loop])[0])
+    if not dev <= float(np.linalg.norm(np.ptp(P, axis=0))):     # a line close by a dome's tip: its hairpin in u, v is not a side of four
+        return None
     return new, dev
 
 
@@ -2218,21 +2172,40 @@ def surface_insert(S, direction, u):
 
 def surface_detach(S, direction, t):
     """Alias' Detach on a surface isoparm (alias_check/DETACH_2027.md): two exact pieces at the fraction t of the
-    parameter range; both keep the original's knot spacing (unlike curves, no scaling), the first piece its start,
-    the second shifted to start at 0."""
+    parameter range; both keep the original's knot spacing (unlike curves, no scaling) and start at 0. One span of
+    range 1 in that direction gives two pieces of range 1 (detach_keep_2027.json, 6 of 6 cases)."""
     a, b = _sc().surface_split(S, direction, t)
     du, dv, ku, kv = S[:4]
-    lo, hi = _range(ku, du) if direction == "U" else _range(kv, dv)
+    d, k = (du, ku) if direction == "U" else (dv, kv)
+    lo, hi = _range(k, d)
     L = hi - lo
+    unit = abs(L - 1.0) < 1e-9 and not any(lo < x < hi for x in k)
 
-    def remap(piece, first):
+    def remap(piece):
         piece = list(piece)
         i = 2 if direction == "U" else 3
         k = [float(x) for x in piece[i]]
-        k = [lo + x * L for x in k] if first else [(x - k[0]) * L for x in k]
-        piece[i] = k
+        f = 1.0 / (k[-1] - k[0]) if unit else L
+        piece[i] = [(x - k[0]) * f for x in k]
         return tuple(piece)
-    return remap(a, True), remap(b, False)
+    return remap(a), remap(b)
+
+
+def detach_maps(S, a, b, k, t_c):
+    """(offset, factor) that take the parameter k of S (0 u, 1 v), cut at t_c, to that of the pieces a and b."""
+    out = []
+    for piece, (x0, x1) in ((a, (domain(S)[k][0], t_c)), (b, (t_c, domain(S)[k][1]))):
+        y0, y1 = domain(piece)[k]
+        f = 1.0 if abs((y1 - y0) - (x1 - x0)) < 1e-12 * max(1.0, x1 - x0) else (y1 - y0) / (x1 - x0)
+        out.append((y0 - f * x0, f))
+    return out
+
+
+def map_uv(uv, k, m):
+    """(u, v) points with the parameter k (0 u, 1 v) mapped by (offset, factor)."""
+    if m == (0.0, 1.0):
+        return uv
+    return [(m[0] + m[1] * p[0], p[1]) if k == 0 else (p[0], m[0] + m[1] * p[1]) for p in uv]
 
 
 class SURFCORE_OT_surface_insert(_SEdit, bpy.types.Operator):
@@ -2291,7 +2264,7 @@ def surface_extend_linear(S, edge, length):
     if W is not None:
         D = D * (W[-2] / W[-1])[:, None]
     speed = np.linalg.norm(D, axis=1)
-    if speed.min() < 1e-300:
+    if speed.min() <= max(1e-300, 1e-12 * float(speed.max())):     # (at a dome's tip rounding may be left of it)
         raise ValueError("a CV row ends with a zero tangent")
     h = length / float(np.mean(speed))
     new = [P[-1] + D * (h * k / du) for k in range(1, du + 1)]
@@ -2395,6 +2368,8 @@ def corner_step(S, edge):
         D = _sc().surface_derivs(S, *((e, w) if edge[0] == "U" else (w, e)), 1)
         d = D[1][0] if edge[0] == "U" else D[0][1]
         out.append(1.0 / max(float(np.linalg.norm(d)), 1e-300))
+    if max(out) > 1e9 * min(out):           # one corner at a side closed to a point: the other one's (as the core's Extend)
+        out = [min(out)] * 2
     return 0.5 * sum(out) / ((u1 - u0) if edge[0] == "U" else (v1 - v0))
 
 
@@ -2615,21 +2590,23 @@ class SURFCORE_OT_surface_detach(_SEdit, bpy.types.Operator):
             la, lb = detach_trims(o, S, a, b, self.direction, self.at)
             if la == [] and lb == []:
                 raise ValueError("the trimmed face is lost in the detach")
-            if not self.keep_originals:
-                k = 0 if self.direction == "U" else 1
-                lo, hi = domain(S)[k]
-                t_c = lo + self.at * (hi - lo)
-                shift = domain(b)[k][0] - t_c
-                parts = [(c, split_cos(S, world(c), json.loads(c[COS_KEY])["uv"], k, t_c)) for c in surface_cos(o)]
-                if drop_history(o):
-                    self.report({'INFO'}, f"{o.name}: its construction history was removed (as Alias)")
-            if self.keep_originals:             # Alias option (off): the original stays, both pieces are new
-                if la != []:
-                    made.append(new_surface(context, o.name + " part", a, o, la))
-            elif la == []:                      # nothing of the trimmed face on the first piece: the original
+            k = 0 if self.direction == "U" else 1
+            lo, hi = domain(S)[k]
+            t_c = lo + self.at * (hi - lo)
+            maps = detach_maps(S, a, b, k, t_c)
+            parts = [(c, split_cos(S, world(c), json.loads(c[COS_KEY])["uv"], k, t_c)) for c in surface_cos(o)]
+            if not self.keep_originals and drop_history(o):
+                self.report({'INFO'}, f"{o.name}: its construction history was removed (as Alias)")
+            if self.keep_originals:             # Alias option (off): the original stays with its curves on surface,
+                pieces = [new_surface(context, o.name + " part", s, o, lp) if lp != [] else None
+                          for s, lp in ((a, la), (b, lb))]      # both pieces are new and get copies of their parts
+                made.extend(p for p in pieces if p is not None)
+                put_cos(context, parts, *pieces, k, maps, copies=True)
+                return
+            if la == []:                        # nothing of the trimmed face on the first piece: the original
                 set_trim(o, lb)                 # becomes the second one
                 replace_surface(o, b)
-                put_cos(context, parts, None, o, k, shift)
+                put_cos(context, parts, None, o, k, maps)
                 return
             else:
                 if la is not None:
@@ -2637,26 +2614,25 @@ class SURFCORE_OT_surface_detach(_SEdit, bpy.types.Operator):
                 replace_surface(o, a)
             if lb != []:
                 made.append(new_surface(context, o.name + " part", b, o, lb))
-            if not self.keep_originals:         # the curves on surface go with the pieces, cut at the isoparm
-                put_cos(context, parts, o, made[-1] if lb != [] else None, k, shift)
+            # the curves on surface go with the pieces, cut at the isoparm
+            put_cos(context, parts, o, made[-1] if lb != [] else None, k, maps)
         r = self.each(context, fn)
         return r
 
 
-def put_cos(context, parts, first, second, k, shift):
-    """Detach: the parts of the curves on surface (split_cos) on the two pieces, the second one's parameter k shifted.
-    The curve object keeps its first part; a piece that was not made (None: nothing of the trimmed face) has no
-    curves."""
+def put_cos(context, parts, first, second, k, maps, copies=False):
+    """Detach: the parts of the curves on surface (split_cos) on the two pieces, their parameter k by detach_maps.
+    The curve object keeps its first part (copies: it stays as it is, every part is a new curve); a piece that was not
+    made (None: nothing of the trimmed face) has no curves."""
     from .curveedit import new_curve, replace_curve
     from .surftools import BUILD_KEY
     for c, ps in parts:
-        free = True
+        free = not copies
         for low, crv, uv in ps:
             host = first if low else second
             if host is None:
                 continue
-            if not low:
-                uv = [(p[0] + shift, p[1]) if k == 0 else (p[0], p[1] + shift) for p in uv]
+            uv = map_uv(uv, k, maps[0 if low else 1])
             data = json.dumps({"surface": host.name, "uv": [list(p) for p in uv]})
             if free:
                 free, ob = False, c
@@ -2670,7 +2646,7 @@ def put_cos(context, parts, first, second, k, shift):
                 ob[COS_KEY] = data
                 if c.get("sc_cos_used"):
                     ob["sc_cos_used"] = c["sc_cos_used"]
-        if free:
+        if free and not copies:
             for d in list(c.children):
                 bpy.data.objects.remove(d)
             bpy.data.objects.remove(c)
@@ -2750,8 +2726,7 @@ def set_trim(o, loops):
 
 def detach_trims(o, S, a, b, direction, at):
     """Detach on a trimmed surface (v0.399.0; as Alias 2027.1, alias_check/DETACH_2027.md): the trimmed region cut at the detach isoparm,
-    each piece keeping its part in its own parameters (the first piece keeps the original's, the second is shifted
-    to start at its own range). (loops a, loops b): None for an untrimmed surface, [] for a piece with nothing of
+    each piece keeping its part in its own parameters. (loops a, loops b): None for an untrimmed surface, [] for a piece with nothing of
     the trimmed face."""
     from .importing import TRIM_KEY
     if TRIM_KEY not in o:
@@ -2766,9 +2741,8 @@ def detach_trims(o, S, a, b, direction, at):
             out.append(cut_loops(loops, domain(S), along_u, t_c, keep_low))
         except ValueError:
             out.append([])
-    shift = domain(b)[0 if along_u else 1][0] - t_c
-    lb = [[(p[0] + shift, p[1]) if along_u else (p[0], p[1] + shift) for p in lp] for lp in out[1]]
-    return out[0], lb
+    k = 0 if along_u else 1
+    return tuple([map_uv(lp, k, m) for lp in ls] for ls, m in zip(out, detach_maps(S, a, b, k, t_c)))
 
 
 def _grid(S):
@@ -2830,15 +2804,25 @@ def attach_surfaces(A, B, mode="BLEND", position=0.1, bias=0.5, insert_spans=Fal
     spans (Insert Spans counted)."""
     from .curveedit import _is_periodic, attach_curves, raise_degree
     ga, gb = _grid(A), _grid(B)
-    best = None
+    best = tips = None                              # tips: the closest two sides that are closed to a point
+    size = max(float(np.linalg.norm(np.ptp(g[4].reshape(-1, 3), axis=0))) for g in (ga, gb))
+    point = lambda x: float(np.linalg.norm(np.ptp(x, axis=0))) <= 1e-9 * size
     for ea in ("U0", "U1", "V0", "V1"):
         for eb in ("U0", "U1", "V0", "V1"):
             xa, xb = _g_edge(ga, ea), _g_edge(gb, eb)
             for flip in (False, True):
                 yb = xb[::-1] if flip else xb
                 dist = float(np.linalg.norm(xa[0] - yb[0]) + np.linalg.norm(xa[-1] - yb[-1]))
-                if best is None or dist < best[0]:
+                if point(xa) and point(yb):
+                    tips = (dist, ea, eb, flip) if tips is None or dist < tips[0] else tips
+                elif best is None or dist < best[0]:
                     best = (dist, ea, eb, flip)
+    # two parts of a dome lie on each other in their tips, whatever their sides do: those are joined only when no other two edges run along each
+    # other (until 2026-12-26 the parts were joined tip to tip, a bow tie)
+    if tips is not None and tips[0] < best[0]:
+        x = _g_edge(ga, best[1])
+        if best[0] > 0.1 * float(np.linalg.norm(x[-1] - x[0])):
+            best = tips
     _, ea, eb, flip = best
     if ea[0] == "V":
         ga = _g_transpose(ga)

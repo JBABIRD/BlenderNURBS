@@ -10,7 +10,7 @@ use crate::arc::fillet_arc;
 use crate::basis::{basis_derivatives, find_span, SMALL_DEGREE};
 use crate::curve::NurbsCurve;
 use crate::degree::{curve_with_degree, surface_with_degree};
-use crate::iges_read::project_uv;
+use crate::iges_read::{beside_pole, pole_side, project_uv};
 use crate::surface::NurbsSurface;
 use crate::surfaces::normalized;
 use crate::vec3::Vec3;
@@ -860,6 +860,21 @@ fn surface_offset_spans_n(s: &NurbsSurface, distance: f64, su: usize, sv: usize,
     fit_surface_params(&grid, m, n, du, dv, su, sv)
 }
 
+/// The mean of length / speed over an edge's two corners, from the speeds across the edge on all CV lines. A corner on a side closed to a point (a
+/// dome's tip) has no speed but rounding: only the other corner counts there, between two such corners the fastest line (until 2026-12-26 the
+/// extension ran off to 1e38 there).
+fn corner_step(length: f64, speeds: &[f64]) -> f64 {
+    let (a, b) = (speeds[0], speeds[speeds.len() - 1]);
+    let most = speeds.iter().fold(0.0f64, |m, &x| m.max(x));
+    let still = |x: f64| x <= 1e-9 * most;
+    match (still(a), still(b)) {
+        (false, false) => 0.5 * (length / a + length / b),
+        (true, false) => length / b,
+        (false, true) => length / a,
+        (true, true) => length / most,
+    }
+}
+
 /// Extend a surface across one of its edges ("U0", "U1", "V0", "V1") by `length`,
 /// continuing every control-point line's last span (curvature continuous).
 pub fn surface_extend(s: &NurbsSurface, edge: &str, length: f64) -> Result<NurbsSurface, Error> {
@@ -874,7 +889,7 @@ pub fn surface_extend(s: &NurbsSurface, edge: &str, length: f64) -> Result<Nurbs
     // edge's two corners of length / speed across the edge there
     let lines: Vec<NurbsCurve> = surface_lines(s, along_u).iter().map(normalized).collect();
     let speed = |l: &NurbsCurve| l.derivatives(if at_end { 1.0 } else { 0.0 }, 1)[1].norm().max(1e-300);
-    let dt = 0.5 * (length / speed(&lines[0]) + length / speed(&lines[lines.len() - 1]));
+    let dt = corner_step(length, &lines.iter().map(speed).collect::<Vec<_>>());
     let lines: Vec<NurbsCurve> = if at_end { lines } else { lines.iter().map(|l| l.reversed()).collect() };
     let mut out = Vec::new();
     for l in &lines {
@@ -889,6 +904,11 @@ pub fn surface_join(a: &NurbsSurface, b: &NurbsSurface) -> Result<(NurbsSurface,
     use crate::surface::Edge;
     let edges = [Edge::U0, Edge::U1, Edge::V0, Edge::V1];
     let mut best = (f64::MAX, Edge::U0, Edge::U0);
+    // two sides closed to a point (the tips of two parts of a dome) are joined only when no other two edges run along each other: they lie on one
+    // point there, and a pair of real edges beside them lost to that
+    let size = cv_size(a).max(cv_size(b));
+    let point = |c: &NurbsCurve| c.points.iter().all(|q| q.distance(c.points[0]) <= 1e-9 * size);
+    let mut tips: Option<(f64, Edge, Edge)> = None;
     for &ea in &edges {
         let ca = a.edge_curve(ea);
         let (x0, x1) = (ca.point(ca.domain().0), ca.point(ca.domain().1));
@@ -896,9 +916,19 @@ pub fn surface_join(a: &NurbsSurface, b: &NurbsSurface) -> Result<(NurbsSurface,
             let cb = b.edge_curve(eb);
             let (y0, y1) = (cb.point(cb.domain().0), cb.point(cb.domain().1));
             let d = (x0.distance(y0) + x1.distance(y1)).min(x0.distance(y1) + x1.distance(y0));
-            if d < best.0 {
+            if point(&ca) && point(&cb) {
+                if tips.is_none_or(|t| d < t.0) {
+                    tips = Some((d, ea, eb));
+                }
+            } else if d < best.0 {
                 best = (d, ea, eb);
             }
+        }
+    }
+    if let Some(t) = tips.filter(|t| t.0 < best.0) {
+        let c = a.edge_curve(best.1);
+        if best.0 > 0.1 * c.point(c.domain().0).distance(c.point(c.domain().1)) {
+            best = t;
         }
     }
     let (_, ea, eb) = best;
@@ -1030,6 +1060,14 @@ fn ray_hits_sized(s: &NurbsSurface, p: Vec3, d: Vec3, closed: (bool, bool), size
             off[i * (N + 1) + j] = (q - d * q.dot(d)).norm();
         }
     }
+    let tips = [pole_side(s, true, true), pole_side(s, true, false), pole_side(s, false, true), pole_side(s, false, false)];
+    for k in 1..=N {                // (rounding must not make one of its other places the nearest)
+        for (tip, at, one) in [(tips[0], k, 0), (tips[1], N * (N + 1) + k, N * (N + 1)), (tips[2], k * (N + 1), 0), (tips[3], k * (N + 1) + N, N)] {
+            if tip {
+                off[at] = off[one];
+            }
+        }
+    }
     let mut starts = Vec::new();
     for i in 0..=N {
         for j in 0..=N {
@@ -1040,7 +1078,9 @@ fn ray_hits_sized(s: &NurbsSurface, p: Vec3, d: Vec3, closed: (bool, bool), size
                     least &= off[a * (N + 1) + b] >= o;
                 }
             }
-            if least {
+            // (a side closed to a point is one place, not N + 1: they would leave no room for the others)
+            let again = (j > 0 && (i == 0 && tips[0] || i == N && tips[1])) || (i > 0 && (j == 0 && tips[2] || j == N && tips[3]));
+            if least && !again {
                 starts.push((o, at(i, j)));
             }
         }
@@ -1062,7 +1102,30 @@ fn ray_from(s: &NurbsSurface, p: Vec3, d: Vec3, guess: (f64, f64), closed: (bool
     ray_from_sized(s, p, d, guess, closed, cv_size(s))
 }
 
+///
+/// At a side closed to a point (a dome's tip) the surface has no direction along that side and the steps end there: they go on from the places
+/// beside it, and the hit nearest to the guess counts (until 2026-12-26 a curve projected from a tip began 5 mm further on).
 fn ray_from_sized(s: &NurbsSurface, p: Vec3, d: Vec3, guess: (f64, f64), closed: (bool, bool), size: f64) -> Option<(f64, f64, Vec3)> {
+    let (hit, end) = ray_steps(s, p, d, guess, closed, size);
+    let mut beside = beside_pole(s, end);
+    if hit.is_some_and(|h| beside.is_empty() || { let o = h.2 - p; (o - d * o.dot(d)).norm() <= 1e-9 * size }) {
+        return hit;
+    }
+    if beside.is_empty() {
+        beside = beside_pole(s, guess);
+    }
+    if beside.is_empty() {
+        return None;
+    }
+    let from = s.point(guess.0, guess.1);
+    let better = beside.into_iter()
+        .filter_map(|b| ray_steps(s, p, d, b, closed, size).0)
+        .min_by(|x, y| x.2.distance(from).total_cmp(&y.2.distance(from)));
+    better.or(hit)
+}
+
+/// The steps of [`ray_from`] from one place: the hit, and where they ended.
+fn ray_steps(s: &NurbsSurface, p: Vec3, d: Vec3, guess: (f64, f64), closed: (bool, bool), size: f64) -> (Option<(f64, f64, Vec3)>, (f64, f64)) {
     let (u0, u1) = s.domain_u();
     let (v0, v1) = s.domain_v();
     let (mut u, mut v) = guess;
@@ -1118,11 +1181,7 @@ fn ray_from_sized(s: &NurbsSurface, p: Vec3, d: Vec3, guess: (f64, f64), closed:
     let q = s.point(u, v);
     let off = q - p;
     let miss = (off - d * off.dot(d)).norm();
-    if miss <= 1e-6 * size.max(1.0) {
-        Some((u, v, q))
-    } else {
-        None
-    }
+    (if miss <= 1e-6 * size.max(1.0) { Some((u, v, q)) } else { None }, (u, v))
 }
 
 /// Project a curve onto a surface, along `dir` or along the surface normal (dir None).
@@ -1166,7 +1225,10 @@ fn project_point(s: &NurbsSurface, p: Vec3, d: Option<Vec3>, prev: Option<(Hit, 
             let x = along.normalized(1e-300).map_or(0.0, |n| n.dot(off));
             (t <= lo && x < -1e-7 * size) || (t >= hi && x > 1e-7 * size)
         };
-        if (!closed.0 && past(dd[1][0], u, u0, u1)) || (!closed.1 && past(dd[0][1], v, v0, v1)) {
+        // (at a dome's tip the direction along the closed side is only rounding: nothing lies beyond that one)
+        let tip_u = (u <= u0 || u >= u1) && pole_side(s, true, u <= u0);
+        let tip_v = (v <= v0 || v >= v1) && pole_side(s, false, v <= v0);
+        if (!closed.0 && !tip_v && past(dd[1][0], u, u0, u1)) || (!closed.1 && !tip_u && past(dd[0][1], v, v0, v1)) {
             return None;            // beyond the edge: no normal of the surface reaches the point
         }
         return Some((u, v, dd[0][0]));

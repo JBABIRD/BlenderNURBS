@@ -391,8 +391,10 @@ def even(sc, S, edge, h):
         return S
     if h > 0:
         G = turned(S, edge)
-        rows = [Grid(G.du, 0, G.ku, [0.0, 1.0], G.H[:, j:j + 1]) for j in (0, -1 % G.H.shape[1])]
-        R = sc.surface_extend(S, edge, float(h) / float(np.mean([1.0 / max(_speed(r, 1.0, 0.0)[0], 1e-300) for r in rows])))
+        speed = [max(float(_speed(Grid(G.du, 0, G.ku, [0.0, 1.0], G.H[:, j:j + 1]), 1.0, 0.0)[0]), 1e-300) for j in range(G.H.shape[1])]
+        most = max(speed)
+        ends = [x for x in (speed[0], speed[-1]) if x > 1e-9 * most] or [most]      # (a corner at a dome's tip: as the core)
+        R = sc.surface_extend(S, edge, float(h) / float(np.mean([1.0 / x for x in ends])))
         if R[7] is not None and min(R[7]) <= 1e-3 * max(R[7]):
             raise ValueError("a rational surface cannot be carried on that far")
         return R

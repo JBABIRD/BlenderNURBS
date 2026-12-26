@@ -966,7 +966,8 @@ fn fillet_shaped_once(a: &NurbsSurface, b: &NurbsSurface, radius: f64, side_a: f
 pub(crate) type OnBoth<'a> = &'a dyn Fn(Vec3, Vec3) -> bool;
 
 /// `s` made longer by `by` at its edges, so that the ball rolls to the ends of the fillet; a closed direction has no
-/// ends (a pipe carried on over its seam gave a fillet that ran round it 1.1 times).
+/// ends (a pipe carried on over its seam gave a fillet that ran round it 1.1 times), nor has the tip of a cap closed all round (carried on over
+/// it the surface lies on its own other side, and the contacts jumped between the two: fillets up to 22 degrees off, 2026-12-26).
 pub(crate) fn extend_open(s: &NurbsSurface, by: f64) -> Result<NurbsSurface, Error> {
     extend_by(s, [by; 4])
 }
@@ -975,7 +976,9 @@ pub(crate) fn extend_open(s: &NurbsSurface, by: f64) -> Result<NurbsSurface, Err
 pub(crate) fn extend_by(s: &NurbsSurface, by: [f64; 4]) -> Result<NurbsSurface, Error> {
     let (cu, cv) = closed_directions(s);
     let mut e = s.clone();
-    for ((edge, closed), by) in [("U0", cu), ("U1", cu), ("V0", cv), ("V1", cv)].into_iter().zip(by) {
+    let tip = |along_u, first| crate::iges_read::pole_side(s, along_u, first);
+    let still = [("U0", cu || cv && tip(true, true)), ("U1", cu || cv && tip(true, false)), ("V0", cv || cu && tip(false, true)), ("V1", cv || cu && tip(false, false))];
+    for ((edge, closed), by) in still.into_iter().zip(by) {
         if !closed {
             e = crate::ops::surface_extend(&e, edge, by)?;
         }

@@ -1842,8 +1842,58 @@ impl<'a> Projector<'a> {
     }
 }
 
-/// (u, v) of the point on the surface closest to q (Newton, from a grid or the previous guess).
+/// Whether the side at the start (`first`) or the end of u (`along_u`) or v is closed to a point (a dome's tip, up to rounding).
+pub(crate) fn pole_side(s: &NurbsSurface, along_u: bool, first: bool) -> bool {
+    let (n, m) = (s.count_u, s.count_v);
+    let (rows, across) = if along_u { (n, m) } else { (m, n) };
+    let cv = |row: usize, k: usize| if along_u { s.points[row * m + k] } else { s.points[k * m + row] };
+    let (row, far) = if first { (0, rows - 1) } else { (rows - 1, 0) };
+    let tip = cv(row, 0);
+    let size = [0, across / 2, across - 1].into_iter().map(|k| cv(far, k).distance(tip)).fold(0.0, f64::max);
+    size > 0.0 && (1..across).all(|k| cv(row, k).distance(tip) <= 1e-9 * size)
+}
+
+/// Places beside a side of the surface that is closed to a point (a dome's tip), when (u, v) lies on it: the row next to it.
+pub(crate) fn beside_pole(s: &NurbsSurface, (u, v): (f64, f64)) -> Vec<(f64, f64)> {
+    let mut out = Vec::new();
+    for along_u in [true, false] {
+        let (t, (lo, hi), (o0, o1)) = if along_u { (u, s.domain_u(), s.domain_v()) } else { (v, s.domain_v(), s.domain_u()) };
+        let first = t - lo <= 1e-6 * (hi - lo);
+        if !first && hi - t > 1e-6 * (hi - lo) {
+            continue;
+        }
+        if pole_side(s, along_u, first) {
+            let x = if first { lo + 0.02 * (hi - lo) } else { hi - 0.02 * (hi - lo) };
+            out.extend((0..=6).map(|k| o0 + (o1 - o0) * k as f64 / 6.0).map(|y| if along_u { (x, y) } else { (y, x) }));
+        }
+    }
+    out
+}
+
+/// (u, v) of the point on the surface closest to q (Newton, from a grid or the previous guess). A start on a side that is closed to a point
+/// is tried from the places beside it as well: along such a side only rounding is left of the direction, and the search ran off with it (points
+/// on a dome near its tip came out up to 3.4 mm away).
 pub fn project_uv(s: &NurbsSurface, q: Vec3, guess: Option<(f64, f64)>) -> (f64, f64) {
+    let (start, mut best) = project_from(s, q, guess);
+    let mut beside = beside_pole(s, start);
+    if beside.is_empty() {
+        beside = beside_pole(s, best);              // (stopped at the tip on its way to the other side of the dome)
+    }
+    if !beside.is_empty() {
+        let mut dist = s.point(best.0, best.1).distance(q);
+        for b in beside {
+            let w = project_down(s, q, b);
+            let d = s.point(w.0, w.1).distance(q);
+            if d < dist * (1.0 - 1e-9) {
+                (best, dist) = (w, d);
+            }
+        }
+    }
+    best
+}
+
+/// The start and the end of project_uv's search from one place.
+fn project_from(s: &NurbsSurface, q: Vec3, guess: Option<(f64, f64)>) -> ((f64, f64), (f64, f64)) {
     let (u0, u1) = s.domain_u();
     let (v0, v1) = s.domain_v();
     let (mut u, mut v) = match guess {
@@ -1909,9 +1959,9 @@ pub fn project_uv(s: &NurbsSurface, q: Vec3, guess: Option<(f64, f64)>) -> (f64,
     let first = first.unwrap_or(f64::MAX);
     let last = if converged { last } else { s.point(u, v).distance(q) };
     if last > first * (1.0 + 1e-12) {
-        return project_down(s, q, start);
+        return (start, project_down(s, q, start));
     }
-    (u, v)
+    (start, (u, v))
 }
 
 /// The local minimum of the distance below (u, v): Newton steps (Gauss-Newton where the distance is not convex),

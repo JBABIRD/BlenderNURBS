@@ -59,4 +59,23 @@ Surfcore: rule key "ALIAS2027B" (every CV within 5e-7 mm, knots within 2e-5; bef
 0.09 off, and nothing refused). A dense curve whose first CVs lean by more than 1 degree but which is within 0.01 mm of a plane is taken. Older planes keep theirs.
 Several curves: planar_sets (surftools.py) parts them at 0.002 degrees or 0.4 mm, open ones are refused above 0.0005 mm: limits put between what was
 recorded, or just under it. After the history a set stays one surface, on the last curve's plane, with a word how far the others are off.
-**Surface and trim edges were not recorded**: they keep the rule "ALIAS2027" (best plane, told above 0.01 mm, nothing refused), also mixed with curves.
+Surface and trim edges: see the next section.
+
+## 2026-12-26: surface edges, trim edges, lines, parallel loops (set_planar_edges_2027.json: 78 cases)
+
+- **One closed edge** (tube, trim edge of a warped plate): exactly as a closed curve: up to 1 degree, else "Curve is not planar."; plane, margin and knots by the
+  same rule (natural edge: every CV within 0.00001 mm).
+- **Four or six straight edges or lines that meet**: taken although not flat, up to 0.9 mm on 60 x 40 mm. The plane goes exactly through **three neighbouring
+  corners** (28 of 28 loops), the others are off it. **Which three is not known**: the same quad at another place gave other corners, picked again at the same place the
+  same ones; picking order, direction of the edges and size do not explain it. An error ("Error creating trim surfaces." at Go) came for a corner 1.2 and 2.5 mm up, but also three times for
+  loops of a kind taken elsewhere (0.35, 0.7, 0.9 mm). The first note above, that open curves are refused from 0.0009 mm, holds for curved ones only.
+- **Curved edges that meet**: taken when flat, refused in all twelve cases that were not, the least 0.0005 mm at one CV.
+- **Parallel loops**: not a distance decides but an angle: the line between the **first points** of the two loops leaves the plane by up to 1 degree: one surface, else one
+  each (0.9993 one, 1.0128 two). Found on ten pairs, then four new ones were foretold: all right (0.25 mm apart: two; 1.1 mm: one).
+- Which plane one shared surface takes: an edge's when edges and curves are mixed, whatever the order (4 of 4). Two curves: the last picked in 9 of 14, the first in 5; no rule found.
+- Four edges with one corner 0.1 mm up and a round edge as hole: one surface with the hole, parallel to the hole's plane, through the lifted corner (one case).
+
+Surfcore: rule key "ALIAS2027C" (new surfaces from edges and from curves; older ones keep theirs). Limits and choices that are Surfcore's own: straight loops take the plane through the three
+corners that leaves the others off least, up to 1 degree seen from a corner's farther neighbour (put between 0.859 taken and 1.146 refused); curved ones are refused above
+0.0005 mm, with a trim edge (a fitted curve in Surfcore) above 1.5 x the position tolerance, where Alias is probably stricter; two curves share the last one's plane; a loop of
+several edges that is not flat may be turned by 1 degree against its hole (one case).

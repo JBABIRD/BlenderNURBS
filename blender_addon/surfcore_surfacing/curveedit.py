@@ -2070,12 +2070,13 @@ class SURFCORE_OT_curve_smooth(_Edit, bpy.types.Operator):
 
 def alias_pieces(orig, a, b):
     """The two pieces of a split (normalised to 0..1 by the core) parameterised as Alias' Detach
-    (alias_check/DETACH_2027.md): the original's range scaled to its span count, each piece starting at 0."""
+    (alias_check/DETACH_2027.md): the original's range scaled to its span count, each piece starting at 0; the pieces of a
+    one-span curve each have the range 1 (detach_keep_2027.json)."""
     deg = orig[0]
     spans = len(set(float(x) for x in orig[1][deg:len(orig[1]) - deg])) - 1
 
     def scaled(c):
-        k = [float(x) * spans for x in c[1]]
+        k = [float(x) * (spans if spans > 1 else 1.0 / (c[1][-1] - c[1][0])) for x in c[1]]
         return c[0], [x - k[0] for x in k], c[2], c[3]
     return scaled(a), scaled(b)
 
@@ -2087,6 +2088,8 @@ class SURFCORE_OT_curve_break(_Edit, bpy.types.Operator):
     at: FloatProperty(name="At (0..1)", default=0.5, min=0.001, max=0.999)
     at_crossing: BoolProperty(name="At the second curve", default=True,
                               description="With two curves picked: break the first where it comes closest to the second")
+    keep_originals: BoolProperty(name="Keep Originals", default=False,
+                                 description="The original stays and both pieces are new curves (Alias: off)")
 
     def execute(self, context):
         cs = self.curves(context)
@@ -2100,7 +2103,11 @@ class SURFCORE_OT_curve_break(_Edit, bpy.types.Operator):
             t = min(max(t, 0.001), 0.999)
         if _is_periodic(c):                            # Alias: a closed curve opens there into one curve
             k0, k1 = float(c[1][c[0]]), float(c[1][-c[0] - 1])
-            replace_curve(o, detach_periodic(c, k0 + t * (k1 - k0)))
+            opened = detach_periodic(c, k0 + t * (k1 - k0))
+            if self.keep_originals:
+                o = new_curve(context, o.name + " part", opened, o)
+            else:
+                replace_curve(o, opened)
             _select(context, [o])
             return {'FINISHED'}
         try:
@@ -2108,8 +2115,12 @@ class SURFCORE_OT_curve_break(_Edit, bpy.types.Operator):
         except ValueError as e:
             self.report({'WARNING'}, str(e))
             return {'CANCELLED'}
-        replace_curve(o, a)
-        nb = new_curve(context, o.name + " part", b, o)
+        like = o
+        if self.keep_originals:
+            o = new_curve(context, like.name + " part", a, like)
+        else:
+            replace_curve(o, a)
+        nb = new_curve(context, like.name + " part", b, like)
         _select(context, [o, nb])
         return {'FINISHED'}
 

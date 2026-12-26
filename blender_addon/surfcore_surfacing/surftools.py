@@ -203,7 +203,8 @@ CONT_ITEMS = [("G0", "G0 Position", ""), ("G1", "G1 Tangent", ""), ("G2", "G2 Cu
                                          "of the edge, blended between (0 at both ends is G1 Tangent)")]
 PLANAR_TOL_MM = 0.01            # Alias' position tolerance: how far a boundary may leave its plane
 PLANAR_TOL_ANGLE = 1.0          # degrees: what Alias 2027.1's Set Planar still takes for flat (curve_warp)
-PLANAR_SAME = (0.002, 0.4)      # degrees, mm: curves of one plane in it (Alias: 0.003 degrees apart makes two; 0.3 mm apart one, 0.5 two)
+PLANAR_SAME = (0.002, 1.0)      # degrees: loops of one plane in it: turned (Alias: 0.003 makes two), and the line between their first points off
+#                                 the plane (Alias: 0.9993 one, 1.0128 two)
 PLANAR_OPEN_MM = 0.0005         # how far open curves that meet may leave their common plane (Alias: an error at 0.0009, the least tried)
 COLINEAR_TIP = ("G1 / G2: the new surface's isoparms line up with the adjacent surface's (as Align with Skews off). Off: they keep their own "
                 "direction across, only tangent (and curvature) are matched. Surfcore keeps on as default, its behaviour before the "
@@ -1905,7 +1906,7 @@ def _compute(spec):
         def offset_any(S):
             if spec.get("normal_mode") == "NUV":
                 return offset_surface_nuv(S, spec["distance"])
-            return offset_surface(S, spec["distance"], spec.get("fit"), spec.get("max_factor"))
+            return offset_surface(S, spec["distance"], spec.get("fit"), spec.get("max_factor"), spec.get("halve") == "ERROR")
         if spec.get("piece") is not None:                 # one side of a crease (Alias cuts there)
             own, loops = crease_piece(surfs[0], spec["creases"], spec["piece"], json.loads(o[TRIM_KEY])["loops"] if o is not None and TRIM_KEY in o else None)
             s, _dev = offset_any(own)
@@ -2035,7 +2036,7 @@ def _compute(spec):
         if spec.get("offset"):                  # Extrude's end cap: the profile moved by the extrusion vector
             v = tuple(map(float, spec["offset"]))
             curves = [(c[0], c[1], [tuple(p[i] + v[i] for i in range(3)) for p in c[2]], c[3]) for c in curves]
-        return _planar(sc, curves, spec.get("rule"))
+        return _planar(sc, curves, spec.get("rule"), _planar_open_mm(spec.get("inputs", ())))
     if tool == "EXTRUDE":
         return sc.surface_extrude(curves[0], tuple(spec["vector"])), ""
     if tool == "EXTRUDEPATH":                   # Alias' Extrude along a path (v0.253.0)
@@ -3946,9 +3947,39 @@ def _rounding(P):
     return 4.0 * 2.0 ** -24 * float(np.abs(P).max())
 
 
-def _loop_plane(sc, curves):
+def corner_plane(curves):
+    """(point, normal, how far off, angle in degrees) of the plane through three neighbouring corners of a loop of straight lines or edges, None
+    when one of them is not straight or no corner is left. As Alias 2027.1's Set Planar (alias_check/SET_PLANAR_2027.md, 28 loops); which corner
+    it takes was not found out: here the one that leaves the others off the least. The angle: a corner off the plane seen from the farther one of its
+    neighbours, the largest."""
+    ends = []
+    for c in curves:
+        P = np.asarray(c[2], dtype=np.float64)
+        d = P[-1] - P[0]
+        size = float(np.linalg.norm(d))
+        if size <= 1e-12 or float(np.linalg.norm(np.cross(P - P[0], d / size), axis=1).max()) > 1e-7 * size + _rounding(P):
+            return None
+        ends.append(np.array([P[0], P[-1]]))
+    run = closed_polygons(ends)
+    if len(run) != 1 or len(run[0]) < 4:
+        return None
+    C, best = run[0][:-1], None
+    for i in range(len(C)):
+        a, b = C[i - 1] - C[i], C[(i + 1) % len(C)] - C[i]
+        n = np.cross(a, b)
+        size = float(np.linalg.norm(n))
+        if size <= 1e-3 * float(np.linalg.norm(a) * np.linalg.norm(b)):                 # (nearly in line)
+            continue
+        D = np.abs((C - C[i]) @ (n / size))
+        if best is None or D.max() < best[2]:
+            far = np.maximum(np.linalg.norm(C - np.roll(C, 1, axis=0), axis=1), np.linalg.norm(C - np.roll(C, -1, axis=0), axis=1))
+            best = (C[i], n / size, float(D.max()), math.degrees(math.asin(min(float((np.maximum(D - _rounding(C), 0.0) / far).max()), 1.0))))
+    return best
+
+
+def _loop_plane(sc, curves, corners=True):
     """(point, normal, how far off, the angle in radians that rounding can turn it by) of the plane of one closed curve, or of open curves
-    that meet."""
+    that meet (corners: straight ones as corner_plane)."""
     P = np.vstack([np.array(sc.curve_polyline(c, 96)) for c in curves])
     c, n = (np.array(x) for x in sc.best_plane([tuple(p) for p in P]))
     off = float(np.abs((P - c) @ n).max())
@@ -3956,6 +3987,10 @@ def _loop_plane(sc, curves):
     # (not a periodic curve: its CVs are wrapped)
     if len(curves) == 1 and np.linalg.norm(cvs[0] - cvs[-1]) <= 1e-6 * np.linalg.norm(np.ptp(cvs, axis=0)):
         c, n = warped_plane(curves[0]) or (c, n)
+    elif corners and len(curves) > 1:
+        flat = corner_plane(curves)
+        if flat:
+            c, n, off = flat[:3]
     wide = np.linalg.svd(P - P.mean(axis=0), compute_uv=False)[1] / math.sqrt(len(P))        # (about half its width)
     return c, n, max(off - _rounding(P), 0.0), _rounding(P) / max(float(wide), 1e-300)
 
@@ -3976,9 +4011,10 @@ def planar_loops(sc, curves):
     return loops
 
 
-def planar_sets(sc, curves):
+def planar_sets(sc, curves, open_mm=PLANAR_OPEN_MM):
     """The indices of the curves plane by plane, as Alias 2027.1's Set Planar takes them: one surface for each plane. All together when some
-    do not close (_planar refuses them)."""
+    do not close (_planar refuses them). A loop of several lines or edges that is not quite flat keeps its holes (one case recorded): it may be
+    turned by a degree."""
     sets, loops = [], planar_loops(sc, curves)
     tol = 1e-3 * float(np.linalg.norm(np.ptp(np.vstack([np.asarray(c[2], dtype=np.float64) for c in curves]), axis=0)))
     for g in loops if len(curves) > 1 else ():
@@ -3986,26 +4022,42 @@ def planar_sets(sc, curves):
         if len(run) > 1 or float(np.linalg.norm(run[0][0] - run[0][-1])) > tol:
             return [list(range(len(curves)))]
     for g in loops:
-        c, n, _off, slack = _loop_plane(sc, [curves[i] for i in g])
+        some = [curves[i] for i in g]
+        c, n, off, slack = _loop_plane(sc, some)
+        warped = len(g) > 1 and off * 1000 * _unit_m() > open_mm
+        first = np.asarray(some[0][2][0], dtype=np.float64)
         for s in sets:
             turn = math.degrees(math.asin(min(float(np.linalg.norm(np.cross(n, s[1]))), 1.0)))
-            if turn <= PLANAR_SAME[0] + math.degrees(slack + s[3]) and abs(float((c - s[0]) @ s[1])) * 1000 * _unit_m() <= PLANAR_SAME[1]:
+            way = first - s[4]
+            beside = max(abs(float(way @ s[1])) - _rounding(np.array([first, s[4]])) - (off + s[5] if warped or s[6] else 0.0), 0.0)
+            if (turn <= (PLANAR_TOL_ANGLE if warped or s[6] else PLANAR_SAME[0]) + math.degrees(slack + s[3])
+                    and beside <= math.sin(math.radians(PLANAR_SAME[1])) * float(np.linalg.norm(way))):
                 s[2].extend(g)
                 break
         else:
-            sets.append((c, n, list(g), slack))
+            sets.append((c, n, list(g), slack, first, off, warped))
     return [sorted(s[2]) for s in sets]
 
 
-def _planar(sc, curves, rule=None):
+def _planar_open_mm(inputs):
+    """How far (mm) edges that meet may leave their common plane: as open curves; a trim edge is a curve fitted within the position tolerance, so
+    a loop with one may be that far off without the edges being so (Surfcore's own limit)."""
+    from .trimedge import _tolerances, is_trim
+    trims = any(it[0] == "E" and is_trim(it[2]) for it in inputs)
+    return max(PLANAR_OPEN_MM, 1.5 * _tolerances()[0] * 1000 * _unit_m()) if trims else PLANAR_OPEN_MM
+
+
+def _planar(sc, curves, rule=None, open_mm=PLANAR_OPEN_MM):
     """Set Planar: a plane bounded by closed planar curves, or by open ones that meet end to end; the largest loop is
     the outer boundary. With the rule ALIAS2027B a curve that leaves its plane by more than 1 degree is refused, and one that does by less gets
-    Alias' plane; several curves get the plane of the last one, and open ones that meet must be flat together."""
+    Alias' plane; several curves get the plane of the last one, and open ones that meet must be flat together (within open_mm). ALIAS2027C (surface
+    edges, and curves since then): straight ones that meet get the plane through three corners, up to 1 degree."""
     allp = np.vstack([np.array(sc.curve_polyline(c, 96)) for c in curves])
     centre, nrm = sc.best_plane([tuple(p) for p in allp])
     centre, nrm = np.array(centre), np.array(nrm)
     cvs = None                                  # (rule B: the box Alias takes for the parameters is that of the CVs on the plane, its middle at 0.5)
-    if rule == "ALIAS2027B":
+    if rule in ("ALIAS2027B", "ALIAS2027C"):
+        corners = rule == "ALIAS2027C"
         rule = "ALIAS2027"
         cvs = np.vstack([np.asarray(c[2], dtype=np.float64) for c in curves])
         if float(np.abs((allp - centre) @ nrm).max()) * 1000 * _unit_m() > PLANAR_TOL_MM:
@@ -4016,9 +4068,13 @@ def _planar(sc, curves, rule=None):
                     raise ValueError(f"the curve is not planar ({curve_warp(c[2]):.3g} degrees, up to {off:.3g} mm off its plane; as Alias, up to "
                                      f"{PLANAR_TOL_ANGLE:g} degree is taken)")
         for g in planar_loops(sc, curves):
-            c, n, off, _slack = _loop_plane(sc, [curves[i] for i in g])
-            if len(g) > 1 and off * 1000 * _unit_m() > PLANAR_OPEN_MM:
-                raise ValueError(f"the open curves are not planar together (up to {off * 1000 * _unit_m():.3g} mm off their plane; as Alias)")
+            c, n, off, _slack = _loop_plane(sc, [curves[i] for i in g], corners)
+            flat = corner_plane([curves[i] for i in g]) if corners and len(g) > 1 else None
+            if flat and flat[3] > PLANAR_TOL_ANGLE:
+                raise ValueError(f"the lines or edges are not planar together (a corner {flat[3]:.3g} degrees, {off * 1000 * _unit_m():.3g} mm off the "
+                                 f"plane of its neighbours; up to {PLANAR_TOL_ANGLE:g} degree is taken)")
+            if len(g) > 1 and not flat and off * 1000 * _unit_m() > open_mm:
+                raise ValueError(f"the open curves or edges are not planar together (up to {off * 1000 * _unit_m():.3g} mm off their plane; as Alias)")
             if len(curves) - 1 in g:
                 centre, nrm = c, n
         cvs = cvs - np.outer((cvs - centre) @ nrm, nrm)
@@ -8545,11 +8601,17 @@ class SURFCORE_OT_set_planar(_CurveTool, bpy.types.Operator):
                 from .curveedit import chained
                 cs = chained(context, cs)
                 edges = [e for r in runs(context, edges, True) for e in r]
-            names = list(dict.fromkeys(n for n, _e in edges))
-            # (edges that are not flat were not compared: built on their best plane, with a word how far off they are)
-            spec = {"tool": "PLANAR", "rule": "ALIAS2027", "curves": [o.name for o in cs], "surfaces": names,
-                    "inputs": [["C", o.name] for o in cs] + [["E", n, e] for n, e in edges]}
-            r = self.run(context, lambda _g: spec, "planar", [[bpy.data.objects[names[0]]]])
+            # (as Alias 2027.1 the curves come first, whatever the picking order: a plane they share is that of the edge picked last)
+            inputs = [["C", o.name] for o in cs] + [["E", n, e] for n, e in edges]
+            from . import sc
+            try:
+                sets = [[inputs[i] for i in s] for s in planar_sets(sc, [rail_input_curve(it) for it in inputs], _planar_open_mm(inputs))]
+            except ValueError as e:
+                self.report({'WARNING'}, f"Set Planar: {e}")
+                return {'CANCELLED'}
+            todo = iter([{"tool": "PLANAR", "rule": "ALIAS2027C", "curves": [it[1] for it in s if it[0] == "C"],
+                          "surfaces": list(dict.fromkeys(it[1] for it in s if it[0] == "E")), "inputs": s} for s in sets])
+            r = self.run(context, lambda _g: next(todo), "planar", [[bpy.data.objects[s[0][1]]] for s in sets])
             if r == {'FINISHED'}:
                 set_picked(context.scene, [])
             return r
@@ -8562,7 +8624,7 @@ class SURFCORE_OT_set_planar(_CurveTool, bpy.types.Operator):
         except ValueError as e:
             self.report({'WARNING'}, f"Set Planar: {e}")
             return {'CANCELLED'}
-        return self.run(context, lambda g: {"tool": "PLANAR", "rule": "ALIAS2027B", "curves": [o.name for o in g]}, "planar", sets)
+        return self.run(context, lambda g: {"tool": "PLANAR", "rule": "ALIAS2027C", "curves": [o.name for o in g]}, "planar", sets)
 
 
 def _bernstein(n, t):

@@ -82,6 +82,16 @@ bicubic 4 x 4, knots [0,0,0,1,1,1]; boundary CVs at the raised plate's places (x
 / 6.66667 / 20); inner CVs 9.65972 / 9.57509 / 9.57509 / 9.65972, the bicubic plate's Z Axis result to the digit: the
 surface is raised exactly to the minimum degree, then refit. Surfcore does the same (smoke test).
 
+## Refit Direction X / Y Axis (2026-12-26, refit_xy_2027.json)
+
+The same plate and bump, tilted by 45 degrees about the Y axis (for X Axis) and about the X axis (for Y Axis), so that lines along the axis meet the mesh.
+
+- Alias moves the CVs only along the chosen axis (the other two coordinates stay to 1e-4 mm), degrees and spans kept, in place. The inner CVs move by 7.0 to 19.8 mm.
+- The rule is the one of Z Axis: each sample is paired with the mesh point on the line along the axis, either way, one least-squares pass.
+- Surfcore (unchanged, 16 samples per span): X Axis within 0.108 mm of Alias' inner CVs, Y Axis within 0.158 mm. Other sample counts (8 to 64) give 0.06 to 0.18 mm, none is
+  clearly right: the open point of the sample count, as above. The mesh was built again from the surface, its triangles were not read out of Alias.
+- The inner boundary CVs, which Surfcore keeps exactly, move by up to 0.0013 mm in Alias. Reason not looked for.
+
 ## Not compared
 
-Refit Direction X / Y, Smooth on other shapes, several surfaces at once, trimmed surfaces. The option box opened by its command (`RefitSurfacesControlBox`) drew blank.
+Smooth on other shapes, several surfaces at once, trimmed surfaces. The option box opened by its command (`RefitSurfacesControlBox`) drew blank.

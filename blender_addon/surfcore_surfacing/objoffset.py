@@ -27,7 +27,11 @@ from .curveedit import VIEW_PROP, _side, basis_matrix
 CURVE_STEPS = 6                 # steps per span (Alias 2027.1: degree 2, 3 and 5)
 SPLIT_MM = 0.1                  # histories without the key "fit": spans are split above this (Alias on 2026-12-16)
 MAX_SPANS = 200
-SMALLEST = 1.001 / 128          # of the surface's range: spans this small are not halved any more (Alias' smallest in 13 results: 1 / 128)
+SMALLEST = 1.001 / 128          # of the surface's range: spans this small are not halved any more (histories without the key "halve")
+SMALLEST_NOW = 1.001 / 2048     # the same since (Alias' smallest in 20 results: 0.35 / 256, 0.5 / 512; no limit seen, this one is Surfcore's)
+
+
+MOST_AHEAD = 3                  # a direction with more than this many times the other's spans is not halved (Alias: never seen in 30 results)
 
 
 def fit_tolerance(scene):
@@ -154,6 +158,55 @@ def offset_curve(crv, dist, axis, split_tol=None, max_factor=1.0):
     return (deg, k, [tuple(map(float, q)) for q in Q], None if w is None else [float(x) for x in w]), dev
 
 
+def _normals_fast(S, us, vs):
+    """_normals with the whole grid at once (the same up to rounding: older histories keep the other)."""
+    from .convertfit import _slope, basis
+    du, dv, ku, kv, nu, nv, pts, w = S
+    P = np.asarray(pts, dtype=np.float64).reshape(nu, nv, 3)
+    P = P - P[0, 0]                                     # (20 m from the origin no digits are lost)
+    W = np.ones((nu, nv, 1)) if w is None else np.asarray(w, dtype=np.float64).reshape(nu, nv, 1)
+    H = np.concatenate([P * W, W], axis=2)
+    if du < 1 or dv < 1:
+        return _normals(S, us, vs)
+    Bu, Bv = basis(du, ku, us), basis(dv, kv, vs)
+    d, k, Q = _slope(du, ku, H)
+    Hu = np.einsum("ujk,vj->uvk", np.tensordot(basis(d, k, us), Q, (1, 0)), Bv)
+    d, k, Q = _slope(dv, kv, H.transpose(1, 0, 2))
+    Hv = np.einsum("vik,ui->uvk", np.tensordot(basis(d, k, vs), Q, (1, 0)), Bu)
+    H0 = np.einsum("ujk,vj->uvk", np.tensordot(Bu, H, (1, 0)), Bv)
+    g = H0[..., 3:]
+    X = H0[..., :3] / g
+    a, b = (Hu[..., :3] - X * Hu[..., 3:]) / g, (Hv[..., :3] - X * Hv[..., 3:]) / g
+    c = np.cross(a, b)
+    n = np.linalg.norm(c, axis=2)
+    good = n > 1e-9 * np.linalg.norm(a, axis=2) * np.linalg.norm(b, axis=2)
+    out = c / np.where(good, n, 1.0)[..., None]
+    mu, mv = 0.5 * (ku[0] + ku[-1]), 0.5 * (kv[0] + kv[-1])
+    for i, j in np.argwhere(~good):                     # the normal just inside
+        out[i, j] = _normals(S, [us[i] + 1e-4 * (mu - us[i])], [vs[j] + 1e-4 * (mv - vs[j])])[0, 0]
+    return _at_poles(S, us, vs, out)
+
+
+def _at_poles(S, us, vs, N):
+    """The normals N on the grid with those of a side closed to a point put right: rounding leaves such a side a little long, so that the
+    normal there came out as any direction (until 2026-12-26: offsets of domes were millimetres off). Taken just inside, and one for the whole
+    side where they agree (the point stays one point; not at the tip of a cone)."""
+    nu, nv = S[4], S[5]
+    P = np.asarray(S[6], dtype=np.float64).reshape(nu, nv, 3)
+    size = float(np.linalg.norm(np.ptp(P.reshape(-1, 3), axis=0)))
+    for d, i in ((0, 0), (0, -1), (1, 0), (1, -1)):
+        k, ts = S[2 + d], (us, vs)[d]
+        if float(np.linalg.norm(np.ptp(np.take(P, i, axis=d), axis=0))) > 1e-9 * size or abs(ts[i] - k[i]) > 1e-12 * (k[-1] - k[0]):
+            continue
+        t = [k[i] + 1e-6 * (k[-1 if i == 0 else 0] - k[i])]
+        row = _normals(S, t, vs)[0] if d == 0 else _normals(S, us, t)[:, 0]
+        if float(np.ptp(row, axis=0).max()) <= 1e-4:
+            m = row.mean(axis=0)
+            row = np.repeat((m / np.linalg.norm(m))[None], len(row), axis=0)
+        N[(i, slice(None)) if d == 0 else (slice(None), i)] = row
+    return N
+
+
 def _normals(S, us, vs):
     sc = _sc()
     (u0, u1), (v0, v1) = (us[0], us[-1]), (vs[0], vs[-1])
@@ -173,7 +226,7 @@ def _normals(S, us, vs):
             if c is None:
                 raise ValueError("the surface has no normal at a sample point")
             out[i, j] = c
-    return out
+    return _at_poles(S, us, vs, out)
 
 
 CREASE = 1.0 - 1e-6              # degrees: Alias 2027.1 cuts a surface at a crease of 1.0, not at 0.95
@@ -247,11 +300,12 @@ def show_side(ob, there):
         pass
 
 
-def offset_surface(S, dist, tol=None, factor=None):
+def offset_surface(S, dist, tol=None, factor=None, by_error=False):
     """(offset surface, deviation): the original's degrees, knots and weights. tol given (Max. Spans Factor above 1, Explicit Control off):
     while a sample is farther than tol off, the span it lies in is halved, one at a time, up to factor x the original's spans each way (None:
-    no such limit); Alias 2027.1 fits the refined surface by the same rule (exact). Which of the two directions it halves was not found; here
-    the one in which the piece is longer at the worst sample."""
+    no such limit); Alias 2027.1 fits the refined surface by the same rule (exact) and halves the same span; which of the two directions was found
+    only in part (alias_check/OFFSET_2027.md). by_error: the one along whose line through the worst sample the errors are smaller (root mean
+    square), but not one with more than MOST_AHEAD times the other's spans. Else (older histories): the one in which the piece is longer."""
     if tol is not None:
         from . import sc
         from .surfedit import surface_insert
@@ -259,18 +313,24 @@ def offset_surface(S, dist, tol=None, factor=None):
         most = [MAX_SPANS if factor is None else max(int(round(n * factor)), 1) for n in first]
         seen = {}
         while True:
-            out, dev, (u, v) = _offset_fit(S, dist, seen)
+            out, dev, (u, v), means = _offset_fit(S, dist, seen, by_error)
             if dev <= tol:
                 return out, dev
             cuts = []
             for x, k in ((u, S[2]), (v, S[3])):
                 b = sorted(set(float(t) for t in k))
                 j = min(max(int(np.searchsorted(b, x + 1e-9 * (b[-1] - b[0]))) - 1, 0), len(b) - 2)
+                if by_error and j and abs(x - b[j]) <= 1e-9 * (b[-1] - b[0]) and float(np.float32(b[j])) < b[j]:
+                    j -= 1                      # (Alias: a sample on a knot that single precision rounds down lies in the span before it)
                 cuts.append((b[j], b[j + 1]))
-            sides = [[(t, v) for t in np.linspace(*cuts[0], 9)], [(u, t) for t in np.linspace(*cuts[1], 9)]]
-            size = [np.linalg.norm(np.diff(sc.surface_eval(S, [tuple(map(float, q)) for q in L])[0], axis=0), axis=1).sum() for L in sides]
-            way = int(size[1] >= size[0])
-            if len(set(S[2 + way])) - 1 >= most[way] or cuts[way][1] - cuts[way][0] < SMALLEST * (S[2 + way][-1] - S[2 + way][0]):
+            if by_error:
+                n = [len(set(k)) - 1 for k in S[2:4]]
+                way = 1 if n[0] > MOST_AHEAD * n[1] else 0 if n[1] > MOST_AHEAD * n[0] else int(means[1] <= means[0] * (1.0 + 1e-9))
+            else:
+                sides = [[(t, v) for t in np.linspace(*cuts[0], 9)], [(u, t) for t in np.linspace(*cuts[1], 9)]]
+                size = [np.linalg.norm(np.diff(sc.surface_eval(S, [tuple(map(float, q)) for q in L])[0], axis=0), axis=1).sum() for L in sides]
+                way = int(size[1] >= size[0])
+            if len(set(S[2 + way])) - 1 >= most[way] or cuts[way][1] - cuts[way][0] < (SMALLEST_NOW if by_error else SMALLEST) * (S[2 + way][-1] - S[2 + way][0]):
                 return out, dev
             S = surface_insert(S, "UV"[way], 0.5 * sum(cuts[way]))
     return _offset_fit(S, dist)[:2]
@@ -295,19 +355,26 @@ def _normals_again(S, us, vs, seen):
     return N
 
 
-def _offset_fit(S, dist, seen=None):
-    """(offset surface on S's own degrees, knots and weights, deviation, (u, v) of the worst sample)."""
+def _offset_fit(S, dist, seen=None, first=False):
+    """(offset surface on S's own degrees, knots and weights, deviation, (u, v) of the worst sample, the mean squares of the errors along u and
+    along v through it). first: of equally bad samples the first one (else as rounding has it)."""
     du, dv, ku, kv, nu, nv, pts, w = S
     ku, kv = [float(x) for x in ku], [float(x) for x in kv]
     if not (_clamped(du, ku) and _clamped(dv, kv)):
         raise ValueError("a closed (periodic) surface: use Surface Offset")
     us = _steps(sorted(set(ku)), du + 1)
     vs = _steps(sorted(set(kv)), dv + 1)
-    N = _normals(S, us, vs) if seen is None else _normals_again(S, np.asarray(us), np.asarray(vs), seen)
+    N = _normals_fast(S, us, vs) if first else _normals(S, us, vs) if seen is None else _normals_again(S, np.asarray(us), np.asarray(vs), seen)
     if w is None or max(w) - min(w) <= 1e-12 * max(w):
-        Lu, Lv = np.linalg.pinv(basis_matrix(ku, du, us)), np.linalg.pinv(basis_matrix(kv, dv, vs))
-        X = np.einsum("iu,uvk,jv->ijk", Lu, N, Lv)
-        F = np.einsum("ui,ijk,vj->uvk", basis_matrix(ku, du, us), X, basis_matrix(kv, dv, vs))
+        if first:                                       # the same, quicker
+            from .convertfit import basis
+            Bu, Bv = basis(du, ku, us), basis(dv, kv, vs)
+            X = np.tensordot(np.linalg.pinv(Bu), np.tensordot(np.linalg.pinv(Bv), N, (1, 1)), (1, 1))
+            F = np.tensordot(Bu, np.tensordot(Bv, X, (1, 1)), (1, 1))
+        else:
+            Lu, Lv = np.linalg.pinv(basis_matrix(ku, du, us)), np.linalg.pinv(basis_matrix(kv, dv, vs))
+            X = np.einsum("iu,uvk,jv->ijk", Lu, N, Lv)
+            F = np.einsum("ui,ijk,vj->uvk", basis_matrix(ku, du, us), X, basis_matrix(kv, dv, vs))
     else:
         W = np.asarray(w, dtype=np.float64).reshape(nu, nv)
         A = np.einsum("ui,vj,ij->uvij", basis_matrix(ku, du, us), basis_matrix(kv, dv, vs), W)
@@ -318,8 +385,9 @@ def _offset_fit(S, dist, seen=None):
         X = X.reshape(nu, nv, 3)
     Q = np.asarray(pts, dtype=np.float64).reshape(nu, nv, 3) + dist * X
     E = np.linalg.norm(F - N, axis=2)
-    i, j = np.unravel_index(E.argmax(), E.shape)
-    return (du, dv, ku, kv, nu, nv, [tuple(map(float, q)) for q in Q.reshape(-1, 3)], w), abs(dist) * float(E[i, j]), (us[i], vs[j])
+    i, j = np.argwhere(E >= E.max() * (1.0 - 1e-7) - 1e-12)[0] if first else np.unravel_index(E.argmax(), E.shape)
+    return (du, dv, ku, kv, nu, nv, [tuple(map(float, q)) for q in Q.reshape(-1, 3)], w), abs(dist) * float(E[i, j]), (us[i], vs[j]), \
+        (float((E[:, j] ** 2).mean()), float((E[i] ** 2).mean()))
 
 
 def _peaks(k, deg):
@@ -879,7 +947,7 @@ class SURFCORE_OT_object_offset(bpy.types.Operator):
             if self.normal_mode != "OFF":
                 spec["normal_mode"] = self.normal_mode
             elif not self.explicit or self.max_factor > 1.0:
-                spec.update(fit=fit_tolerance(context.scene), max_factor=self.max_factor if self.explicit else None)
+                spec.update(fit=fit_tolerance(context.scene), max_factor=self.max_factor if self.explicit else None, halve="ERROR")
             S = surface_world(o.name)
             creases = crease_places(S)              # Alias: a surface for each side of a crease, each its exact offset
             pieces = [(i, j) for i in range(len(creases[0]) + 1) for j in range(len(creases[1]) + 1)]

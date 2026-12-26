@@ -78,4 +78,21 @@ curve f2, a slanted cut (the right part trimmed away).
 
 Surfcore v0.423.0: the curves on surface are cut and go with the pieces (before: they stayed with the first one), the
 surface's construction history ends with a message instead of Alias' question. The trim parts were right since v0.399.0.
-Smoke test "Detach curves on surface" (cut points within 2e-5 in u, v). Not measured: Detach along v, Keep Originals.
+Smoke test "Detach curves on surface" (cut points within 2e-5 in u, v). Detach along v and Keep Originals: next section.
+
+## Keep Originals, Detach along v, parameter ranges (Alias 2027.1, 2026-12-26; detach_keep_2027.json)
+
+- Option box: only Keep Originals (off). On: the original stays as it is and both pieces are new surfaces (`x#2` the first, `x#3` the second), also for
+  a trimmed one. The original keeps its curves on surface; each piece gets its own parts of them (a closed trim edge cut twice: two parts on the piece with
+  its start, one on the other, as with the option off). On a curve: the original stays (as `x#2`; its name goes to the end piece) with two new pieces.
+- Along v as along u: knots, CVs and trims follow the same rules (7 patches, degree 3, one to three spans, ranges 1 to 6).
+- Parameter ranges of a surface's pieces: both start at 0 and keep the original's spacing, but a surface with ONE span of range 1 in the cut direction
+  (whatever its degree 1 to 3 and where it starts) gives two pieces of range 1. One span of range 0.5, 1.0001, 2 or 3, and range 1 with two spans keep the
+  spacing. The curves on surface are scaled along.
+- Curves: the range is scaled to the span count first, so every one-span curve (range 1 or 2) gives two pieces of range 1.
+- Not measured: Keep Originals with several locators and with construction history; how close to 1 the range must be (limit in Surfcore: 1e-9, put between
+  1 and 1.0001).
+
+Surfcore: this, for all new detaches (before: one-span pieces kept the spacing, the first piece its start; with Keep Originals the pieces had no curves on
+surface; curves had no Keep Originals). Smoke test "Detach, Keep Originals, Alias 2027.1": 14 pieces within 0.001 mm and 1e-5 in the knots, 16 range cases.
+The pieces' names differ from Alias'.

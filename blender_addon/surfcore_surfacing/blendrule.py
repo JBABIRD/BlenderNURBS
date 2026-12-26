@@ -61,8 +61,39 @@ class Edge:
         self.inner = [x for x in t if 1e-9 < x < 1.0 - 1e-9]
         if turned:
             self.inner = [1.0 - x for x in reversed(self.inner)]
+        # the edge's ends that lie on a side of the surface closed to a point (a dome's tip), and what stands for the derivatives there
+        P = np.array(M[6], dtype=np.float64).reshape(M[4], M[5], 3)
+        P = P.transpose(1, 0, 2) if across_u else P             # (lines across the edge)
+        near = 1e-9 * float(np.linalg.norm(np.ptp(P.reshape(-1, 3), axis=0)))
+        tips = [float(np.linalg.norm(np.ptp(P[i], axis=0))) <= near for i in (0, -1)]
+        self.tips = {float(t): None for t, x in zip((0, 1), tips[::-1] if turned else tips) if x}
+        self.sharp = set()                      # tips where the curvature across the edge has no limit
+
+    def _tip(self, t):
+        """The derivatives across the edge in a tip: 0 but for rounding there, so the direction they have just beside it, with the curvature the
+        surface has along it (as the core's Align)."""
+        if self.tips[t] is None:
+            (D, E), h = self._at([abs(t - 1e-3), abs(t - 1e-4), t], 2), np.array([1e-3, 1e-4])
+            d = D[:2, 1] / h[:, None]
+            d1 = d[1] + (d[1] - d[0]) / 9.0
+            N = _unit(np.cross(E[:2], d))
+            bend = _dot(D[:2, 2], N) / h ** 2 / _dot(d, d)      # normal curvature
+            d1 = d1 - N[1] * (d1 @ N[1])
+            size = float(np.linalg.norm(d1))
+            if abs(bend[1]) > 3.0 * abs(bend[0]) and abs(bend[1]) * size > 1e-3:
+                self.sharp.add(t)
+                bend[1] = 0.0
+            self.tips[t] = np.stack([d1, N[1] * bend[1] * size ** 2, np.zeros(3)])
+        return self.tips[t]
 
     def at(self, ts, order=3):
+        D, E = self._at(ts, order)
+        for i, t in enumerate(ts):
+            if float(t) in self.tips and order:
+                D[i, 1:] = self._tip(float(t))[:order]
+        return D, E
+
+    def _at(self, ts, order=3):
         D, E = np.zeros((len(ts), order + 1, 3)), np.zeros((len(ts), 3))
         for i, t in enumerate(ts):
             s = self.k0 + (self.k1 - self.k0) * (1.0 - t if self.turned else t)
@@ -127,9 +158,11 @@ def arms(A, B, ga, gb, sa, sb, ff=None):
     return 3.0 * la / np.linalg.norm(A[:, 1], axis=1), 3.0 * lb / np.linalg.norm(B[:, 1], axis=1)
 
 
-def _hold(Q, D, E, g, b1, b2, lean=None):
+def _hold(Q, D, E, g, b1, b2, lean=None, straight=False):
     """The CVs 2 and 3 of the sections Q set for G2 / G3 to the surface; b2 None: from the raised cubic (its part along the tangent stays).
-    lean: (how far the section's first derivative leans along the edge, in E; the mixed derivatives; the lean of beta2). Returns beta2."""
+    lean: (how far the section's first derivative leans along the edge, in E; the mixed derivatives; the lean of beta2).
+    straight: the edge runs into a surface's tip, the lines across it go round that in ever smaller circles: without their turn within the surface.
+    Returns beta2."""
     n = Q.shape[1] - 1
     d1, d2, d3 = D[:, 1], D[:, 2], D[:, 3]
     m, t, e = np.linalg.norm(d1, axis=1), _unit(d1), _unit(E)
@@ -143,6 +176,8 @@ def _hold(Q, D, E, g, b1, b2, lean=None):
     if lean is not None:
         s, X, s2 = lean[0][:, None], lean[1], lean[2][:, None]
         two = two + 2.0 * b * s * X[:, 0] + s * s * X[:, 1]
+    if straight:
+        two = _dot(two, N)[:, None] * N
     if b2 is None:
         b2 = (parts(f * (Q[:, 2] - 2.0 * Q[:, 1] + Q[:, 0]))[:, 0] - parts(two)[:, 0]) / m
     if lean is not None:
@@ -160,7 +195,8 @@ def _hold(Q, D, E, g, b1, b2, lean=None):
     return b2
 
 
-def sections(A, EA, B, EB, ga, gb, beta, second=(None, None), even=False, free=None, tangent=None):
+def sections(A, EA, B, EB, ga, gb, beta, second=(None, None), even=False, free=None, tangent=None,
+             straight=(False, False)):
     """The sections' CVs (m x n + 1 x 3) for beta1 and beta2 on both sides; returns also the beta2 used. even: the CVs that hold the continuity
     in even steps along the tangents (Form Factor), else as the raised cubic has them. free: beta1 for the inner CV beside an edge that holds its
     position only, and for the CV that carries G3 (Alias takes the arm of each point there, not the one that runs linearly).
@@ -189,10 +225,10 @@ def sections(A, EA, B, EB, ga, gb, beta, second=(None, None), even=False, free=N
                 Q[:, -4] = R[:, -4]
     out = list(second)
     if ga >= 2:
-        out[0] = _hold(Q, A, EA, ga, beta[0], second[0], tangent and tangent[0][1:])
+        out[0] = _hold(Q, A, EA, ga, beta[0], second[0], tangent and tangent[0][1:], straight[0])
     if gb >= 2:
         Q = Q[:, ::-1].copy()
-        out[1] = _hold(Q, B, EB, gb, beta[1], second[1], tangent and tangent[1][1:])
+        out[1] = _hold(Q, B, EB, gb, beta[1], second[1], tangent and tangent[1][1:], straight[1])
         Q = Q[:, ::-1]
     return Q, out
 
@@ -229,7 +265,15 @@ def build(sc, A, ea, B, eb, la, lb, ta=1.0, tb=1.0, trims=(False, False), tol=1e
         deg = explicit["deg_u"]
     elif not natural:                           # (a natural edge of a higher degree with full knots beside a trim edge)
         inner = [x for x, m in sorted((own[0] | own[1]).items()) for _i in range(min(m, deg))]
-    if natural and form_factor is None:
+    tips = tuple(bool(s.tips) for s in (a, b))
+    apart = np.linalg.norm(pa - (pb[::-1] if b.turned else pb), axis=1)
+    for s, g in ((a, ga), (b, gb)):
+        for t in s.tips:
+            s._tip(t)
+            if apart[int(t)] > tol and (g >= 3 or g == 2 and t in s.sharp):
+                raise ValueError("a side of the blend ends in a point of its surface, where " + ("the curvature has no limit: G1 at most" if t in s.sharp
+                                                                                               else "its curvature is not the same all round: G2 at most"))
+    if natural and form_factor is None and not any(tips):
         ha, hb = (_hull(s, s.inner, s.deg) for s in (a, b))
         X0 = [s.at(ends) for s in (a, b)]
         b0 = arms(X0[0][0], X0[1][0], ga, gb, ta, tb)
@@ -296,7 +340,7 @@ def build(sc, A, ea, B, eb, la, lb, ta=1.0, tb=1.0, trims=(False, False), tol=1e
             (ba, sa, wa), (bb, sb, wb) = (tangent(s, g, b0[i], c0[i], kn, ts, D, E) for i, (s, g, D, E) in enumerate(((a, ga, DA, EA), (b, gb, DB, EB))))
             free = None if ga in (1, 2) and gb in (1, 2) else arms(DA, DB, ga, gb, ta, tb)
             return sections(DA, EA, DB, EB, ga, gb, (ba, bb), (sa, sb), free=free, tangent=(wa, wb))[0], (DA, EA), (DB, EB)
-        return sections(DA, EA, DB, EB, ga, gb, arms(DA, DB, ga, gb, ta, tb, form_factor), even=form_factor is not None)[0], (DA, EA), (DB, EB)
+        return sections(DA, EA, DB, EB, ga, gb, arms(DA, DB, ga, gb, ta, tb, form_factor), even=form_factor is not None, straight=tips)[0], (DA, EA), (DB, EB)
 
     def net(kn):
         """G1 / G1 between natural edges: every CV beside an edge = the edge's CV + b / 3 of the CV of its derivative, b along the edge's hull."""
@@ -342,6 +386,8 @@ def build(sc, A, ea, B, eb, la, lb, ta=1.0, tb=1.0, trims=(False, False), tol=1e
             if g:
                 x, y = _unit(np.cross(E, D[:, 1])), _unit(np.cross(along[:, i], F[:, j] - F[:, i]))
                 off = np.maximum(off, np.degrees(np.arctan2(np.linalg.norm(np.cross(x, y), axis=1), np.abs(_dot(x, y)))) / angle)
+                if any(tips):                   # (both sides run into one point: no section there and nothing to measure)
+                    off[np.linalg.norm(F[:, j] - F[:, i], axis=1) <= 0.01 * tol] = 0.0
             bad |= off > 1.0
             worst = max(worst, float(off.max()))
         if split_first[0] and kn == first and most > 1:
