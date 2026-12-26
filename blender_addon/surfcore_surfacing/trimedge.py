@@ -721,18 +721,18 @@ def blend_surface(a, ea, b, eb, la, lb, ta, tb, rule=None, explicit=None, form_f
     """Freeform Blend between two picked edges. Its tangent lengths follow the chord per control point along the edge (Alias'
     rule), which is only tangent with control points enough: with a trim edge spans are added along it until the asked
     tangent is within the scene's tolerance at the trim edges. Natural edges keep their spans, as Alias. rule "ALIAS2027": the
-    tangents of a G1 / G1 blend as Alias 2027.1 (alias_check/FREEFORM_BLEND_2027.md); "ALIAS2027B": every continuity as there, with
-    Explicit Control and Form Factor (blendrule.py); None: older histories."""
+    tangents of a G1 / G1 blend as Alias 2027.1 (alias_check/FREEFORM_BLEND_2027.md); "ALIAS2027C": every continuity as there, with
+    Explicit Control and Form Factor (blendrule.py); "ALIAS2027B": the same as v0.474.0 had it; None: older histories."""
     from . import sc
     from .surfedit import polynomial_surface
-    if rule == "ALIAS2027B":
+    if rule in ("ALIAS2027B", "ALIAS2027C"):
         from . import blendrule
         (A, xa), (B, xb) = sides(a, ea, b, eb, flow=True)
         A, B = polynomial_surface(A), polynomial_surface(B)
         if _both_ends(A, xa) is None or _both_ends(B, xb) is None:              # (two closed edges: by the core, below)
             tol = _tolerances()
             R, said = blendrule.build(sc, A, xa, B, xb, la, lb, ta, tb, (is_trim(ea) and xa == "V0", is_trim(eb) and xb == "V0"), tol[0], tol[1],
-                                      explicit, form_factor)
+                                      explicit, form_factor, old=rule == "ALIAS2027B")
             if notes is not None:
                 notes.extend(said)
             return R

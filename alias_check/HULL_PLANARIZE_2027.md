@@ -106,3 +106,9 @@ parallel planes through the middle of their end CVs (both moved the end CVs); v0
 (smoke checks). All U with User Defined did not apply in this session (the surface and the plane were picked, in
 both orders, and the CVs stayed), so All U / V are not compared; they use the same per-row rule.
 
+## Several hulls, U And V, Single with Best fit (Alias 2027.1, 2026-12-26, hull_planarize_2027.json)
+
+Bicubic plates of one span, clicks by posted messages. Within 1e-6 mm of Surfcore: Single, Best fit, Adaptive on two rows of one surface; U And V (U
+first, 1 iteration), All V (Best fit, Adaptive); Single along U with Closest boundary.
+- A second hull added with the middle button (Alias' add) is planarized on a plane of its own, from the hull as the first one left it; no common plane.
+- Not measured: Shift + click, which the help describes as "all onto the same plane" (a posted click carries no Shift).

@@ -114,5 +114,22 @@ Degree across max(3, gA + gB + 1) (G0 / G0: 1). Rule of the free rows (blendrule
 
 Largest CV distance before / after (mm): G2 / G1 0.80 / 0.0006 to 0.067, G2 / G2 0.475 / 0.0008, G3 / G1 2.3 / 0.04 to 0.185, Shape other than 1
 2.8 / 0.002, Form Factor and corners up to 0.5 / 0.03 or less, G2 at a slanted trim edge 0.12.
-Open: the 4th CVs of G3 / G3 (0.64 to 0.72), the inner row of G1 / G0 (0.5), G2 at a trim edge (0.12). The Form Factor's ratio of handles is
+Open: the 4th CVs of G3 / G3 (0.64 to 0.72), the inner row of G1 / G0 (0.5; solved below), G2 at a trim edge (0.12). The Form Factor's ratio of handles is
 exact only for a corner with equal sides.
+
+## The rows between the ends (2026-12-26, worked out from the same 39 cases; rule key "ALIAS2027C")
+
+- G1 row beside a natural edge: CV by CV. The derivative across the edge has CVs T_i on the edge's own knots, raised to the blend's degree; V_i = b_i T_i, b_i linear
+  in the hull length up to CV i. That product of CVs is not the product of the functions: the tangents turn a little along the edge (0.4 mm in 45 on a2,
+  a third less at degree 5: the term goes with 1 / degree).
+- Then the tangent plane: when the row leaves it by more than about 0.03 deg (0.0287 kept, 0.0351 not), every CV moves along the surface's normal at the CV's
+  Greville point (least squares). Spans are added after that; with edges of degree 1 (raised to 2) the product is made on the new knots.
+- beta2 of G2 / G3 is multiplied CV by CV too. The G2 condition holds with the turned tangent (its mixed derivatives count).
+- The third CV of a G3 side lies as far along the tangent as in a cubic whose handles have the arm of **each** point, not the linear one.
+- The inner CV beside a G0 edge = edge point + tangent handle with the arm of **each** point + a third of the chord. This solves the row that was 0.5 mm off.
+- With Form Factor the arms are those of each point (as before).
+
+Largest distance of the surfaces, v0.474.0 / now (mm): G1 / G0 0.5 / 0.0006, G0 / G1 0.15 / 0.002, G3 / G1 0.19 / 0.10 (a1: 0.04 / 0.002), G2 / G1 0.06 / 0.015,
+all others on natural edges without Form Factor under 0.01 (a1 G1 / G1: every CV within 1e-5). CVs: a2 G1 / G1 0.27 / 0.04, a2 G2 / G1 0.64 / 0.18.
+Open: G3 / G3 (0.6 to 0.7: beta2 is raised on both sides so that both third CVs move by the same length, 0.81, 0.44, 0.94 and 0 mm at the four ends; what sets
+it is not found; it is not a least sum of squared differences of any order), G3 / G1 where the tangents turn along the edge (0.10), trim edges with G2 (0.12).

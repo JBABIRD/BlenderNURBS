@@ -152,7 +152,7 @@ def freeform_blend(sc, MA, ea, MB, eb, link, tol):
             if float(wa @ chord) > 0.0 > float(wb @ chord):
                 turn = float(np.arccos(np.clip(-(wa @ wb) / (np.linalg.norm(wa) * np.linalg.norm(wb)), -1.0, 1.0)))
                 da, db = da / np.cos(turn / 4.0) ** 2, db / np.cos(turn / 4.0) ** 2
-        elif link.get("rule") == "ALIAS2027B" and (ka or kb):
+        elif link.get("rule") in ("ALIAS2027B", "ALIAS2027C") and (ka or kb):
             from .blendrule import reach
             wa, wb = (x[0] * X[0][1] + x[1] * X[1][0] for x, X in ((da, XA), (db, XB)))
             la, lb = reach(wa / np.linalg.norm(wa), wb / np.linalg.norm(wb), chord, ka, kb)

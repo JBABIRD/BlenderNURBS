@@ -792,11 +792,34 @@ Bicubic one-span patches (16 mm CV grid), Explicit Control off or Max. Spans Fac
 - While a sample is more than 0.01 mm off, one span is halved, the one the worst sample lies in. Kept: 0.0084 mm; halved: 0.0102 mm. Before, Surfcore ignored
   both options for surfaces (0.016 mm off at 10 mm, 0.065 at 40 mm on this patch; now within 0.01).
 - The factor limits the spans of a direction: 4 at 40 mm gives 2 x 4 spans, 2 gives 1 x 2 (Alias stops there although U could still be halved: when the direction it chose is full, it ends).
-- Not found: which direction is halved. Longer side of the piece (on the surface, on the offset, in u / v), turning of the normals, bow of the edges,
-  sum or spread of the errors, the better result of the two: each gives Alias' knots at 10 mm, none on all seven patches. Surfcore takes the longer side;
-  its knots agree with Alias at 10 mm and differ by up to 3 spans a direction at 20 and 40 mm on six of the seven patches, always within the same 0.01 mm. Alias also leaves
+- Which direction is halved (found later that day by walking back from Alias' knots: every choice that can lead to them, for each patch): the direction along
+  whose line of samples through the worst one the errors are **smaller on the average** (mean over the whole line), but the longer side of the piece when the
+  offset's piece is about 6 times as long as wide (any limit from 5.5 to 7 fits). Of equally bad samples the first (u, then v). This gives Alias' knots in
+  7 of the 9 runs that add spans (the longer side alone: 1), also the useless halves; the two rough patches at 20 mm part from it at the 9th of 16 and
+  the 19th of 23 steps (15 x 14 and 9 x 10 spans, Alias 13 x 12 and 8 x 10). Not built into Surfcore: it goes on with the longer side until the rule is proven (diff of the trial: notes/al3_offset_halving.diff).
+  **Fitted, not proven**: it is the best of several hundred variants (what is averaged, over which samples, which length, which limit) scored on these same
+  9 runs, 5 of them on one patch; no run was left over to test it on (Alias was gone by then). The two misses say that it is not Alias' whole rule.
+  First thing to do with Alias again: record a few new patches and score this rule on them unchanged.
+- Tried before that: longer side of the piece (on the surface, on the offset, in u / v), turning of the normals, bow of the edges,
+  sum or spread of the errors, the better result of the two: each gives Alias' knots at 10 mm, none on all seven patches. Surfcore takes the longer side
+  (up to 3 spans a direction beside Alias, within the same 0.01 mm). Alias also leaves
   halves that no measured error asks for (V .125 and .0625 at 40 mm). On the strongest saddle Alias stops at 0.0147 mm although its worst span (1/8) could be halved; Surfcore goes on to 0.008 mm there. Surfcore does not halve spans below 1/128 of the range (Alias' smallest).
 - Curves (8 runs, 5 mm, factor 1.5 to 20, and Explicit Control off): Alias' knots every time. The factor is the largest number of spans as a multiple of the
   original's (1.5 x 3 = 4). The split rule of 2026-12-16 holds, but Alias now goes on to 0.01 mm (8 and 27 spans; 0.1 mm gave 6 and 15), with the
   factor and with Explicit Control off alike. The tool has no such option, so the limit probably is
   Construction Options > Curve Fit Distance (0.01 mm today; what it was on 2026-12-16 was not recorded, and it was not changed for a test). Surfcore takes the scene's position tolerance (0.01 mm by default; spec key "fit"); older histories keep 0.1 mm.
+
+## Surface Offset where the surface bends tighter than the offset (Alias 2027.1, 2026-12-26)
+
+Bicubic valleys, 1 x 1 span: profile (0, 0) (8, -h) (12, -h) (20, 0), 45 mm long, smallest radius R; Automatic, 5 mm, tolerance 0.01, into the valley.
+Alias builds without a word and goes on adding breaks; its result is folded and further off than one span. Distance from the exact offset (largest / mean):
+
+| h | R | Alias: spans, mm | Surfcore: spans, mm |
+|---|---|---|---|
+| 30 | 1.80 | 17 x 16, 2.69 / 0.77 | 1 x 1, 1.00 / 0.47 |
+| 22 | 2.45 | 12 x 10, 1.58 / 0.38 | 1 x 1, 0.56 / 0.28 |
+| 17 | 3.18 | 14 x 14, 0.81 / 0.11 | 1 x 1, 0.37 / 0.20 |
+| 14 | 3.86 | 12 x 12, 0.31 / 0.022 | 3 x 3, 0.22 / 0.091 |
+
+On the outer side (no fold) both are within the tolerance: Alias 12 x 11, 8 x 7, 7 x 7, 7 x 6 spans, Surfcore 9 x 9, 10 x 10, 7 x 7, 7 x 7.
+Surfcore keeps its stop (fewest spans, the deviation told in mm): a wanted difference, Alias' folded surface is of no use. When Alias stops is not found.

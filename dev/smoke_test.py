@@ -8605,18 +8605,21 @@ def t_bevel_straight():
 
 
 def t_told_in_mm():
-    """What Set Planar and Surface Offset say of a result that is off: Set Planar names a boundary that is not flat (v0.473.0 said nothing), Surface Offset
+    """What Set Planar and Surface Offset say of a result that is off: Set Planar names a boundary that is not quite flat and refuses one over 1 degree, as Alias (v0.473.0 said nothing), Surface Offset
     gives its deviation in mm where the surface bends tighter than the offset (before: in scene units, 0.0005 in a metre scene)."""
     import re
     have = {o.name for o in bpy.data.objects}
     said = {}
-    for up in (0.0, 0.004, 3.0):
+    for up in (0.0, 0.004, 0.2, 3.0):
         c = mk("tm_loop", [(9000, 0, 0), (9040, 0, up), (9040, 30, 0), (9000, 30, up), (9000, 0, 0)], 1)
         pick([c])
+        n = len([o for o in bpy.data.objects if "sc_surface" in o])
         bpy.ops.surfcore.set_planar('EXEC_DEFAULT')
-        said[up] = str(ctx.view_layer.objects.active.get("sc_report", ""))
-    m = re.search(r"([0-9.]+) mm off", said[3.0])
-    check("Set Planar: a boundary 1.5 mm off its plane is told, one within 0.01 mm is not", not said[0.0] and not said[0.004] and m and abs(float(m[1]) - 1.5) < 0.05, said)
+        made = len([o for o in bpy.data.objects if "sc_surface" in o]) - n
+        said[up] = (made, str(ctx.view_layer.objects.active.get("sc_report", "")))
+    m = re.search(r"([0-9.]+) mm off", said[0.2][1])                # (its plane runs through the first corner: 0.2 mm off at the others)
+    check("Set Planar: a boundary 0.2 mm off its plane is told, one within 0.01 mm is not, one 3 mm (over 1 degree) is refused", said[0.0] == (1, "")
+          and said[0.004] == (1, "") and said[0.2][0] == 1 and m and abs(float(m[1]) - 0.2) < 0.01 and said[3.0][0] == 0, said)
     line = [(9100, 0, 0), (9101, 0, 6), (9102, 0, -6), (9103, 0, 0)]              # (a wave with radii far below 3 mm)
     s = root.create_cage("SMOKE_tm", (3, 3, [0.0] * 4 + [1.0] * 4, [0.0] * 4 + [1.0] * 4, 4, 4,
                                       [(x * k, (y + 10 * j) * k, z * k) for x, y, z in line for j in range(4)], None), [ctx.collection])
@@ -46264,8 +46267,7 @@ def t_freeform_blend_levels_2027():
     ctx.view_layer.update()
     slant = min((x for x in te.edges_of(parts["tc"]) if te.is_trim(x)),
                 key=lambda x: float(np.min(np.linalg.norm(np.array(te.points(parts["tc"].name, x, 33)) / k - (125, 366, 13), axis=1))))
-    # (3 / 3: the fourth CVs are not solved; 0 on one side: the row beside it between the ends)
-    most = {("G3", "G3"): 0.75, ("G3", "G1"): 0.2, ("G1", "G3"): 0.05, ("G3", "G2"): 0.04, ("G1", "G0"): 0.55, ("G0", "G1"): 0.16, ("G0", "G2"): 0.03}
+    most = {("G3", "G3"): 0.75, ("G3", "G1"): 0.1}                  # (3 / 3: the third and fourth CVs are not solved)
     off, spans = [], []
     for c in data["cases"]:
         A, ea, B = (parts["tc"], slant, parts["td"]) if c["a"] == "trim" else (parts[c["a"]], "U1", parts[c["b"]])
@@ -46286,13 +46288,21 @@ def t_freeform_blend_levels_2027():
         for p in sc.surface_eval(W, [(u, v) for u in np.linspace(0, 1, 13) for v in np.linspace(0, 1, 9)])[0]:
             q = sc.surface_eval(S, [tuple(sc.surface_closest(S, tuple(p))[:2])])[0][0]
             d = max(d, float(np.linalg.norm(np.array(q) - p)) / k)
-        if S[1] != n or d > (0.13 if c["a"] in ("a3", "trim") else most.get((c["la"], c["lb"]), 0.07)):
+        if S[1] != n or d > (0.13 if c["a"] in ("a3", "trim") else most.get((c["la"], c["lb"]), 0.016)):
             off.append((what, S[1], n, round(d, 4)))
         if S[0] != c["deg"] or abs(len(S[2]) - len(c["knots"])) > 1:
             spans.append((what, S[0], len(S[2]), c["deg"], len(c["knots"])))
         bpy.data.objects.remove(got)
     check(f"Freeform Blend G0 to G3, Shape, Form Factor, Explicit Control: {len(data['cases'])} surfaces as Alias 2027.1", not off, off)
     check("Freeform Blend: degree and spans along as Alias 2027.1 (one span more or less at most)", not spans, spans)
+    # the inner CV beside a G0 edge: Alias' CVs, and as v0.474.0 had it in its own histories
+    c = next(x for x in data["cases"] if (x["a"], x["la"], x["lb"]) == ("a1", "G1", "G0"))
+    far = {}
+    for rule in ("ALIAS2027B", "ALIAS2027C"):
+        S = te.blend_surface("SMOKE_fbl_a1", "U1", "SMOKE_fbl_b1", "U0", "G1", "G0", 1.0, 1.0, rule)
+        far[rule] = float(np.abs(np.array(S[6]) / k - np.array(c["cvs"])).max())
+    check("Freeform Blend G1 / G0: every CV within 0.003 mm of Alias 2027.1; an older history keeps its shape (1.8 mm beside it)",
+          far["ALIAS2027C"] < 0.003 and 1.7 < far["ALIAS2027B"] < 1.8, far)
 
 
 def t_fillet_degrees_2027():
@@ -47345,6 +47355,112 @@ def t_set_planar_2027():
                 bpy.data.objects.remove(bpy.data.objects[n])
     check("Set Planar as Alias 2027.1: two outer curves, an island in a hole, planes facing X, Y, Z and between: seven planes, one surface each, "
           "with Alias' CVs, knots and trim", not bad, bad)
+
+
+def t_hull_planarize_2027():
+    """Planarize Hull, Plane Best fit, against Alias 2027.1 (alias_check/hull_planarize_2027.json): Single on two rows one after the other, U And V, All V
+    (Adaptive), Single along U (Closest boundary)."""
+    folder = os.environ.get("SC_TREE") or os.path.join(os.path.expanduser("~"), "Documents", "surfcore")
+    with open(os.path.join(folder, "alias_check", "hull_planarize_2027.json"), encoding="utf-8") as fh:
+        data = json.load(fh)
+    se, kn, off = sys.modules[M + ".surfedit"], [0.0] * 4 + [1.0] * 4, []
+    for case in data["cases"]:
+        S = (3, 3, kn, kn, 4, 4, [tuple(x * k for x in p) for p in case["before"]], None)
+        for step in case["do"][:-1]:
+            if isinstance(step, list):
+                S = se.planarize_one(S, step[1], step[2], None, case["do"][-1])
+            else:
+                S = se.planarize_hull(S, step, False, None, case["do"][-1])
+        off.append(float(np.abs(np.array(S[6]) / k - np.array(case["after"])).max()))
+    check("Planarize Hull as Alias 2027.1: Single on two rows, U And V, All V, Single with Closest boundary", len(off) == 4 and max(off) < 5e-6, off)
+
+
+def t_set_planar_warped_2027():
+    """Set Planar on closed curves that are not flat against Alias 2027.1 (alias_check/set_planar_warped_2027.json): taken up to 1 degree, on Alias'
+    plane, refused beyond; a record of an older file keeps its plane; a nearly flat dense curve is not refused."""
+    folder = os.environ.get("SC_TREE") or os.path.join(os.path.expanduser("~"), "Documents", "surfcore")
+    with open(os.path.join(folder, "alias_check", "set_planar_warped_2027.json"), encoding="utf-8") as fh:
+        data = json.load(fh)
+    bad, worst = [], 0.0
+    have = {o.name for o in bpy.data.objects}
+
+    def loop(P, d):
+        n = len(P)
+        return ce.new_curve(ctx, "SMOKE_spw", (d, [0.0] * (d + 1) + [j / (n - d) for j in range(1, n - d)] + [1.0] * (d + 1),
+                                               [tuple(float(x) * k for x in p) for p in P], None))
+
+    def run(c):
+        seen = {o.name for o in bpy.data.objects}
+        pick([c])
+        bpy.ops.surfcore.set_planar('EXEC_DEFAULT')
+        return [o for o in bpy.data.objects if o.name not in seen and "sc_surface" in o]
+    for i, case in enumerate(data["cases"]):
+        got = run(loop(case["curve"], case["degree"]))
+        if case.get("refused"):
+            if got:
+                bad.append((i, "taken"))
+        elif len(got) != 1:
+            bad.append((i, len(got)))
+        else:
+            S = st.surface_world(got[0].name)
+            cv = float(np.abs(np.array(S[6]) / k - np.array(case["cvs"])).max())
+            kn = float(np.abs(np.array([S[2][1], S[2][2], S[3][1], S[3][2]]) - np.array(case["ku"] + case["kv"])).max())
+            worst = max(worst, cv)
+            if cv > 2e-4 or kn > 2e-5 or json.loads(got[0]["sc_build"]).get("rule") != "ALIAS2027B":
+                bad.append((i, cv, kn))
+    check("Set Planar as Alias 2027.1 on curves that are not flat: 17 taken with Alias' CVs and knots, 9 refused (over 1 degree)", not bad
+          and len(data["cases"]) == 26, (bad, worst))
+    bad, worst = [], 0.0
+    for i, case in enumerate(data["several"]):
+        cs = [loop(P, case["degree"]) for P in case["curves"]]
+        st._pick_order[:] = [c.name for c in cs]
+        seen = {o.name for o in bpy.data.objects}
+        for o in ctx.view_layer.objects:
+            o.select_set(o in cs)
+        bpy.ops.surfcore.set_planar('EXEC_DEFAULT', chain_select=False)
+        new = [o for o in bpy.data.objects if o.name not in seen and "sc_surface" in o]
+        at = lambda P: (*np.round(np.mean(P, axis=0)[:2]), round(float(np.ptp(np.asarray(P)[:, 0]))))        # (a hole lies in the middle)
+        got = {at(np.array(S[6]) / k): S for S in (st.surface_world(o.name) for o in new)}
+        for s in case["surfaces"]:
+            S = got.get(at(s["cvs"]))
+            off = 99.0 if S is None else float(np.abs(np.array(S[6]) / k - np.array(s["cvs"])).max())
+            worst = max(worst, off)
+            if off > 2e-4 or float(np.abs(np.array([S[2][1], S[2][2], S[3][1], S[3][2]]) - np.array(s["ku"] + s["kv"])).max()) > 2e-5:
+                bad.append((i, off))
+        if len(new) != len(case["surfaces"]):
+            bad.append((i, len(new), "surfaces for", len(case["surfaces"])))
+    check("Set Planar as Alias 2027.1 on several curves: 13 surfaces for each plane, 2 on the last picked curve's plane, 6 open pairs refused", not bad
+          and len(data["several"]) == 21, (bad, worst))
+    t = np.linspace(0, 2 * math.pi, 181)
+    ring = np.c_[60 * np.cos(t), 60 * np.sin(t), 0.004 * np.sin(37 * t)]
+    ring[-1] = ring[0]
+    got = run(loop(ring + [9000, 0, 0], 1))
+    check("Set Planar: a dense ring 0.004 mm off its plane is taken (its first CVs alone lean by more than 1 degree)", len(got) == 1, len(got))
+    n, a, b = (np.array(x) / np.linalg.norm(x) for x in ((0.02, -1.0, 0.3), (1.0, 0.02, 0.0), (0.006, -0.3, -1.00004)))
+    b = np.cross(n, a := a - n * (a @ n))
+    at, res = np.array([14000.0, -12000.0, 8000.0]), []
+    for size in (5.0, 40.0):
+        q = [at + size * (i * a + j * b) for i, j in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+        sides = [loop([q[i], q[i - 3]], 1) for i in range(4)]
+        seen = {o.name for o in bpy.data.objects}
+        for o in ctx.view_layer.objects:
+            o.select_set(o in sides)
+        bpy.ops.surfcore.set_planar('EXEC_DEFAULT', chain_select=False)
+        res.append(len([o for o in bpy.data.objects if o.name not in seen and "sc_surface" in o]))
+        big, hole = (loop([at + r * size * (math.cos(x) * a + math.sin(x) * b) for x in list(np.linspace(0, 2 * math.pi, 13)[:-1]) + [0.0]], 1) for r in (1.0, 0.2))
+        seen = {o.name for o in bpy.data.objects}
+        for o in ctx.view_layer.objects:
+            o.select_set(o in (big, hole))
+        bpy.ops.surfcore.set_planar('EXEC_DEFAULT', chain_select=False)
+        new = [o for o in bpy.data.objects if o.name not in seen and "sc_surface" in o]
+        res.append((len(new), len(json.loads(new[0]["sc_trim"])["loops"])))
+    check("Set Planar 20 m from the origin: flat open curves and a ring with a hole are one plane each (rounding is no warp)", res == [1, (1, 2)] * 2, res)
+    c = [x for x in data["cases"] if x["degree"] == 1 and not x.get("refused")][4]
+    S = st._planar(root.sc, [(1, [0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0], [tuple(float(x) * k for x in p) for p in c["curve"]], None)], "ALIAS2027")[0]
+    G = np.array(S[6]) / k
+    check("Set Planar of an older file (ALIAS2027): the best plane, half of the warp above and below", abs(float(G[:, 2].mean()) - 0.025) < 1e-3, G[:, 2].tolist())
+    for o in [o for o in bpy.data.objects if o.name not in have]:
+        bpy.data.objects.remove(o)
 
 
 def t_smooth_rows_2027():
@@ -54721,6 +54837,8 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Curve Fillet history", t_curve_fillet_history),
     ("Curve Fillet, Alias 2027.1", t_curve_fillet_2027),
     ("Set Planar, Alias 2027.1", t_set_planar_2027),
+    ("Set Planar, curves not flat", t_set_planar_warped_2027),
+    ("Planarize Hull, Alias 2027.1", t_hull_planarize_2027),
     ("Smooth of a picked row, Alias 2027.1", t_smooth_rows_2027),
     ("Accelerated Surface Form Factor, Alias 2027.1", t_accelerated_form_2027),
     ("Rebuild Surface Non-rational, Alias 2027.1", t_rebuild_nonrational_2027),

@@ -3,8 +3,9 @@
 
 At each point of the edges the section starts as a cubic: its two inner CVs lie along the surfaces' tangents, as far out as an arc's handles are
 (a conic's where they run to a common corner). It is raised to the degree that holds the continuity asked for, and the CVs that carry curvature are set from the
-surface. Between the two ends of natural edges the numbers behind it (beta1, beta2) run linearly with the length along the edge's hull. The sections
-are then fitted along the edges with spans halved until position and tangent planes hold."""
+surface. Between the two ends of natural edges the numbers behind it (beta1, beta2) run linearly with the length along the edge's hull; beta1 is
+multiplied CV by CV, which turns the tangents a little along the edge (tangents() in build). The sections are then fitted along the edges with
+spans halved until position and tangent planes hold."""
 from collections import Counter
 
 import numpy as np
@@ -12,6 +13,7 @@ import numpy as np
 ORDER = {"G0": 0, "G1": 1, "G2": 2, "G3": 3}
 MOST = 64                                       # spans along the blend without Explicit Control
 SAMPLES = 8                                     # per span and degree
+KEPT = 0.03                                     # degrees: a row of CVs this near to the tangent plane stays as it is (Alias: 0.029 kept, 0.035 not)
 
 
 def _unit(X):
@@ -30,6 +32,15 @@ def _basis(kn, deg, ts):
         y = np.where(b > 0, (kn[None, q + 1:] - ts[:, None]) / np.where(b > 0, b, 1.0), 0.0)
         N = x * N[:, :-1] + y * N[:, 1:]
     return N
+
+
+def _greville(kn, deg):
+    return np.array([sum(kn[i + 1:i + deg + 1]) / deg for i in range(len(kn) - deg - 1)])
+
+
+def _samples(kn, deg):
+    br = sorted(set(kn))
+    return np.unique(np.concatenate([np.linspace(x, y, SAMPLES * deg + 1) for x, y in zip(br, br[1:])]))
 
 
 def _dot(X, Y):
@@ -60,6 +71,17 @@ class Edge:
                 D[i, k] = np.array(G[k][0] if self.e[0] == "U" else G[0][k]) * self.sign ** k
             E[i] = np.array(G[0][1] if self.e[0] == "U" else G[1][0]) * (-1.0 if self.turned else 1.0) * (self.k1 - self.k0)
         return D, E
+
+    def mixed(self, ts):
+        """The derivatives (1, 1), (0, 2), (2, 1), (1, 2), (0, 3) (across, along) at ts, turned and scaled as at() does."""
+        X = np.zeros((len(ts), 5, 3))
+        f = (-1.0 if self.turned else 1.0) * (self.k1 - self.k0)
+        for i, t in enumerate(ts):
+            s = self.k0 + (self.k1 - self.k0) * (1.0 - t if self.turned else t)
+            G = self.sc.surface_derivs(self.M, self.at_, s, 3) if self.e[0] == "U" else self.sc.surface_derivs(self.M, s, self.at_, 3)
+            for k, (p, q) in enumerate(((1, 1), (0, 2), (2, 1), (1, 2), (0, 3))):
+                X[i, k] = np.array(G[p][q] if self.e[0] == "U" else G[q][p]) * self.sign ** p * f ** q
+        return X
 
 
 def _raised(C, n):
@@ -105,9 +127,9 @@ def arms(A, B, ga, gb, sa, sb, ff=None):
     return 3.0 * la / np.linalg.norm(A[:, 1], axis=1), 3.0 * lb / np.linalg.norm(B[:, 1], axis=1)
 
 
-def _hold(Q, D, E, g, b1, b2):
+def _hold(Q, D, E, g, b1, b2, lean=None):
     """The CVs 2 and 3 of the sections Q set for G2 / G3 to the surface; b2 None: from the raised cubic (its part along the tangent stays).
-    Returns beta2."""
+    lean: (how far the section's first derivative leans along the edge, in E; the mixed derivatives; the lean of beta2). Returns beta2."""
     n = Q.shape[1] - 1
     d1, d2, d3 = D[:, 1], D[:, 2], D[:, 3]
     m, t, e = np.linalg.norm(d1, axis=1), _unit(d1), _unit(E)
@@ -117,38 +139,60 @@ def _hold(Q, D, E, g, b1, b2):
     def parts(X):
         return np.linalg.solve(frame, X[:, :, None])[:, :, 0]
     f = n * (n - 1)
+    b, two = b1[:, None], b1[:, None] ** 2 * d2
+    if lean is not None:
+        s, X, s2 = lean[0][:, None], lean[1], lean[2][:, None]
+        two = two + 2.0 * b * s * X[:, 0] + s * s * X[:, 1]
     if b2 is None:
-        b2 = (parts(f * (Q[:, 2] - 2.0 * Q[:, 1] + Q[:, 0]))[:, 0] - parts(b1[:, None] ** 2 * d2)[:, 0]) / m
-    Q[:, 2] = (b1[:, None] ** 2 * d2 + b2[:, None] * d1) / f + 2.0 * Q[:, 1] - Q[:, 0]
+        b2 = (parts(f * (Q[:, 2] - 2.0 * Q[:, 1] + Q[:, 0]))[:, 0] - parts(two)[:, 0]) / m
+    if lean is not None:
+        two = two + s2 * E
+    Q[:, 2] = (two + b2[:, None] * d1) / f + 2.0 * Q[:, 1] - Q[:, 0]
     if g >= 3:
         f *= n - 2
-        w = parts(b1[:, None] ** 3 * d3 + 3.0 * (b1 * b2)[:, None] * d2)[:, 2]      # (the part along the normal; Alias has none along the edge)
+        three = b ** 3 * d3 + 3.0 * (b1 * b2)[:, None] * d2
+        if lean is not None:
+            three = three + 3.0 * b * b * s * X[:, 2] + 3.0 * b * s * s * X[:, 3] + s ** 3 * X[:, 4] \
+                + 3.0 * (s * b2[:, None] + b * s2) * X[:, 0] + 3.0 * s * s2 * X[:, 1]
+        w = parts(three)[:, 2]                  # (the part along the normal; Alias has none along the edge)
         x = _dot(f * (Q[:, 3] - 3.0 * Q[:, 2] + 3.0 * Q[:, 1] - Q[:, 0]), t)
         Q[:, 3] = (x[:, None] * t + w[:, None] * N) / f + 3.0 * Q[:, 2] - 3.0 * Q[:, 1] + Q[:, 0]
     return b2
 
 
-def sections(A, EA, B, EB, ga, gb, beta, second=(None, None), even=False):
+def sections(A, EA, B, EB, ga, gb, beta, second=(None, None), even=False, free=None, tangent=None):
     """The sections' CVs (m x n + 1 x 3) for beta1 and beta2 on both sides; returns also the beta2 used. even: the CVs that hold the continuity
-    in even steps along the tangents (Form Factor), else as the raised cubic has them."""
+    in even steps along the tangents (Form Factor), else as the raised cubic has them. free: beta1 for the inner CV beside an edge that holds its
+    position only, and for the CV that carries G3 (Alias takes the arm of each point there, not the one that runs linearly).
+    tangent: for each side the section's first derivative, its lean along the edge and the mixed derivatives (beta then holds its part
+    along the surface's own)."""
     n = max(3, ga + gb + 1)
     p0, p3 = A[:, 0], B[:, 0]
     c = (p3 - p0) / 3.0
     q0, q3 = p0 + A[:, 1] * beta[0][:, None] / 3.0, p3 + B[:, 1] * beta[1][:, None] / 3.0
+    if tangent is not None:
+        q0, q3 = p0 + tangent[0][0] / 3.0, p3 + tangent[1][0] / 3.0
+    own = beta if free is None else free
     if not ga:
-        q0 = (q3 if gb else p3) - c * (1.0 if gb else 2.0)
+        q0 = (p3 + B[:, 1] * own[1][:, None] / 3.0 if gb else p3) - c * (1.0 if gb else 2.0)
     if not gb:
-        q3 = (q0 if ga else p0) + c * (1.0 if ga else 2.0)
+        q3 = (p0 + A[:, 1] * own[0][:, None] / 3.0 if ga else p0) + c * (1.0 if ga else 2.0)
     if even:
         Q = np.stack([p0 + (q0 - p0) * (3.0 * j / n) for j in range(ga + 1)] + [p3 + (q3 - p3) * (3.0 * j / n) for j in range(gb, -1, -1)], axis=1)
     else:
         Q = _raised(np.stack([p0, q0, q3, p3], axis=1), n)
+        if free is not None and ga and gb:      # G3: how far its last CV lies along the tangent comes from the arms of each point
+            R = _raised(np.stack([p0, p0 + A[:, 1] * free[0][:, None] / 3.0, p3 + B[:, 1] * free[1][:, None] / 3.0, p3], axis=1), n)
+            if ga >= 3:
+                Q[:, 3] = R[:, 3]
+            if gb >= 3:
+                Q[:, -4] = R[:, -4]
     out = list(second)
     if ga >= 2:
-        out[0] = _hold(Q, A, EA, ga, beta[0], second[0])
+        out[0] = _hold(Q, A, EA, ga, beta[0], second[0], tangent and tangent[0][1:])
     if gb >= 2:
         Q = Q[:, ::-1].copy()
-        out[1] = _hold(Q, B, EB, gb, beta[1], second[1])
+        out[1] = _hold(Q, B, EB, gb, beta[1], second[1], tangent and tangent[1][1:])
         Q = Q[:, ::-1]
     return Q, out
 
@@ -166,8 +210,10 @@ def _hull(side, P, deg):
     return lambda ts: _basis(kn, deg, ts) @ w
 
 
-def build(sc, A, ea, B, eb, la, lb, ta=1.0, tb=1.0, trims=(False, False), tol=1e-5, angle=0.1, explicit=None, form_factor=None):
-    """The blend (V0 on A, V1 on B) and notes. A, B: non-rational surfaces, or the ribbon of a trim edge (trims). tol: scene units, angle: degrees."""
+def build(sc, A, ea, B, eb, la, lb, ta=1.0, tb=1.0, trims=(False, False), tol=1e-5, angle=0.1, explicit=None, form_factor=None,
+          old=False):
+    """The blend (V0 on A, V1 on B) and notes. A, B: non-rational surfaces, or the ribbon of a trim edge (trims). tol: scene units, angle: degrees.
+    old: as v0.474.0 built it (rule "ALIAS2027B"): the tangents straight along the surfaces' own, the inner row beside a G0 edge off by up to 2 mm."""
     ga, gb = ORDER[la], ORDER[lb]
     a, b = Edge(sc, A, ea), Edge(sc, B, eb)
     ends = np.array([0.0, 1.0])
@@ -194,18 +240,65 @@ def build(sc, A, ea, B, eb, la, lb, ta=1.0, tb=1.0, trims=(False, False), tol=1e
     else:
         linear = False
 
-    def rows(ts):
+    def tangents(s, v, kn, second=False):
+        """CVs on the knots kn of the sections' first derivative beside the edge s: those of the derivative across the edge times beta1 (v at the ends)
+        along the edge's hull, each then moved along the surface's normal at its Greville point until the tangent plane holds. second: the same for beta2,
+        not moved, and the knots."""
+        base = first if deg == s.deg or explicit else kn        # (Alias multiplies before it adds spans, or after a raise from degree 1)
+        g = _greville(base, deg)
+        H, D = _basis(base, deg, g), s.at(g, 1)[0]
+        P, T = np.linalg.solve(H, D[:, 0]), np.linalg.solve(H, D[:, 1])
+        w = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+        w = w / w[-1] if w[-1] > 0.0 else g
+        V = T * (v[0] + (v[1] - v[0]) * w)[:, None]
+        if second:
+            return base, V
+        g = _greville(kn, deg)
+        V = np.linalg.solve(_basis(kn, deg, g), _basis(base, deg, g) @ V)
+        ts = _samples(kn, deg)
+        N, (D, E), (Dg, Eg) = _basis(kn, deg, ts), s.at(ts, 1), s.at(g, 1)
+        up, to = _unit(np.cross(D[:, 1], E)), _unit(np.cross(Dg[:, 1], Eg))
+        W = N @ V
+        off = _dot(W, up)
+        if np.degrees(np.max(np.abs(off) / np.maximum(np.linalg.norm(W, axis=1), 1e-300))) > KEPT:
+            V[1:-1] -= to[1:-1] * np.linalg.lstsq(N[:, 1:-1] * (up @ to[1:-1].T), off, rcond=None)[0][:, None]
+            split_first[0] |= base is not first
+        return V
+
+    def tangent(s, g, v, v2, kn, ts, D, E):
+        """(beta1, beta2, (first derivative, its lean along the edge, mixed derivatives, beta2's lean)) at ts."""
+        d1 = D[:, 1]
+        aa, ab, bb = _dot(d1, d1), _dot(d1, E), _dot(E, E)
+        det = np.maximum(aa * bb - ab * ab, 1e-300)
+
+        def parts(W):
+            x, y = _dot(W, d1), _dot(W, E)
+            return (x * bb - y * ab) / det, (y * aa - x * ab) / det
+        W = _basis(kn, deg, ts) @ tangents(s, v, kn)
+        b, lean = parts(W)
+        if g < 2:
+            return b, None, (W, lean, None, None)
+        base, V2 = tangents(s, v2, kn, True)
+        b2, lean2 = parts(_basis(base, deg, ts) @ V2)
+        return b, b2, (W, lean, s.mixed(ts), lean2)
+
+    def rows(ts, kn):
         (DA, EA), (DB, EB) = a.at(ts), b.at(ts)
         if min(np.linalg.norm(DA[:, 1], axis=1).min(), np.linalg.norm(DB[:, 1], axis=1).min()) < 1e-300:
             raise ValueError("a side of the blend has no direction across its edge somewhere")
         if linear:
             mix = lambda v, h: None if v is None else v[0] + (v[1] - v[0]) * h(ts)          # noqa: E731
-            return sections(DA, EA, DB, EB, ga, gb, (mix(b0[0], ha), mix(b0[1], hb)), (mix(c0[0], ha), mix(c0[1], hb)))[0], (DA, EA), (DB, EB)
+            if old:
+                return sections(DA, EA, DB, EB, ga, gb, (mix(b0[0], ha), mix(b0[1], hb)), (mix(c0[0], ha), mix(c0[1], hb)))[0], (DA, EA), (DB, EB)
+            split_first[0] = False
+            (ba, sa, wa), (bb, sb, wb) = (tangent(s, g, b0[i], c0[i], kn, ts, D, E) for i, (s, g, D, E) in enumerate(((a, ga, DA, EA), (b, gb, DB, EB))))
+            free = None if ga in (1, 2) and gb in (1, 2) else arms(DA, DB, ga, gb, ta, tb)
+            return sections(DA, EA, DB, EB, ga, gb, (ba, bb), (sa, sb), free=free, tangent=(wa, wb))[0], (DA, EA), (DB, EB)
         return sections(DA, EA, DB, EB, ga, gb, arms(DA, DB, ga, gb, ta, tb, form_factor), even=form_factor is not None)[0], (DA, EA), (DB, EB)
 
     def net(kn):
         """G1 / G1 between natural edges: every CV beside an edge = the edge's CV + b / 3 of the CV of its derivative, b along the edge's hull."""
-        g = np.array([sum(kn[i + 1:i + deg + 1]) / deg for i in range(len(kn) - deg - 1)])
+        g = _greville(kn, deg)
         H = _basis(kn, deg, g)
         out = []
         for s, v in ((a, b0[0]), (b, b0[1])):
@@ -221,13 +314,15 @@ def build(sc, A, ea, B, eb, la, lb, ta=1.0, tb=1.0, trims=(False, False), tol=1e
         inner = sorted(set(inner))
         if len(inner) + 1 > most:
             inner = [i / most for i in range(1, most)]
-    whole = (list(inner),) if linear and ga == gb == 1 and deg >= max(a.deg, b.deg) and not (explicit and len(own[0] | own[1]) + 1 > most) else None
+    first = [0.0] * (deg + 1) + inner + [1.0] * (deg + 1)
+    split_first = [False]                       # (a degree raised from 1: Alias adds spans before it moves CVs)
+    whole = (list(inner),) if old and linear and ga == gb == 1 and deg >= max(a.deg, b.deg) and not (explicit and len(own[0] | own[1]) + 1 > most) else None
     notes, best, last = [], None, False
     while True:
         kn = [0.0] * (deg + 1) + inner + [1.0] * (deg + 1)
         br = sorted({0.0, 1.0, *inner})
-        ts = np.unique(np.concatenate([np.linspace(x, y, SAMPLES * deg + 1) for x, y in zip(br, br[1:])]))
-        Y, SA, SB = rows(ts)
+        ts = _samples(kn, deg)
+        Y, SA, SB = rows(ts, kn)
         N = _basis(kn, deg, ts)
         Z = Y.reshape(len(ts), -1)
         C = np.zeros((N.shape[1], Z.shape[1]))
@@ -247,7 +342,9 @@ def build(sc, A, ea, B, eb, la, lb, ta=1.0, tb=1.0, trims=(False, False), tol=1e
                 off = np.maximum(off, np.degrees(np.arctan2(np.linalg.norm(np.cross(x, y), axis=1), np.abs(_dot(x, y)))) / angle)
             bad |= off > 1.0
             worst = max(worst, float(off.max()))
-        if best is None or worst < best[0]:
+        if split_first[0] and kn == first and most > 1:
+            bad[:] = True
+        elif best is None or worst < best[0]:
             best = (worst, kn, C)
         if not bad.any():
             break

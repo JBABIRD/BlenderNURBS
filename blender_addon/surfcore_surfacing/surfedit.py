@@ -3096,7 +3096,7 @@ def planarize_common(hulls, view=None, project="ADAPTIVE", plane=None):
 
 def planarize_hull(S, kind="ALL_U", include_edges=False, view=None, project="CLOSEST", iterations=1, normal=None):
     """All U: every CV row at a fixed u (running along v) made planar, All V the rows at a fixed v, U And V both
-    (U first; not compared). Include Edges off (Alias' default) leaves the boundary rows alone. Project "ADAPTIVE"
+    (U first; as Alias 2027.1). Include Edges off (Alias' default) leaves the boundary rows alone. Project "ADAPTIVE"
     (Alias' default): each CV moves along its hull leg to the neighbouring row's CV (of the hull before the tool)
     that is nearest the plane's normal; "BOUNDARY" (Closest boundary): along the leg toward the nearer boundary row
     (the middle row toward the last); a boundary row has its inward leg only; "CLOSEST": straight onto the plane."""

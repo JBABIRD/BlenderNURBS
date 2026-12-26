@@ -37,3 +37,26 @@ compared: planes facing Y (Surfcore then takes u from X), several outer curves.
 - Several outer curves give one plane with several regions; a curve inside a hole is an island.
 
 CVs, knots and the area left by the trim as Alias (rule key "ALIAS2027"; older planes keep knots 0 .. 1 and their axes).
+
+## 2026-12-26: boundaries that are not flat (set_planar_warped_2027.json: 26 closed curves of degree 1, 3 and 4)
+
+Alias takes a curve up to **1 degree**, whatever its size, and says nothing; beyond, the click is refused: "Curve is not planar."
+- The angle: the plane of the curve's first three CVs (not in line), and the line from the first CV to each other CV: the largest angle between them.
+  A rectangle 60 x 40 mm with one corner lifted: 0.6 mm taken, 0.7 mm refused; 30 x 20: 0.31 / 0.36; 60 x 120: 2.0 / 2.2; 80 x 120: 1.6 taken.
+- The plane: through the first CV; its normal is the sum of the triangles (first CV, CV i, CV i + 1), i.e. the area vector of the CV polygon. Above
+  degree 1 the last CV before the closing one is left out (one CV lifted alone: exactly no effect on the plane for that one).
+- Margin and axes as for flat curves. Knots: 0.5 is the middle of the box around the CVs (put onto the plane), not of the curve; one unit is 1.65 x that
+  box's sides added up (the older wording, "the curves' bounding box", held for degree 1 only).
+
+Several curves picked together ("several" in the same file, 21 cases; the prompt line says "Created trimmed surface.", "Created 2 trim surfaces." or
+"Error creating trim surfaces."):
+- Closed curves: **one surface for each plane**. A hole turned by 0.003 degrees or more (0.003 to 0.8 tried) is a plane of its own: two surfaces, no
+  hole. A parallel one 0.3 mm above still belongs to it, 0.5 mm above not (nothing tried between). The one surface then lies on the plane of the
+  curve picked **last** (both picking orders recorded).
+- Open curves that meet: refused as soon as they leave their common plane (the least tried: 0.0009 mm off).
+
+Surfcore: rule key "ALIAS2027B" (every CV within 5e-7 mm, knots within 2e-5; before: the best-fit plane, up to 1 mm beside Alias', knots of cubics
+0.09 off, and nothing refused). A dense curve whose first CVs lean by more than 1 degree but which is within 0.01 mm of a plane is taken. Older planes keep theirs.
+Several curves: planar_sets (surftools.py) parts them at 0.002 degrees or 0.4 mm, open ones are refused above 0.0005 mm: limits put between what was
+recorded, or just under it. After the history a set stays one surface, on the last curve's plane, with a word how far the others are off.
+**Surface and trim edges were not recorded**: they keep the rule "ALIAS2027" (best plane, told above 0.01 mm, nothing refused), also mixed with curves.
