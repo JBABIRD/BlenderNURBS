@@ -332,8 +332,8 @@ def picked_box(context):
     obs = list(context.selected_objects)
     if context.mode != 'OBJECT' or not any(is_surface(o) or is_curve(o) for o in obs):
         return None
-    dg, pts = context.evaluated_depsgraph_get(), []
-    for o in {*obs, *(c for o in obs for c in o.children if DISPLAY_KEY in c)}:
+    dg, pts, own = context.evaluated_depsgraph_get(), [], set(obs)
+    for o in own | {c for c in bpy.data.objects.values() if DISPLAY_KEY in c and c.parent in own}:       # (o.children: the whole file each time)
         if not o.visible_get():
             continue
         if o.type != 'MESH':

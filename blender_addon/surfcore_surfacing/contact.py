@@ -31,6 +31,7 @@ import numpy as np
 from bpy.props import BoolProperty, FloatProperty, StringProperty
 
 from . import shadeviews
+from .nametable import object_named, objects_by_name
 
 COLOR_ATTR = "sc_contact"
 MADE_KEY = "sc_contact"           # on a coloured mesh: "<what the colours were made from> <fit> <sharp> <points>"
@@ -394,12 +395,13 @@ def _shape(ob):
     return h.digest()
 
 
+@objects_by_name(changes=True)
 def _made_from(scene, names):
     """What the colours of the set are made from."""
     h = hashlib.blake2b(repr([getattr(scene, "surfcore_contact_" + p) for p in ("sphere", "radius", "angle")]
                              + [scene.unit_settings.scale_length]).encode(), digest_size=12)
     for n in sorted(names):
-        ob = bpy.data.objects.get(n)
+        ob = object_named(n)
         if ob is not None:
             h.update(_shape(ob))
     return h.hexdigest()
@@ -415,12 +417,13 @@ def _coloured(ob):
     return disp
 
 
+@objects_by_name(changes=True)
 def _up_to_date(scene, names):
     """Do all of the set show the colours that belong to how things are now?"""
     from .cadio import shows
     made = _made_from(scene, names)
     for n in names:
-        disp = _coloured(bpy.data.objects.get(n))
+        disp = _coloured(object_named(n))
         if disp is None or STATE["bare"].get(n) == made:
             continue
         c = disp.data.color_attributes.get(COLOR_ATTR)

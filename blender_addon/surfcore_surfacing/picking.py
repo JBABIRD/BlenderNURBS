@@ -1427,7 +1427,7 @@ class SURFCORE_OT_controls(bpy.types.Operator):
         else:
             obs = list(context.objects_in_mode) if context.mode == 'EDIT_MESH' else list(context.selected_objects)
             obs = [owner(o) for o in obs]
-            obs = [o for i, o in enumerate(obs) if has_controls(o) and o not in obs[:i]]
+            obs = [o for o in dict.fromkeys(obs) if has_controls(o)]
             if not obs:
                 self.report({'INFO'}, "Pick the curves or surfaces first")
                 return {'CANCELLED'}
@@ -1450,6 +1450,44 @@ CONTROL_KEYS = (  # Alias default shortcuts
 _keymaps = []
 
 
+MANY_HIDDEN = 100           # from so many objects on they are hidden or shown in one go
+
+
+def hide_many(context, want):
+    """Hide or show objects: [(object, hidden)]. Object.hide_set goes through the whole view layer each time (0.7 ms at 20000 objects: Hide
+    Unselected took 13 s there), so many are done in one step by Blender's own Hide and Show Hidden Objects; what is left one by one."""
+    layer = context.view_layer
+    want = [(x, new) for x, new in want if x.hide_get(view_layer=layer) != new]
+    many = {new: sum(n == new for _x, n in want) >= MANY_HIDDEN for new in (True, False)}
+    area = next(((w, a) for w in context.window_manager.windows for a in w.screen.areas
+                 if a.type == 'VIEW_3D' and w.view_layer == layer and a.spaces.active.local_view is None), None)
+    if any(many.values()) and area is not None and context.mode == 'OBJECT':
+        picked, active = list(context.selected_objects), layer.objects.active
+        with context.temp_override(window=area[0], area=area[1], region=next(r for r in area[1].regions if r.type == 'WINDOW')):
+            hide = {x for x, new in want if new}
+            if many[False]:                     # all are shown, those that stay hidden are hidden again
+                shown = {x for x, new in want if not new}
+                hide |= {o for o in layer.objects if o.hide_get(view_layer=layer) and o not in shown}
+                bpy.ops.object.hide_view_clear(select=False)
+            if len(hide) >= MANY_HIDDEN:
+                for o in layer.objects.selected[:]:
+                    o.select_set(False, view_layer=layer)
+                for o in hide:
+                    o.select_set(True, view_layer=layer)
+                if layer.objects.selected:
+                    bpy.ops.object.hide_view_set(unselected=False)
+            for o in hide:                      # (one that cannot be picked: a template)
+                if not o.hide_get(view_layer=layer):
+                    o.hide_set(True, view_layer=layer)
+            for o in picked:
+                if o not in hide:
+                    o.select_set(True, view_layer=layer)
+            layer.objects.active = active
+    for x, new in want:
+        if x.hide_get(view_layer=layer) != new:
+            x.hide_set(new, view_layer=layer)
+
+
 class SURFCORE_OT_visibility(bpy.types.Operator):
     """Hide picked, hide unpicked, show all, or swap visible and hidden (surfaces keep their display)"""
     bl_idname = "surfcore.visibility"
@@ -1464,18 +1502,20 @@ class SURFCORE_OT_visibility(bpy.types.Operator):
         layer = context.view_layer
         roots = [o for o in context.scene.objects if not o.get(api["DISPLAY_KEY"])]
         sel = set(o.name for o in context.selected_objects)
-        for o in roots:
-            hidden = o.hide_get(view_layer=layer)
-            if self.action == "HIDE":
-                new = True if o.name in sel else hidden
-            elif self.action == "HIDE_UNSELECTED":
-                new = hidden or o.name not in sel
-            elif self.action == "SHOW_ALL":
-                new = False
-            else:
-                new = not hidden
-            for x in _with_display([o]):
-                x.hide_set(new, view_layer=layer)
+        want = []
+        with objects_by_name():                         # (each one's display: one name table)
+            for o in roots:
+                hidden = o.hide_get(view_layer=layer)
+                if self.action == "HIDE":
+                    new = True if o.name in sel else hidden
+                elif self.action == "HIDE_UNSELECTED":
+                    new = hidden or o.name not in sel
+                elif self.action == "SHOW_ALL":
+                    new = False
+                else:
+                    new = not hidden
+                want += [(x, new) for x in _with_display([o])]
+        hide_many(context, want)
         return {'FINISHED'}
 
 

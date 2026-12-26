@@ -16,7 +16,10 @@ import json
 import re
 
 import bpy
+import numpy as np
 from bpy.app.handlers import persistent
+
+from . import nametable
 
 MARK = "sc_renames"
 OWN = "sc_own_name"     # an object's name as last seen
@@ -306,9 +309,11 @@ def _copies(batch):
 def _settle():
     """After opening a file or an undo: objects whose own name is another one were copied, or renamed without Surfcore."""
     copies, moved = [], {}
-    for o in bpy.data.objects:
+    for n, o in zip(bpy.data.objects.keys(), bpy.data.objects.values()):
         was = o.get(OWN)
-        if was is None or was == o.name or o.library is not None:
+        if was == n:
+            continue
+        if was is None or o.library is not None:
             _sign(o)
             continue
         first = bpy.data.objects.get(was)
@@ -337,9 +342,14 @@ def _new(objects):
             _sign(o)
 
 
+def _all_names():
+    """{session id: name} of the file's objects."""
+    return dict(zip(nametable.session_ids().tolist(), bpy.data.objects.keys()))
+
+
 def _read():
     _names.clear()
-    _names.update((o.session_uid, o.name) for o in bpy.data.objects)
+    _names.update(_all_names())
     _layers.clear()
     _layers.update((c.session_uid, c.name) for c in bpy.data.collections)
 
@@ -358,6 +368,33 @@ def _pairs(was, now):
     (a tool replaced the object under its name)."""
     held = {n: u for u, n in now.items()}
     return [(u, was[u], n) for u, n in now.items() if was.get(u, n) != n and (was[u] not in held or held[was[u]] in was)]
+
+
+def reported(depsgraph):
+    """(objects, collections, [(object, its geometry changed?, its place?)]): what `seen` needs to know of a depsgraph's updates, and the
+    objects that changed themselves. When an object is made or deleted Blender reports every object of the file (without these two): of those
+    only the new and the renamed ones are given (looked at one by one they took 60 ms at 20000 objects, for every object made)."""
+    ups = depsgraph.updates
+    n = len(ups)
+    geo, place = np.zeros(n, bool), np.zeros(n, bool)
+    if n:
+        ups.foreach_get("is_updated_geometry", geo)
+        ups.foreach_get("is_updated_transform", place)
+    if n < 64:
+        ids = [(u.id.original, g, p) for u, g, p in zip(ups, geo.tolist(), place.tolist()) if isinstance(u.id, (bpy.types.Object, bpy.types.Collection))]
+    else:
+        ids = [(u.id.original, g, p) for u, g, p in zip(ups, geo.tolist(), place.tolist())
+               if (g or p) and isinstance(u.id, (bpy.types.Object, bpy.types.Collection))]
+    changed = [x for x in ids if isinstance(x[0], bpy.types.Object)]
+    objects = [x[0] for x in changed]
+    layers = [x[0] for x in ids if not isinstance(x[0], bpy.types.Object)]
+    if n >= 64 and _names:
+        now, have = _all_names(), {o.session_uid for o in objects}
+        odd = {u for u, name in now.items() if u not in have and _names.get(u) != name}
+        if odd:                                         # (an object that is in no scene is not reported)
+            objects += [o for o in (u.id.original for u in ups if isinstance(u.id, bpy.types.Object)) if o.session_uid in odd]
+        layers = [c for c in bpy.data.collections if _layers.get(c.session_uid) != c.name or c in layers]
+    return objects, layers, [x for x in changed if x[1] or x[2]]
 
 
 def seen(objects, layers=()):
@@ -400,10 +437,14 @@ def seen(objects, layers=()):
 
 def here(names):
     """Are all these objects in the file? One renamed a moment ago, before the depsgraph handler saw it, is (its new name is written everywhere)."""
-    if all(n in bpy.data.objects for n in names()):
+    def there():
+        some = names()                                  # (asked at every mouse move: for many names one look at all of the file's)
+        have = bpy.data.objects if len(some) < 5 else set(bpy.data.objects.keys())
+        return all(n in have for n in some)
+    if there():
         return True
-    seen(list(bpy.data.objects))
-    return all(n in bpy.data.objects for n in names())
+    seen(bpy.data.objects.values())
+    return there()
 
 
 def _write(pairs, colls):
@@ -417,11 +458,13 @@ def _write(pairs, colls):
 
 @persistent
 def _before_undo(*_):
+    nametable.forget()
     _state_["undoing"] = True
 
 
 @persistent
 def _after_undo(*_):
+    nametable.forget()                                  # (a handler that ran before the undo may have filled them again)
     _state_["undoing"] = False
     _state_["undos"] += 1
     _read()
@@ -436,6 +479,7 @@ def _after_undo(*_):
 
 @persistent
 def _on_load(*_):
+    nametable.forget()
     del _log[:]
     _state_.update(undoing=False, last=_marks())
     _settle()

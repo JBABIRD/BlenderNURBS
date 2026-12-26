@@ -54,6 +54,7 @@ import functools
 import json
 import sys
 
+from .nametable import in_scene
 from .tips import tip
 import bpy
 import gpu
@@ -97,7 +98,7 @@ def _save(ob, d):
 
 
 def rigs():
-    return [o for o in bpy.data.objects if KEY in o]
+    return [o for o in bpy.data.objects.values() if KEY in o]
 
 
 _worked = [0]                 # session id of the rig a tool worked on last
@@ -2248,7 +2249,7 @@ def _draw_labels():
 def _draw_view():
     try:
         scene = bpy.context.scene
-        obs = [o for o in scene.objects if is_rig(o)]
+        obs = in_scene(scene, KEY)
         if obs:
             _draw_points(scene, obs)
             _draw_stress([o for o in obs if o.name in _stress])

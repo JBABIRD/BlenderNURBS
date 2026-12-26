@@ -30,6 +30,7 @@ import bpy
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, StringProperty
 
+from .nametable import object_named
 from .trimregions import inside_loops
 from .tuboffset import TRIM_TYPES, _continue, _extended, _knots, _sample_curve, fit_along
 
@@ -1397,7 +1398,7 @@ def restore_trims(spec):
     from .importing import TRIM_KEY
     old = spec["befores"] if "befores" in spec else {spec["surfaces"][0]: spec["before"]} if "before" in spec else {}
     for name, loops in old.items():
-        o = bpy.data.objects.get(name)
+        o = object_named(name)
         if o is None:
             continue
         if loops:
@@ -1547,7 +1548,7 @@ def _recut_later(group, names):
             later.append((spec["built"], g, spec))
     for _n, g, spec in sorted(later, key=lambda x: x[0]):
         for name in names:
-            o = bpy.data.objects.get(name)
+            o = object_named(name)
             if o is None or name not in spec["cuts"]:
                 continue
             spec["befores"][name] = json.loads(o[TRIM_KEY])["loops"] if TRIM_KEY in o else None
@@ -1568,7 +1569,7 @@ def _made_from(spec):
     from .importing import TRIM_KEY
     from .surfedit import sworld
     from .surftools import curve_world
-    crvs, surfs = ([bpy.data.objects.get(n) for n in spec[k]] for k in ("curves", "surfaces"))
+    crvs, surfs = ([object_named(n) for n in spec[k]] for k in ("curves", "surfaces"))
     if None in crvs or None in surfs:
         return None
     options = sorted((k, v) for k, v in spec.items() if k not in (*_OF_A_BUILD, "curves", "surfaces"))
@@ -1618,12 +1619,12 @@ def rebuild(g, spec):
     from .importing import TRIM_KEY
     from . import rebuild_display
     old = json.loads(g[STITCH_KEY])
-    crvs = [bpy.data.objects.get(n) for n in spec["curves"]]
-    so, *others = (bpy.data.objects.get(n) for n in spec["surfaces"])
+    crvs = [object_named(n) for n in spec["curves"]]
+    so, *others = (object_named(n) for n in spec["surfaces"])
     if None in crvs or so is None:
         return "an input is missing"
     others = [o for o in others if o is not None]
-    under = [o for o in (bpy.data.objects.get(n) for n in dict.fromkeys([*spec["surfaces"], *old["surfaces"]])) if o is not None]
+    under = [o for o in (object_named(n) for n in dict.fromkeys([*spec["surfaces"], *old["surfaces"]])) if o is not None]
     _updating.add(g.name)
     was = {o.name: o.get(TRIM_KEY) for o in under}
     try:
@@ -1677,7 +1678,7 @@ def update_history(name):
         if _unchanged(g, spec):                         # (touched only, or back again after an error)
             g.pop("sc_report", None)
             continue
-        if any(bpy.data.objects.get(n) is None for n in [*spec["curves"], spec["surfaces"][0]]):
+        if any(object_named(n) is None for n in [*spec["curves"], spec["surfaces"][0]]):
             continue
         error = rebuild(g, spec)
         if error:
@@ -1980,7 +1981,7 @@ class SURFCORE_OT_stitch_seam(bpy.types.Operator):
         made, groups, notes, plan = [], [], [], []
         for chain in chains(context, crvs):
             names = " + ".join(c.name for c in chain)
-            own = [bpy.data.objects.get(json.loads(c[COS_KEY]).get("surface", "")) if COS_KEY in c else None for c in chain]
+            own = [object_named(json.loads(c[COS_KEY]).get("surface", "")) if COS_KEY in c else None for c in chain]
             so = next((o for o in own if o is not None), None) or _under(context, chain[0], surfs)
             if so is None:
                 notes.append(f"{names}: not a curve on surface (pick its surface too)")

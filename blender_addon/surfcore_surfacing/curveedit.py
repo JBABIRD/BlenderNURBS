@@ -14,6 +14,7 @@ import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 
 from . import curvefit
+from .nametable import object_named
 
 
 def _sc():
@@ -553,7 +554,7 @@ class SURFCORE_OT_curve_rebuild(_Edit, bpy.types.Operator):
             return {'CANCELLED'}
         ref = rob = None
         if self.rebuild_type == "MATCH":
-            rob = bpy.data.objects.get(self.reference) if self.reference else None
+            rob = object_named(self.reference) if self.reference else None
             if rob is not None:          # Alias 2027.1: the curves, Go, then the reference (alias_check/REBUILD_2027.md)
                 cs = [o for o in cs if o != rob]
                 if not cs:
@@ -1206,7 +1207,7 @@ def note_mm(note, mm_per_unit):
 
 def picked_vector_axis(name):
     """The direction of a construction vector object (its arrow, local Z); ValueError when there is none."""
-    ob = bpy.data.objects.get(name or "")
+    ob = object_named(name or "")
     if ob is None or ob.get("sc_construction") != "VECTOR":
         raise ValueError("Picked Vector: give the name of a construction vector")
     return tuple(map(float, ob.matrix_world.col[2][:3]))
@@ -1228,7 +1229,7 @@ def _history_normal(spec):
 def update_offset_build(ob, spec):
     """History of Curve & COS Offset: offset the original again; the plane's normal keeps the side of the
     first run (a best-fit normal's sign is arbitrary)."""
-    src = bpy.data.objects.get(spec["curves"][0])
+    src = object_named(spec["curves"][0])
     if src is None:
         raise ValueError("the original curve is missing")
     c = world(src)
@@ -1252,7 +1253,7 @@ def update_offset_build(ob, spec):
 def update_offset_chain_build(ob, spec):
     """History of Curve & COS Offset of connected curves: the whole chain offset again (Restore Connection, Blend,
     Attach as at the first run) and this piece (its kind and inputs) taken from the result."""
-    srcs = [bpy.data.objects.get(n) for n in spec["curves"]]
+    srcs = [object_named(n) for n in spec["curves"]]
     if any(s is None for s in srcs):
         raise ValueError("an original curve is missing")
     crvs = [world(s) for s in srcs]
@@ -1588,7 +1589,7 @@ def curve_offset_deviation(context, ob, samples=200):
     if spec["tool"] == "OFFSET_CHAIN":
         idx = spec.get("idx") or [0]
         names = [names[i] for i in idx if 0 <= i < len(names)]
-    srcs = [bpy.data.objects.get(n) for n in names]
+    srcs = [object_named(n) for n in names]
     if not srcs or any(o is None for o in srcs):
         return None
     n = np.array(spec.get("normal", (0.0, 0.0, 1.0)), dtype=np.float64)
@@ -1903,7 +1904,7 @@ def _cos_surface(o):
     if COS_KEY not in o:
         return None
     try:
-        return bpy.data.objects.get(json.loads(o[COS_KEY]).get("surface", ""))
+        return object_named(json.loads(o[COS_KEY]).get("surface", ""))
     except (ValueError, AttributeError):
         return None
 
@@ -3002,7 +3003,7 @@ class SURFCORE_OT_curve_duplicate(bpy.types.Operator):
         for o in curves:
             crv = world(o)
             st = json.loads(o[COS_KEY]) if COS_KEY in o else None
-            surf = bpy.data.objects.get(st["surface"]) if st else None
+            surf = object_named(st["surface"]) if st else None
             pts = None
             if surf is not None and is_surface(surf) and len(st.get("uv", [])) >= 2:
                 pts = _sc().surface_eval(sworld(surf), [tuple(p) for p in st["uv"]])[0]
@@ -3074,7 +3075,7 @@ def start_smooth_later(names):
     """Duplicate Curve's Smoothing (Alias: switches to the Smooth tool): the Smooth tool on the new curves, started from
     a timer after Duplicate Curve returned (in a 3D view, so its options window shows)."""
     def run():
-        obs = [bpy.data.objects.get(n) for n in names]
+        obs = [object_named(n) for n in names]
         obs = [o for o in obs if o is not None]
         if not obs:
             return None
@@ -3108,7 +3109,7 @@ class SURFCORE_OT_curve_fit(bpy.types.Operator):
     """Fit Curve: a smooth curve along each picked curve, or through the vertices of a picked mesh, by Alias' fitter. As Alias'
     control window: Curve Name, Curvature (a curvature comb locator on the new curve, off), Deviation (a locator at
     the largest distance from the source, on), Degree 3, Spans 1, Create History (on); Start / End fit a part of the
-    picked curves (Alias drags arrow manipulators at the fit's ends; run the tool again for the next part). Surfcore's own,
+    picked curves, also by dragging the arrows at the fit's ends (one picked curve, with history); run the tool again for the next part. Surfcore's own,
     not in Alias: Join Curves, one curve through all picked ones"""
     bl_idname = "surfcore.curve_fit"
     bl_label = "Fit Curve"
@@ -3176,6 +3177,9 @@ class SURFCORE_OT_curve_fit(bpy.types.Operator):
                 self.report({'WARNING'}, "Fit Curve: " + "; ".join(bad[:3]))
                 return {'CANCELLED'}
             _select(context, obs)
+            if len(obs) == len(runs) == len(cs) == 1 and self.history:     # Alias: arrow manipulators at both ends of the fit
+                from .meshman import made as start_manipulators
+                start_manipulators(self, obs[0])
             dev = max(f[2] for f in fits) * mm_per_unit(context.scene)
             text = ("Fit Curve: " + (f"{len(obs)} curves, " if len(obs) > 1 else "") + f"degree {self.degree}, {self.spans} span(s), "
                     f"max={dev:.4f} mm" + (", history" if self.history else ""))
@@ -3288,7 +3292,7 @@ def project_curve_fit(pts, degree, spans, tol=None, uv=None):
 
 
 def update_fit_build(ob, spec):
-    cs = [bpy.data.objects.get(n) for n in spec["curves"]]
+    cs = [object_named(n) for n in spec["curves"]]
     if any(c is None for c in cs):
         raise ValueError("an input curve is missing")
     c, _dev = fit_from_curves(cs, spec["degree"], spec["spans"], tuple(spec.get("range", (0.0, 1.0))))
@@ -3657,7 +3661,7 @@ def update_fillet_build(ob, spec, cuts):
     from types import SimpleNamespace
     from . import REPORT_KEY
     from .surftools import BUILD_KEY
-    cs = [bpy.data.objects.get(n) for n in spec["curves"]]
+    cs = [object_named(n) for n in spec["curves"]]
     if any(c is None for c in cs):
         raise ValueError("an input curve is missing")
     rt, at = spec.get("retrim"), spec.get("retrim_at")
@@ -3906,7 +3910,7 @@ class SURFCORE_OT_curve_trim(_Edit, bpy.types.Operator):
         if self.vector in ("X", "Y", "Z"):
             return tuple(1.0 if a == self.vector else 0.0 for a in "XYZ")
         if self.vector == "PICKED":
-            ob = bpy.data.objects.get(self.picked_vector)
+            ob = object_named(self.picked_vector)
             if ob is None or ob.get("sc_construction") != "VECTOR":
                 raise ValueError("Project: Picked needs the name of a construction vector")
             return tuple(map(float, ob.matrix_world.col[2][:3]))
@@ -4135,7 +4139,7 @@ def cos_cos_hits(src, cutter, A=None):
     da, db = json.loads(src[COS_KEY_]), json.loads(cutter[COS_KEY_])
     if not da.get("surface") or da.get("surface") != db.get("surface"):
         return None
-    s_ob = bpy.data.objects.get(da["surface"])
+    s_ob = object_named(da["surface"])
     if s_ob is None:
         return None
     from . import surface_tuple
@@ -4177,7 +4181,7 @@ def set_piece_cos(ob, src, rng):
             del ob[COS_KEY_]
         return
     d = json.loads(src[COS_KEY_])
-    s_ob = bpy.data.objects.get(d.get("surface", ""))
+    s_ob = object_named(d.get("surface", ""))
     if s_ob is None:
         return
     from . import surface_tuple
@@ -4203,8 +4207,8 @@ def set_piece_cos(ob, src, rng):
 def update_trim_build(ob, spec):
     """History of Curve & COS Trim: trim the source again with the cutters; keep the piece that holds
     the remembered position along the source."""
-    src = bpy.data.objects.get(spec["source"])
-    cutters = [bpy.data.objects.get(n) for n in spec["cutters"]]
+    src = object_named(spec["source"])
+    cutters = [object_named(n) for n in spec["cutters"]]
     if src is None or any(c is None for c in cutters):
         raise ValueError("an input of the trim is missing")
     if "range" in spec:                         # Trim Type Range: the same fractions of the parameter range
@@ -4939,7 +4943,7 @@ def update_curve_build(ob, spec, cuts=None):
         update_fit_build(ob, spec)
         return
     if spec["tool"] == "ALIGN":
-        master = bpy.data.objects.get(spec["curves"][0])
+        master = object_named(spec["curves"][0])
         if master is None:
             raise ValueError("the master curve is missing")
         align_curve_to(ob, master, spec["slave_end"], spec["master_end"], spec["level"], spec.get("tangent_scale", 1.0))
@@ -4969,13 +4973,13 @@ def update_curve_build(ob, spec, cuts=None):
         update_offset_cos(ob, spec)
         return
     if spec["tool"] == "MIRROR":               # Mirrored Copy (surfedit.py)
-        src = bpy.data.objects.get(spec["curves"][0])
+        src = object_named(spec["curves"][0])
         if src is None:
             raise ValueError("the original curve is missing")
         replace_curve(ob, mirror_curve(world(src), spec.get("plane", "Y")))
         return
     if spec["tool"] == "COMBINE":
-        cs = [bpy.data.objects.get(n) for n in spec["curves"]]
+        cs = [object_named(n) for n in spec["curves"]]
         if any(c is None for c in cs):
             raise ValueError("an input curve is missing")
         crv, _dev, _note = combine_curves(world(cs[0]), world(cs[1]), spec["tolerance"], spec.get("axes"), spec.get("rule", "FIT"))

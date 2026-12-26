@@ -8573,6 +8573,142 @@ def t_history_middle():
     right("   all moved together: the same")
 
 
+def t_name_table():
+    """nametable's `changes` blocks answer as bpy.data.objects.get whatever happens inside them: made, deleted, renamed, the same name again."""
+    nt = sys.modules[M + ".nametable"]
+    names = [f"SMOKE_nt{i}" for i in range(12)]
+    for n in names[:10]:
+        ctx.collection.objects.link(bpy.data.objects.new(n, None))
+    bad = []
+
+    def same(what):
+        for n in names + ["SMOKE_nt_no"]:
+            if nt.object_named(n) != bpy.data.objects.get(n):
+                bad.append((what, n))
+    with nt.objects_by_name(changes=True):
+        same("at first")
+        made = bpy.data.objects.new(names[10], None)
+        same("made")
+        bpy.data.objects.remove(bpy.data.objects[names[3]])
+        same("deleted")
+        bpy.data.objects.remove(bpy.data.objects[names[4]])
+        bpy.data.objects.new(names[4], None)
+        same("deleted and made again")
+        a, b = bpy.data.objects[names[1]], bpy.data.objects[names[2]]
+        a.name = names[11]
+        same("renamed")
+        b.name = names[1]
+        same("another one with the old name")
+        with nt.objects_by_name():
+            same("a block without changes inside")
+        made.name = names[2]
+        same("after it")
+    check("Name table: the file's own answers while objects are made, deleted and renamed", not bad, bad[:5])
+    srf = root.create_cage("SMOKE_nt_srf", (1, 1, [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 1.0, 1.0], 2, 2,
+                                             [(x * k, y * k, 0.0) for x in (0, 50) for y in (12000, 12050)], None), [ctx.collection])
+    root.rebuild_display(srf)
+    with nt.objects_by_name(changes=True):
+        d = root.display_child(srf)
+        d.name = "SMOKE_nt_other"
+        got = [root.display_child(srf) == d]
+        bpy.data.objects.remove(d)
+        got.append(root.display_child(srf) is None)
+        root.rebuild_display(srf)
+        e = root.display_child(srf)
+        got.append(e is not None and e.parent == srf)
+    check("   a surface's display: renamed, deleted, made again", all(got), got)
+
+
+def t_built_names():
+    """What a running tool keeps of the things built from an object (put back at Esc), for a name that JSON writes in another way (v0.473.0:
+    nothing was kept then)."""
+    hi = sys.modules[M + ".history"]
+    c = mk("bn_line", [(0, 12600, 0), (50, 12600, 0)], 1)
+    c.name = "SMOKE_cu_bn_Fl\u00e4che \u00f6"
+    ctx.view_layer.update()
+    pick([c])
+    bpy.ops.surfcore.extrude(direction='Z', distance=20 * k)
+    ext = ctx.view_layer.objects.active
+    b = hi.Built()
+    b.take([c.name])
+    check("What is built from an object with an umlaut in its name is kept while a tool runs", list(b.was) == [ext.name], list(b.was))
+
+
+def t_reported_updates():
+    """The depsgraph handler's short way through many updates (renames.reported) gives what a look at each of them gives, for whatever counts:
+    changed objects, new and renamed ones; a rename and a copy among many are met."""
+    rn = sys.modules[M + ".renames"]
+    for i in range(80):
+        ctx.collection.objects.link(bpy.data.objects.new(f"SMOKE_ru{i}", None))
+    c = mk("ru_line", [(0, 12200, 0), (50, 12200, 0)], 1)
+    pick([c])
+    bpy.ops.surfcore.extrude(direction='Z', distance=20 * k)
+    ext = ctx.view_layer.objects.active
+    ctx.view_layer.update()
+    wrong, many = [], []
+
+    def look(scene, dg):
+        objects, layers, changed = rn.reported(dg)
+        slow = [(u.id.original, u.is_updated_geometry, u.is_updated_transform) for u in dg.updates if isinstance(u.id, bpy.types.Object)]
+        many.append(len(slow))
+        if [x for x in slow if x[1] or x[2]] != changed:
+            wrong.append(("changed", len(slow), len(changed)))
+        lost = [o.name for o, _g, _p in slow if o not in objects and rn._names.get(o.session_uid) != o.name]
+        if lost:
+            wrong.append(("names", lost[:3]))
+    bpy.app.handlers.depsgraph_update_post.insert(0, look)
+    try:
+        c.name = "SMOKE_cu_ru_new"
+        n = bpy.data.objects.new("SMOKE_ru_extra", None)            # (in the same update: every object is reported)
+        ctx.collection.objects.link(n)
+        ctx.view_layer.update()
+        said = json.loads(ext["sc_build"])["curves"]
+        for ob in [c] + [bpy.data.objects[f"SMOKE_ru{i}"] for i in range(70)]:
+            ob.location.z += 3 * k
+        ctx.view_layer.update()
+        bpy.data.objects.remove(n)
+        ctx.view_layer.update()
+    finally:
+        bpy.app.handlers.depsgraph_update_post.remove(look)
+    check("Many updates at once: the same changed, new and renamed objects as one by one", not wrong and max(many) >= 64, (wrong[:4], many))
+    check("   a curve renamed among them: its extrusion has the new name and follows", said == ["SMOKE_cu_ru_new"]
+          and abs(min((ext.matrix_world @ v.co).z for v in root.display_child(ext).data.vertices) - 3 * k) < 1e-6, said)
+
+
+def t_fillet_undo_inputs():
+    """Surfaces that a fillet trims again are written into the undo steps with it: `mark_built` for its inputs. (Without it their trims stayed as they
+    were after an undo and every fillet was built again.) Here: a built fillet and its inputs count as unchanged afterwards."""
+    X = 12400.0
+    a, b = (root.create_cage(n, (1, 1, [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 1.0, 1.0], 2, 2, [tuple(c * k for c in p) for p in P], None), [ctx.collection])
+            for n, P in (("SMOKE_fu_floor", [(x, y, 0) for x in (0, 100) for y in (X, X + 100)]),
+                         ("SMOKE_fu_wall", [(40, y, z) for y in (X, X + 100) for z in (-40, 60)])))
+    for o in (a, b):
+        root.rebuild_display(o)
+    ctx.view_layer.update()
+    pick([a, b])
+    have = {o.name for o in bpy.data.objects}
+    bpy.ops.surfcore.surface_fillet(radius=10 * k)
+    f = next((o for o in bpy.data.objects if o.name not in have and "sc_surface" in o), None)
+    ctx.view_layer.update()
+    if f is None or "sc_trim" not in b:
+        check("Fillet undo: a fillet that trims both", False, f)
+        return
+    runs, orig = [], st._rebuild
+    st._rebuild = lambda o, *x: (runs.append(o.name), orig(o, *x))[1]
+    try:
+        was = b["sc_trim"]
+        a.location.z += 5 * k
+        ctx.view_layer.update()
+        once = list(runs)
+        ctx.view_layer.update()                       # (the inputs are reported again: nothing new)
+        ctx.view_layer.update()
+    finally:
+        st._rebuild = orig
+    check("Fillet undo: moved input, the fillet built once and both trimmed", once == [f.name] == runs and b["sc_trim"] != was, runs)
+    check("   its mark goes with the trims as they are now", f.get(st.BUILT_FROM) == st._mark_of(f, {}) and not st.news([a.name, b.name]),
+          st.news([a.name, b.name]))
+
+
 def t_bevel_straight():
     """Bevel on a straight line or a straight surface edge: refused with that reason, nothing made (v0.473.0: a traceback and a half made object)."""
     edges = sys.modules[M + ".edges"]
@@ -33834,15 +33970,221 @@ def t_chain_freeform_blend():
             after = [bpy.data.objects[n] for n in names if n in bpy.data.objects]
             jg = _a2_joints(after) if len(after) == 2 else None
             rep = [o.get("sc_report", "") for o in after]
+            wide = sorted(float(np.ptp(np.array(st.surface_world(o.name)[6])[:, 0])) / k for o in after)
             check("Freeform Blend Chain Select: both blends follow the moved plates, Query Edit opens them unchanged, G2 goes into both "
-                  "(both G2 to side 1, the joint gap < 1e-6 mm, tangent within 0.005 deg: 0.0021 here, with G2 the row beside the edge stays; built "
-                  "each on its own 0.48 deg)",
-                  _ch_follows(h) and jg is not None and jg[0] == 1 and jg[1] < 1e-6 and jg[2] < 0.005
-                  and all(r.split("   ")[0].endswith("G2 (curv 0.000%)") for r in rep), (h, jg, rep))
+                  "(both G2 to side 1, the joint gap < 1e-6 mm, tangent within 0.07 deg, no CV beside the plates; until v0.476.0 0.0021 deg with CVs "
+                  "190 mm beside them; built each on its own 0.48 deg)",
+                  _ch_follows(h) and jg is not None and jg[0] == 1 and jg[1] < 1e-6 and jg[2] < 0.07 and wide[-1] < 150.001
+                  and all(r.split("   ")[0].endswith("G2 (curv 0.000%)") for r in rep), (h, jg, wide, rep))
     finally:
         _ch_wipe(made)
         for o in [o for o in bpy.data.objects if o.name not in keep]:
             bpy.data.objects.remove(o)
+
+
+def t_chain_freeform_far():
+    """Freeform Blend Chain Select on curved natural runs: no CV thrown away by the joints (v0.476.0: four quarters of a pipe, G1 / G2, 2700 km), closed runs
+    paired rightly whichever quarter is picked; a history without "exact" keeps the old joints. Not compared with Alias."""
+    kn, K, keep = [0.0] * 4 + [1.0] * 4, 4 / 3 * (math.sqrt(2) - 1), {o.name for o in bpy.data.objects}
+
+    def pipe(name, i, r, z0, z1, tilt, wide):
+        c, s = [(1, 0), (0, 1), (-1, 0), (0, -1)][i]
+        X = [(r * (c * x - s * y), r * (s * x + c * y)) for x, y in ((1, 0), (1, K), (K, 1), (0, 1))]
+        o = root.create_cage("SMOKE_cff_" + name, (3, 3, kn, kn, 4, 4, [((x * (1 + wide * w) + 73000) * k, y * (1 + wide * w) * k, (z0 + (z1 - z0) * w + tilt * x) * k)
+                                                                        for x, y in X for w in (0, 1 / 3, 2 / 3, 1)], None), [ctx.collection])
+        root.rebuild_display(o)
+        return o
+    try:
+        A = [pipe(f"a{i}", i, 40, -40, 0, 0.0, 0.2) for i in range(4)]
+        B = [pipe(f"b{i}", i, 30, 60, 100, 0.3, -0.3) for i in range(4)]
+        ctx.view_layer.update()
+        res = {}
+        for other in (0, 2):
+            for la, lb in (("G1", "G1"), ("G1", "G2"), ("G3", "G1")):
+                pick([A[0], B[other]])
+                r, new = _new_surface(bpy.ops.surfcore.blend_surface, edge_a="V1", edge_b="V0", continuity_a=la, continuity_b=lb, chain_select=True)
+                size = max((float(np.ptp(np.array(st.surface_world(o.name)[6]), axis=0).max()) / k for o in new), default=0.0)
+                j = _ch_joints(new)
+                res[other, la, lb] = (len(new), round(size, 2), j[0], round(j[1], 4))
+                last = new
+        check("Freeform Blend Chain Select round two pipes in quarters, G1 / G1, G1 / G2, G3 / G1, either quarter picked: 4 blends no larger than 75 mm, joints "
+              "closed and tangent within 0.1 deg", all(n == 4 and s < 75 and g < 1e-6 and a < 0.1 for n, s, g, a in res.values()), res)
+        old = json.loads(last[0]["sc_sblend"])
+        said = old.pop("exact", None)
+        far = float(np.ptp(np.array(root._sblend_joined(root._sblend_surface(old)[0], old)[6]), axis=0).max()) / k
+        check("Freeform Blend Chain Select: the history says how the joints are made; without it the old exact ones (CVs far away)", said == "SAFE" and far > 1e4, (said, far))
+    finally:
+        for o in [o for o in bpy.data.objects if o.name not in keep]:
+            bpy.data.objects.remove(o)
+
+
+def t_chain_freeform_trims():
+    """Freeform Blend with Chain Select along trim edges: a dome in two patches (joint at y 100) cut along one wave over both, against two
+    natural edges, against another cut dome, natural and trim edges mixed on one side, a round hole over both patches against a pipe in
+    two halves (closed), a side with a crease at the joint, uneven sides. Measured on the surfaces themselves; not compared with Alias."""
+    te, ed, srf, trim, edge_of, picks, _tool, meets = _te_tools()
+    keep, OX = {o.name for o in bpy.data.objects}, 71000.0
+    op = bpy.ops.surfcore.blend_surface
+    dome = lambda x, y: 60 * x * (200 - x) / 40000 + 40 * (y / 200) ** 2 - 25 * x * y / 40000
+
+    def patch(name, f, x0, x1, y0, y1, at=0.0):
+        """f(x, y) = z over x0 .. x1, y0 .. y1 (mm), the part at y + at."""
+        return srf("ct_" + name, lambda u, v: (x0 + (x1 - x0) * u, y0 + (y1 - y0) * v + OX, f(x0 + (x1 - x0) * u, y0 + (y1 - y0) * v)))
+
+    def cut(ob, f, keep_at):
+        trim(ob, lambda t: (f(t)[0], f(t)[1] + OX, 300), (keep_at[0], keep_at[1] + OX, 0))
+        return edge_of(ob)
+
+    def run(*sides, **kw):
+        picks(*sides)
+        r, new = _new_surface(op, **{"chain_select": True, **kw})
+        ed.set_picked(ctx.scene, [])
+        return r, new
+
+    def held(new):
+        """The largest distance (mm) and angle (degrees) of the blends to what they start and end on."""
+        g = a = 0.0
+        for o in new:
+            l = json.loads(o["sc_sblend"])
+            for n, e, s in ((l["a"], l["edge_a"], "V0"), (l["b"], l["edge_b"], "V1")):
+                m = meets(bpy.data.objects[n], e, o, s)
+                g, a = max(g, m[0]), max(a, m[1])
+        return g, a
+
+    def wipe_new():
+        for o in [o for o in bpy.data.objects if o.name not in keep]:
+            bpy.data.objects.remove(o)
+    try:
+        wave = lambda t: (120 + 8 * math.sin(4 * t) + 10 * t, -20 + 240 * t)
+        A1, A2 = patch("a1", dome, 0, 200, 0, 100), patch("a2", dome, 0, 200, 100, 200)
+        ea, ea2 = cut(A1, wave, (5, 50)), cut(A2, wave, (5, 150))
+        far = lambda x, y: 70 - 0.1 * (x - 200) + 0.0004 * (y - 100) ** 2
+        B1, B2 = patch("b1", far, 200, 260, 0, 100), patch("b2", far, 200, 260, 100, 200)
+        ctx.view_layer.update()
+        for g in ("G1", "G2"):
+            r, new = run((A1, ea), (B1, "U0"), continuity_a=g, continuity_b=g)
+            j, h = _ch_joints(new) if new else None, held(new)
+            check(f"Freeform Blend Chain Select, {g}: two trim edges cut by one wave against two natural edges: two blends, one joint, gap < 1e-6 mm, "
+                  "tangent within 0.06 deg (the two trim edges' own rows are so far apart), each within 0.01 mm and 0.1 deg of the surfaces", len(new) == 2 and j[2:] == (1, 2) and j[0] < 1e-6
+                  and j[1] < 0.06 and h[0] < 0.01 and h[1] < 0.1, (r, len(new), j, h, [o["sc_report"] for o in new]))
+            print("   ", g, j, h)
+            if g == "G1":
+                h = _ch_history(new, [A1, A2, B1, B2], tangent_a=1.3)
+                j = _ch_joints(new)
+                check("Freeform Blend Chain Select on trim edges: both blends follow the moved surfaces, Query Edit opens them unchanged, a new shape goes "
+                      "into both, the joint stays exact", _ch_follows(h) and j[0] < 1e-6 and j[1] < 0.06, (h, j))
+                wave2 = lambda t: (wave(t)[0] - 10, wave(t)[1])
+                trim(A1, lambda t: (wave2(t)[0] + 5, wave2(t)[1] + OX, 300), (10, 50 + OX, 0))
+                trim(A2, lambda t: (wave2(t)[0] + 5, wave2(t)[1] + OX, 300), (10, 150 + OX, 0))
+                j = _ch_joints(new)
+                m = [meets(a, edge_of(a), o, "V0")[:2] for a, o in zip((A1, A2), sorted(new, key=lambda o: st.surface_world(o.name)[6][0][1]))]
+                check("Freeform Blend Chain Select on trim edges: trimmed again 10 mm further in, both blends go to the new edges, the joint stays exact",
+                      j[0] < 1e-6 and j[1] < 0.06 and all(a < 0.01 and b < 0.1 for a, b in m), (j, m, [o["sc_report"] for o in new]))
+                ea, ea2 = edge_of(A1), edge_of(A2)
+            for o in new:
+                o.hide_set(True)
+        r, one = run((A1, ea), (B1, "U0"), chain_select=False)
+        check("Freeform Blend from a trim edge without Chain Select: one blend, no joint in its history", len(one) == 1 and "joint" not in json.loads(one[0]["sc_sblend"]), len(one))
+        for o in one:
+            o.hide_set(True)
+        r, new = run((B2, "U0"), (A2, ea2))
+        j = _ch_joints(new)
+        check("Freeform Blend Chain Select: the other pair picked, the natural edge first: two blends meeting as exactly", len(new) == 2 and j[2] == 1
+              and j[0] < 1e-6 and j[1] < 0.06 and held(new)[1] < 0.1, (r, j, held(new)))
+        # uneven sides: the wall goes on in a third patch
+        for o in new:
+            o.hide_set(True)
+        B3 = patch("b3", far, 200, 260, 200, 300)
+        B3.location.x += 5 * k                  # (as _ch_history moved the others)
+        ctx.view_layer.update()
+        r, new = run((A1, ea), (B1, "U0"))
+        check("Freeform Blend Chain Select: a side of 2 trim edges and one of 3 natural edges refused, nothing built", r == {'CANCELLED'} and not new, (r, len(new)))
+        bpy.data.objects.remove(B3)
+        wipe_new()
+        # side 1 a trim edge that runs on tangent into a whole natural edge, side 2 two trim edges
+        flat = lambda x, y: 0.001 * x * x
+        turn = lambda t: (100 - 25 * (1 - (110 * t - 5) / 100) ** 3 if 110 * t - 5 < 100 else 100, 110 * t - 5)
+        C1 = patch("c1", flat, 0, 140, 0, 100)
+        patch("c2", flat, 0, 100, 100, 200)
+        ec = cut(C1, turn, (5, 50))
+        D1, D2 = patch("d1", far, 150, 260, 0, 100), patch("d2", far, 150, 260, 100, 200)
+        back = lambda t: (180 + 10 * math.sin(3 * t), -20 + 240 * t)
+        ed1, _e = cut(D1, back, (250, 50)), cut(D2, back, (250, 150))
+        ctx.view_layer.update()
+        r, new = run((C1, ec), (D1, ed1))
+        j, h = _ch_joints(new) if new else None, held(new)
+        kinds = sorted(te.is_trim(json.loads(o["sc_sblend"])[x]) for o in new for x in ("edge_a", "edge_b"))
+        check("Freeform Blend Chain Select: a trim edge going on into a natural edge against two trim edges: two blends, the joint exact",
+              len(new) == 2 and kinds == [False, True, True, True] and j[2:] == (1, 2) and j[0] < 1e-6 and j[1] < 0.06 and h[0] < 0.01 and h[1] < 0.1, (r, kinds, j, h))
+        print("   mixed", j, h)
+        wipe_new()
+        # closed: a round hole over two patches, a pipe in two halves above it
+        E1, E2 = patch("e1", dome, 0, 200, 0, 100), patch("e2", dome, 0, 200, 100, 200)
+        ring = lambda t: (100 + 40 * math.cos(2 * math.pi * t), 100 + 40 * math.sin(2 * math.pi * t))
+        ex, _e = cut(E1, ring, (5, 50)), cut(E2, ring, (5, 150))
+        q = [(1, 0, 1.0), (1, 1, math.sqrt(0.5)), (0, 1, 1.0), (-1, 1, math.sqrt(0.5)), (-1, 0, 1.0)]
+        for i, sg in enumerate((1, -1)):
+            P = [(100 + 20 * sg * x, OX + 100 + 20 * sg * y, z) for x, y, _w in q for z in (110, 160)]
+            o = root.create_cage(f"SMOKE_te_ct_p{i}", (2, 1, [0, 0, 0, 1, 1, 2, 2, 2], [0, 0, 1, 1], 5, 2, [tuple(c * k for c in p) for p in P],
+                                                      [w for _x, _y, w in q for _ in range(2)]), [ctx.collection])
+            root.rebuild_display(o)
+        ctx.view_layer.update()
+        res = {}
+        for i in (0, 1):                        # (either half of the pipe picked: the same pairs)
+            r, new = run((E1, ex), (bpy.data.objects[f"SMOKE_te_ct_p{i}"], "V0"))
+            j, h = _ch_joints(new) if new else None, held(new)
+            res[i] = np.sort(np.concatenate([np.array(st.surface_world(o.name)[6]) / k for o in new]), axis=0) if new else None
+            check(f"Freeform Blend Chain Select, closed: a round hole over two patches against a pipe in two halves (half {i} picked): two blends, two "
+                  "joints without gap, tangent", len(new) == 2 and j[2:] == (2, 0) and j[0] < 1e-6 and j[1] < 0.06 and h[0] < 0.01 and h[1] < 0.1, (r, j, h))
+            print("   closed", j, h)
+            for o in new:
+                o.hide_set(True)
+        same = float(np.abs(res[0] - res[1]).max()) if all(x is not None and len(x) == len(res[0]) for x in res.values()) else None
+        check("Freeform Blend Chain Select, closed: the same surfaces whichever half was picked", same is not None and same < 1e-6, same)
+        wipe_new()
+        # the surfaces of side 1 meet in a crease (20 degrees) while their edges go on into each other
+        F1 = patch("f1", lambda x, y: 0.0, 0, 200, 0, 100)
+        F2 = patch("f2", lambda x, y: (100 - x) * math.tan(math.radians(20)), 0, 200, 100, 200)
+        F3 = patch("f3", lambda x, y: (100 - x) * math.tan(math.radians(20)) * (y - 100) / 100, 0, 200, 100, 200)       # (twisted instead)
+        F3.hide_set(True)
+        straight = lambda t: (100, -20 + 240 * t)
+        for ob, y in ((F1, 50), (F2, 150), (F3, 150)):
+            trim(ob, lambda t: (straight(t)[0], straight(t)[1] + OX, 300), (5, y + OX, 0))
+        ef, _e = (max(te.edges_of(ob), key=lambda e, ob=ob: te.points(ob.name, e, 3)[1][0]) for ob in (F1, F2))        # (along an isoparm)
+        G1_, G2_ = patch("g1", far, 200, 260, 0, 100), patch("g2", far, 200, 260, 100, 200)
+        ctx.view_layer.update()
+        r, new = run((F1, ef), (G1_, "U0"))
+        h = held(new)
+        said = [json.loads(o["sc_sblend"]) for o in new]
+        alone = [run(*x, chain_select=False)[1] for x in (((F1, ef), (G1_, "U0")), ((F2, _e), (G2_, "U0")))]
+        by = lambda obs: {json.loads(o["sc_sblend"])["a"]: np.array(st.surface_world(o.name)[6]) / k for o in obs}
+        x, y = by(new), by(sum(alone, []))
+        d = max(float(np.abs(x[n] - y[n]).max()) if x[n].shape == y[n].shape else 1e9 for n in y)
+        print("   crease", h, held(sum(alone, [])), d)
+        check("Freeform Blend Chain Select: side 1's edges in line, its surfaces at 20 degrees to each other: two blends as each pair alone, the "
+              "joint left as it is", len(new) == 2 and not any("joint" in l for l in said) and d < 1e-9, (r, h, d))
+        F2.hide_set(True)
+        F3.hide_set(False)
+        for o in new + sum(alone, []):
+            o.hide_set(True)
+        ctx.view_layer.update()
+        r, new = run((F1, ef), (G1_, "U0"))
+        j, h = _ch_joints(new), held(new)
+        check("Freeform Blend Chain Select: the second surface of side 1 twisted by 20 degrees over its length (tangent at the joint): the joint closed "
+              "(gap < 1e-6 mm; 1.1 degrees are left between the two blends, which the tool says), each blend within 0.1 deg of its surfaces",
+              len(new) == 2 and j[2:] == (1, 2) and j[0] < 1e-6 and j[1] < 1.2 and h[1] < 0.11, (r, j, h))
+        print("   twisted", j, h)
+        F2.hide_set(False)
+        F3.hide_set(True)
+        for o in new:
+            o.hide_set(True)
+        ctx.view_layer.update()
+        # both edges in one run
+        r, new = run((F1, ef), (F2, _e))
+        check("Freeform Blend Chain Select: two edges of the same run refused, nothing built", r == {'CANCELLED'} and not new, (r, len(new)))
+    finally:
+        ed.set_picked(ctx.scene, [])
+        wipe_new()
 
 
 def t_tube_curved_alias():
@@ -45929,6 +46271,104 @@ def t_fit_curve_options():
                 bpy.data.objects.remove(o, do_unlink=True)
 
 
+def t_fit_curve_manipulators():
+    """Fit Curve's arrows in the view (Alias' help: dragged, only that part of the target is fitted; the fit and its largest deviation
+    follow), without a window (curveman.py on meshman.py's steps)."""
+    from importlib import import_module
+    mm_, cm, hi = (import_module(M + n) for n in (".meshman", ".curveman", ".history"))
+    LK = sys.modules[M + ".diagnose"].LOC_KEY
+    keep, before = dict(mm_._state), {o.name for o in bpy.data.objects}
+    px = lambda view, p: mm_.to_px(*view, [np.asarray(p, dtype=float)])[0][0]
+    try:
+        A = mk("fitman_src", [(620, 420, 0), (680, 500, 0), (740, 420, 0), (800, 500, 0), (860, 420, 0), (900, 480, 0)])
+        seen = {o.name for o in bpy.data.objects}
+        pick([A])
+        bpy.ops.surfcore.curve_fit('EXEC_DEFAULT', curve_name="SMOKE_fitman", degree=4)
+        new = [o for o in bpy.data.objects if o.name not in seen]
+        c, loc = next(o for o in new if "sc_curve" in o), next(o for o in new if LK in o)
+        ok = [mm_.has_manips(c), not mm_.has_manips(A), mm_.load(c.name)]
+        view = _manip_view((760, 460, 1000), (760, 460, 0), half=180.0)
+        src, info = ce.world(A), []
+        at = lambda f: np.array(sc.curve_eval(src, 3.0 * f, 0)[0])       # (knots 0 .. 3)
+        mo = lambda: mm_._state["model"]
+
+        def far(crv, r):
+            """The largest distance of the target's part r from the curve (mm), at 20001 points."""
+            return max(float(np.linalg.norm(np.array(sc.curve_closest(crv, tuple(map(float, p)))[1]) - p)) for p in map(at, np.linspace(*r, 20001))) / k
+
+        def state():
+            """(range, the fit's ends off the target's points mm, its knots' range, the locator's max, the measured one)"""
+            r, w = json.loads(c["sc_build"])["range"], ce.world(c)
+            e = max(float(np.linalg.norm(np.array(w[2][i]) - at(f))) for i, f in zip((0, -1), r)) / k
+            return r, e, ce._domain(w), json.loads(loc[LK])["value"]["max"], far(w, r)
+        heads = lambda: sum(q[0] == "head" for q in mo().picture(*view, None, ""))
+        n_heads = [heads()]
+        info.append(state())
+        tail, tip = mo().arrows(*view)[0]
+        a, b = px(view, 0.5 * (tail + tip)), px(view, at(0.25))
+        mm_.step(ctx, 'LEFTMOUSE', 'PRESS', tuple(a), *view)
+        mm_.step(ctx, 'MOUSEMOVE', 'NOTHING', tuple(b), *view)
+        m = mo()                                                # while the button is held: the new fit and its deviation, the curve itself unchanged
+        r = tuple(m.r)
+        live = (m.new is not None and float(np.abs(np.subtract(m.new[2], ce.fit_from_curves([A], 4, 1, r)[0][2])).max()) / k, m.far[2] / k, far(m.new, r),
+                state()[0], cm.redrawn(json.loads(loc[LK])), [q[2] for q in m.picture(*view, None, "") if q[0] == "text"])
+        mm_.step(ctx, 'LEFTMOUSE', 'RELEASE', tuple(b), *view)
+        info.append(state())
+        n_heads.append(heads())
+        tail, tip = mo().arrows(*view)[1]
+        _manip_drag(mm_, view, px(view, 0.5 * (tail + tip)), px(view, at(0.8)))
+        info.append(state())
+        n_heads.append(heads())
+        want = ce.fit_from_curves([A], 4, 1, tuple(info[2][0]))[0]
+        same = float(np.abs(np.subtract(want[2], ce.world(c)[2])).max()) / k
+        tail, tip = mo().arrows(*view)[1]                       # Esc while dragging: as before
+        a = px(view, 0.5 * (tail + tip))
+        mm_.step(ctx, 'LEFTMOUSE', 'PRESS', tuple(a), *view)
+        mm_.step(ctx, 'MOUSEMOVE', 'NOTHING', tuple(px(view, at(0.5))), *view)
+        mid = mo().r[1]
+        mm_.step(ctx, 'ESC', 'PRESS', tuple(a), *view)
+        esc = (mid, state()[0] == info[2][0] and mo().r == info[2][0] and mo().new is None and not cm.redrawn(json.loads(loc[LK])))
+        tail, tip = mo().arrows(*view)[1]                       # back past the target's end: its very end, a single arrowhead again
+        _manip_drag(mm_, view, px(view, 0.5 * (tail + tip)), px(view, at(1.0) + (20 * k, 20 * k, 0)))
+        info.append(state())
+        n_heads.append(heads())
+        A.location.z += 5 * k                                   # history: the part that was dragged follows, the locator too
+        ctx.view_layer.update()
+        src = ce.world(A)
+        info.append(state())
+        ok += [mm_.follow(ctx)]
+        r = [x[0] for x in info]
+        check("Fit Curve's arrows: dragged along the target they set Start and End (0.25, 0.8, back to 1), the fit ends there, its knots over that part; the same "
+              "as with these options; Esc takes a drag back; it follows the target",
+              all(ok) and r[0] == [0, 1] and np.allclose(r[1], (0.25, 1), atol=4e-3) and np.allclose(r[2], (r[1][0], 0.8), atol=4e-3) and r[3] == [r[1][0], 1.0]
+              and r[4] == r[3] and max(x[1] for x in info) < 1e-6 and all(np.allclose(x[2], (3 * x[0][0], 3 * x[0][1]), atol=1e-9) for x in info)
+              and same < 1e-6 and esc[0] < 0.6 and esc[1], (ok, info, same, esc))
+        check("Fit Curve's Deviation while an arrow is dragged: the new fit and its largest distance shown (the curve itself changes at the end), the locator "
+              "then measures the dragged part; one arrowhead at the target's ends, two elsewhere",
+              live[0] is not False and live[0] < 1e-6 and abs(live[1] - live[2]) < 0.002 and live[3] == [0, 1] and live[4] and len(live[5]) == 1
+              and all(abs(x[3] - x[4]) < 0.01 for x in info) and n_heads == [2, 3, 4, 3], (live, info, n_heads))
+        mm_.stop()
+        opened = hi.reopen(ctx, c)
+        F = [o for o in bpy.data.objects if o.name.startswith("SMOKE_fitman") and "sc_build" in o]
+        check("Fit Curve: Query Edit opens a dragged fit with its Start and End", opened and len(F) == 1 and np.allclose(state()[0], r[4], atol=1e-6)
+              and mm_.has_manips(F[0]), (opened, len(F), state()))
+        seen = {o.name for o in bpy.data.objects}
+        B = mk("fitman_src2", [(620, 620, 0), (680, 700, 0), (740, 620, 0), (800, 700, 0)])
+        pick([A, B])
+        bpy.ops.surfcore.curve_fit('EXEC_DEFAULT', curve_name="SMOKE_fitman2")
+        two = [o for o in bpy.data.objects if o.name not in seen and "sc_build" in o]
+        pick([A])
+        bpy.ops.surfcore.curve_fit('EXEC_DEFAULT', curve_name="SMOKE_fitman3", history=False)
+        no = [o for o in bpy.data.objects if o.name.startswith("SMOKE_fitman3") and "sc_curve" in o]
+        check("Fit Curve: no arrows on two curves fitted in one run, nor without history", len(two) == 2 and len(no) == 1 and not any(map(mm_.has_manips, two + no)),
+              (len(two), len(no)))
+    finally:
+        mm_.stop()
+        mm_._state.update(keep)
+        for o in [o for o in bpy.data.objects if o.name not in before]:
+            bpy.data.objects.remove(o, do_unlink=True)
+
+
 G2_OFFSET_BLENDS = {'10': [[100.0, -5.0], [100.174975, -5.0], [100.34995, -5.0], [100.523608, -4.984807], [100.695924, -4.954423], [100.868241, -4.924039]], '20': [[100.0, -5.0], [100.352573, -5.0], [100.705145, -5.0], [101.047481, -4.939637], [101.378791, -4.81905], [101.710101, -4.698463]], '30': [[100.0, -5.0], [100.535276, -5.0], [101.070552, -5.0], [101.572874, -4.865403], [102.036437, -4.597765], [102.5, -4.330127]], '45': [[100.0, -5.0], [100.823627, -5.0], [101.647254, -5.0], [102.37075, -4.700318], [102.953142, -4.117926], [103.535534, -3.535534]], '60': [[100.0, -5.0], [101.133975, -5.0], [102.267949, -5.0], [103.196152, -4.464102], [103.76314, -3.482051], [104.330127, -2.5]], '75': [[100.0, -5.0], [101.46912, -5.0], [102.93824, -5.0], [104.069157, -4.132217], [104.449393, -2.713156], [104.829629, -1.294095]], '90': [[100.0, -5.0], [101.828427, -5.0], [103.656854, -5.0], [105.0, -3.656854], [105.0, -1.828427], [105.0, 0.0]], '105': [[100.0, -5.0], [102.207488, -5.0], [104.414975, -5.0], [105.972309, -2.970443], [105.400969, -0.838174], [104.829629, 1.294095]], '120': [[100.0, -5.0], [102.598076, -5.0], [105.196152, -5.0], [106.928203, -2.0], [105.629165, 0.25], [104.330127, 2.5]], '135': [[100.0, -5.0], [102.988411, -5.0], [105.976823, -5.0], [107.761786, -0.690718], [105.64866, 1.422408], [103.535534, 3.535534]], '150': [[100.0, -5.0], [103.363703, -5.0], [106.727407, -5.0], [108.326105, 0.966424], [105.413053, 2.648275], [102.5, 4.330127]], '160': [[100.0, -5.0], [103.597211, -5.0], [107.194422, -5.0], [108.470646, 2.237826], [105.090373, 3.468145], [101.710101, 4.698463]], '170': [[100.0, -5.0], [103.811131, -5.0], [107.622261, -5.0], [108.374703, 3.600447], [104.621472, 4.262243], [100.868241, 4.924039]]}
 G2_CURVED = [[101.436739, -4.789131], [102.790562, -4.361614], [104.131817, -3.896167], [105.0, -2.859792], [105.0, -1.429896], [105.0, 0.0]]
 
@@ -54404,6 +54844,8 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Chain Select Planar Surface", t_chain_planar),
     ("Chain Select Profile", t_chain_profile),
     ("Chain Select Freeform Blend", t_chain_freeform_blend),
+    ("Freeform Blend chain, far CVs", t_chain_freeform_far),
+    ("Chain Select Freeform Blend, trim edges", t_chain_freeform_trims),
     ("Tube Flange Parting Range Alias", t_tube_flange_parting_range_alias),
     ("Flange Variable", t_flange_variable),
     ("Tube Flange Alias", t_tube_flange_alias),
@@ -54854,6 +55296,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Fit Curve several", t_fit_curve_several),
     ("Fit Curve history", t_fit_curve_history),
     ("Fit Curve options", t_fit_curve_options),
+    ("Fit Curve manipulators", t_fit_curve_manipulators),
     ("Text font", t_text_font),
     ("Offset Alias exact", t_offset_alias_exact),
     ("Offset chain Alias", t_offset_chain_alias),
@@ -54931,6 +55374,10 @@ for name, fn in (               # (one check a line: lines of several working co
     ("History follows", t_history_follows),
     ("Join tiny curves", t_join_tiny),
     ("History middle", t_history_middle),
+    ("Name table", t_name_table),
+    ("Many updates", t_reported_updates),
+    ("Built names", t_built_names),
+    ("Fillet undo, inputs", t_fillet_undo_inputs),
     ("Bevel straight", t_bevel_straight),
     ("Told in mm", t_told_in_mm),
     ("Accelerated round edge", t_accelerated_round_edge),

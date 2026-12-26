@@ -16,7 +16,7 @@ import json
 import math
 
 import blf
-from .nametable import objects_by_name
+from .nametable import object_named, objects_by_name
 import bpy
 import gpu
 import numpy as np
@@ -326,7 +326,7 @@ def record_of(ob):
             spec = json.loads(ob.get(BUILD_KEY, "{}"))
         except (TypeError, ValueError):
             return None, None
-        of = bpy.data.objects.get(spec["surfaces"][0]) if spec.get("tool") == "COPYSURF" else None
+        of = object_named(spec["surfaces"][0]) if spec.get("tool") == "COPYSURF" else None
         if of is None or TOOL_KEY not in of:
             return None, None
     rec = json.loads(of[TOOL_KEY])
@@ -361,23 +361,23 @@ def update_trim_history(name):
             continue
         if held(ob):                                    # (Suspend Selected)
             continue
-        gone = [n for n in [p[0] for p in h["proj"]] + h["isect"] + h["cos"] if bpy.data.objects.get(n) is None]
+        gone = [n for n in [p[0] for p in h["proj"]] + h["isect"] + h["cos"] if object_named(n) is None]
         if gone:                                        # a deleted curve: without it the trims it made would be lost
             ob[REPORT_KEY] = f"History: input {gone[0]} is missing"
             continue
         S = sworld(ob)
         curves = []
         for src, d in h["proj"]:
-            o = bpy.data.objects.get(src)
+            o = object_named(src)
             if o is not None:
                 curves += project_pieces(world(o), S, tuple(d) if d else None,
                                          limit=tuple(h["limit"]) if h.get("limit") else None)
         for src in h["isect"]:
-            o = bpy.data.objects.get(src)
+            o = object_named(src)
             if o is not None:
                 curves += intersection_lines(S, sworld(o))
         for src in h["cos"]:
-            o = bpy.data.objects.get(src)
+            o = object_named(src)
             if o is not None:
                 curves.append([tuple(p) for p in cos_uv(o, ob)])
         loops = h["before"] or [natural_loop(S)]
@@ -399,7 +399,7 @@ def update_trim_history(name):
 
 
 def _delete_surface(name):
-    o = bpy.data.objects.get(name)
+    o = object_named(name)
     if o is None:
         return
     me = o.data
@@ -414,7 +414,7 @@ def _show_cvs(names):
     """Alias shows the converted surface with its CVs (Controls ON)."""
     from . import set_controls
     for n in names:
-        o = bpy.data.objects.get(n)
+        o = object_named(n)
         if o is not None:
             try:
                 set_controls(o, True)
@@ -541,9 +541,9 @@ class TrimSession:
         st = settings(context)
         for n, v in rec["options"].items():
             setattr(st, n, to_units(v, context.scene) if n.endswith("_distance") else v)
-        st.picked_vector_object = bpy.data.objects.get(rec.get("vector_object") or "")
+        st.picked_vector_object = object_named(rec.get("vector_object") or "")
         st.trim_type = rec["selectors"][-1][1]
-        pieces = [o for o in (bpy.data.objects.get(n) for n in rec["pieces"]) if o is not None]
+        pieces = [o for o in (object_named(n) for n in rec["pieces"]) if o is not None]
         self.opened = {"ob": of.name, "pieces": [o.name for o in pieces], "hidden": {o.name: o.hide_get() for o in pieces},
                        "keys": {o.name: {k: o.get(k) for k in (TRIM_KEY, STAGES_KEY, STAGE_COS_KEY, HISTORY_KEY, TOOL_KEY)} for o in [of, *pieces]}}
         self.own = bool(json.loads(of.get(HISTORY_KEY, "{}")).get("own"))
@@ -586,7 +586,7 @@ class TrimSession:
             if n in bpy.data.objects:
                 bpy.data.objects[n][USED_KEY] = True
         for name, keys in was["keys"].items():
-            o = bpy.data.objects.get(name)
+            o = object_named(name)
             if o is None:
                 continue
             for k, v in keys.items():
@@ -663,7 +663,7 @@ class TrimSession:
         c = {"label": cob.name, "obj": cob.name, "kind": "PROJ", "src": cob.name,
              "dir": _view_dir(context, rv3d) if self.opt(context, "vector") == "VIEW" else None, "per": {}}
         for name in self.surfs:
-            ob = bpy.data.objects.get(name)
+            ob = object_named(name)
             if ob is not None:
                 self._project_one(context, c, ob)
         if not c["per"]:
@@ -692,7 +692,7 @@ class TrimSession:
     def _project_one(self, context, c, ob):
         from .curveedit import world
         from .surfedit import sworld
-        src = bpy.data.objects.get(c["src"])
+        src = object_named(c["src"])
         if src is None:
             return
         lim = None
@@ -710,7 +710,7 @@ class TrimSession:
             return False
         c = {"label": other.name, "obj": None, "kind": "ISECT", "src": other.name, "dir": None, "per": {}}
         for name in self.surfs:
-            ob = bpy.data.objects.get(name)
+            ob = object_named(name)
             if ob is not None:
                 self._intersect_one(c, ob)
         if not c["per"]:
@@ -722,7 +722,7 @@ class TrimSession:
 
     def _intersect_one(self, c, ob):
         from .surfedit import intersection_lines, sworld
-        other = bpy.data.objects.get(c["src"])
+        other = object_named(c["src"])
         if other is None:
             return
         pieces = intersection_lines(sworld(ob), sworld(other))
@@ -743,7 +743,7 @@ class TrimSession:
                 if self.opt(context, "vector") == "VIEW" and not c.get("dir"):
                     c["dir"] = _view_dir(context)
                 for name in self.surfs:
-                    ob = bpy.data.objects.get(name)
+                    ob = object_named(name)
                     if ob is not None:
                         self._project_one(context, c, ob)
         self.curves = [c for c in self.curves if c["per"]]
@@ -783,7 +783,7 @@ class TrimSession:
     def regions(self, context, name):
         from .surfedit import current_loops, domain, sworld
         if name not in self._regions:
-            ob = bpy.data.objects.get(name)
+            ob = object_named(name)
             curves = [p for c in self.curves for p in c["per"].get(name, [])]
             ext = 0.5 if self.opt(context, "extend") else 0.01
             self._regions[name] = tr.Regions(current_loops(ob), curves, domain(sworld(ob)), ext)
@@ -804,7 +804,7 @@ class TrimSession:
                           [list(s) for s in self.selectors])}
         trimmed, made = 0, []
         for name in self.surfs:
-            ob = bpy.data.objects.get(name)
+            ob = object_named(name)
             sels = [(s[1], mode or s[2]) for s in self.selectors if s[0] == name]
             if ob is None or not sels:
                 continue
@@ -849,7 +849,7 @@ class TrimSession:
                     pieces.append(o.name)
                     continue
                 k = 1
-                while bpy.data.objects.get(f"{name}#{k}_trimdivide") is not None:
+                while object_named(f"{name}#{k}_trimdivide") is not None:
                     k += 1
                 new = new_surface(context, f"{name}#{k}_trimdivide", S, like=ob,
                                   loops=[[list(map(float, p)) for p in lp] for lp in loops])
@@ -865,7 +865,7 @@ class TrimSession:
             stage_cos = []
             for c in self.curves:
                 if c["kind"] == "COS" and name in c["per"]:
-                    cob = bpy.data.objects.get(c["obj"])
+                    cob = object_named(c["obj"])
                     if cob is not None and not cob.get(USED_KEY):
                         cob[USED_KEY] = True
                         snap["used"].append(cob.name)
@@ -987,7 +987,7 @@ class TrimSession:
         st.cv_type = mode
         done = False
         for name in list(self.surfs):
-            ob = bpy.data.objects.get(name)
+            ob = object_named(name)
             sels = [s[1] for s in self.selectors if s[0] == name]
             if ob is None or not sels:
                 continue
@@ -1042,7 +1042,7 @@ class TrimSession:
         lc = self.last_convert
         if lc is None:
             return False
-        ob = bpy.data.objects.get(lc["orig"])
+        ob = object_named(lc["orig"])
         if ob is None:
             return False
         for nm in lc["made"]:
@@ -1067,7 +1067,7 @@ class TrimSession:
             for nm in snap["made"]:
                 _delete_surface(nm)
             for nm in snap["hidden"]:
-                o = bpy.data.objects.get(nm)
+                o = object_named(nm)
                 if o is not None:
                     hide_object(o, False)
                 if nm in self.pending_delete:
@@ -1092,7 +1092,7 @@ class TrimSession:
             self.done = max(0, self.done - 1)
             return self.open(context, ob)
         for name in snap["new"]:
-            o = bpy.data.objects.get(name)
+            o = object_named(name)
             if o is not None:
                 me = o.data
                 for d in list(o.children):
@@ -1102,7 +1102,7 @@ class TrimSession:
                     bpy.data.meshes.remove(me)
         for name, rec in snap["trims"].items():
             before, stages = rec[0], rec[1]
-            ob = bpy.data.objects.get(name)
+            ob = object_named(name)
             if ob is None:
                 continue
             if len(rec) > 2:
@@ -1127,11 +1127,11 @@ class TrimSession:
             rebuild_display(ob)
             trim_followers(name)
         for name in snap["used"]:
-            o = bpy.data.objects.get(name)
+            o = object_named(name)
             if o is not None and USED_KEY in o:
                 del o[USED_KEY]
         for name, hv in snap.get("hist", {}).items():
-            o = bpy.data.objects.get(name)
+            o = object_named(name)
             if o is None:
                 continue
             if hv is None:
@@ -1159,7 +1159,7 @@ class TrimSession:
         bounds, curves, ok, bad = [], [], [], []
         st = settings(context)
         for name in self.surfs:
-            ob = bpy.data.objects.get(name)
+            ob = object_named(name)
             if ob is None:
                 continue
             S = sworld(ob)
@@ -1190,7 +1190,7 @@ class TrimSession:
         tris = []
         for name in self.surfs:
             sels = [s for s in self.selectors if s[0] == name]
-            ob = bpy.data.objects.get(name)
+            ob = object_named(name)
             if ob is None or not sels:
                 continue
             R = self.regions(context, name)
@@ -1231,7 +1231,7 @@ class TrimSession:
         sc = _sc()
         out = []
         for name, (u, v), t in self.selectors:
-            ob = bpy.data.objects.get(name)
+            ob = object_named(name)
             if ob is None:
                 out.append(None)
                 continue
@@ -1480,7 +1480,7 @@ class SURFCORE_OT_trim(bpy.types.Operator):
         for o in context.selected_objects:
             o.select_set(False)
         remember_selection(context.view_layer)
-        if self.sc_reopen and not self.session.open(context, bpy.data.objects.get(self.sc_reopen)):
+        if self.sc_reopen and not self.session.open(context, object_named(self.sc_reopen)):
             self.report({'WARNING'}, f"Trim Surface: {self.sc_reopen}: {self.session.message or 'it was trimmed again since'}")
             return {'CANCELLED'}
         try:
@@ -1552,7 +1552,7 @@ class SURFCORE_OT_trim(bpy.types.Operator):
         o, d = self._ray(region, mouse)
         dg = context.evaluated_depsgraph_get()
         best = None
-        obs = [bpy.data.objects.get(n) for n in only] if only is not None else _surface_objects(context)
+        obs = [object_named(n) for n in only] if only is not None else _surface_objects(context)
         from .borders import border_hits, choose_border, has_border_modifier, ray_cast_display
         for ob in obs:
             disp = display_child(ob) if ob is not None else None
@@ -1626,7 +1626,7 @@ class SURFCORE_OT_trim(bpy.types.Operator):
         best = None
         for i, c in enumerate(self.session.curves):
             for name, pieces in c["per"].items():
-                ob = bpy.data.objects.get(name)
+                ob = object_named(name)
                 if ob is None:
                     continue
                 S = sworld(ob)
@@ -1800,7 +1800,7 @@ class SURFCORE_OT_trim(bpy.types.Operator):
         rv3d = self._rv3d()
         from .surfedit import sworld
         for name in s.surfs:
-            ob = bpy.data.objects.get(name)
+            ob = object_named(name)
             if ob is None:
                 continue
             S = sworld(ob)

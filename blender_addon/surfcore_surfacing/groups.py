@@ -85,7 +85,8 @@ def delete_null_nodes(scene, only=None):
     these objects (names). Returns how many."""
     n = 0
     while True:
-        empty = [o for o in scene.objects if o.get(GROUP_KEY) and not o.children
+        full = {o.parent for o in bpy.data.objects.values()}
+        empty = [o for o in scene.objects if o.get(GROUP_KEY) and o not in full
                  and (only is None or o.name in only)]
         if not empty:
             return n

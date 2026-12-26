@@ -281,7 +281,7 @@ def _near_on_screen(objects, region, rv3d, m, radius):
 
     def most(h):                                    # the largest value of the plane h over each box
         return mid @ h[:3] + half @ np.abs(h[:3]) + h[3]
-    behind = -most(-P[3]) <= 1e-9
+    behind = (-most(-P[3]) <= 1e-9) & (most(P[3]) >= 0.0)        # partly: nothing is drawn of what is wholly behind
     inside = np.ones(len(mid), bool)
     for row, size, at in ((P[0], region.width, m[0]), (P[1], region.height, m[1])):
         low, high = (2.0 * (at + r) / size - 1.0 for r in (-radius, radius))
@@ -311,11 +311,22 @@ def reset_warm():
     schedule_warm(None)
 
 
+DRAGS = ("TRANSFORM_OT_", "VIEW3D_OT_rotate", "VIEW3D_OT_move", "VIEW3D_OT_zoom", "VIEW3D_OT_dolly", "SURFCORE_OT_mouse", "SURFCORE_OT_view_")
+
+
+def _dragging():
+    """Is something moved, or the view turned, by the mouse just now?"""
+    wm = bpy.context.window_manager
+    return any(op.bl_idname.startswith(DRAGS) for w in (wm.windows if wm else ()) for op in w.modal_operators)
+
+
 def _warm_step():
     import time
     from . import display_child, is_surface
     from .nametable import object_named, objects_by_name
     t0 = time.perf_counter()
+    if _dragging():                          # (each step held a mouse move up by 45 ms; a pick reads what is missing itself)
+        return 0.25
     try:
         if _warm["all"]:
             _warm["all"] = False

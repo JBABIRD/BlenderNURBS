@@ -39,7 +39,7 @@ import json
 import math
 
 import bmesh
-from .nametable import objects_by_name
+from .nametable import in_scene, object_named, objects_by_name
 import bpy
 import gpu
 import numpy as np
@@ -606,9 +606,7 @@ def pick_curve(context, region, rv3d, mouse, exclude=()):
     """(curve object, parameter, point) of the Surfcore curve under the mouse, or None."""
     m = Vector(mouse)
     best, bd = None, _snap_radius()
-    for owner, poly, _name in _snap_curves(context, exclude):
-        if owner is None:
-            continue
+    for owner, poly, _name in _snap_curves(context, exclude, (region, rv3d, mouse, bd), surfaces=False):
         sp = [_region_point(region, rv3d, p) for p in poly]
         for k in range(len(poly) - 1):
             a, b = sp[k], sp[k + 1]
@@ -672,10 +670,13 @@ def grid_snap(p, rv3d, spacing):
 
 def _snap_points(context, exclude):
     """Displayed points: CVs of objects whose controls are shown, curve ends and edit points, pivots."""
-    from . import cage_points, controls_on, is_surface, to_world
+    from . import CONTROLS_KEY, SURF_KEY, cage_points, controls_on, is_surface, to_world
     out = []
     for ob in context.visible_objects:
-        if ob.name in exclude or ob.get("sc_display"):
+        if "sc_display" in ob and ob["sc_display"] or exclude and ob.name in exclude:
+            continue
+        if CURVE_KEY not in ob and (SURF_KEY not in ob or CONTROLS_KEY in ob and not ob[CONTROLS_KEY]):       # (most of a large model)
+            out.append(tuple(ob.matrix_world.translation))
             continue
         if (is_surface(ob) or is_sc_curve(ob)) and controls_on(ob):
             out += to_world(ob, cage_points(ob))
@@ -692,13 +693,39 @@ def _snap_points(context, exclude):
     return out
 
 
+def _likely_nearest(points, region, rv3d, mouse):
+    """Those of the points among which the one nearest to the mouse on the screen is, in their order: all are projected at once, and only those
+    within a pixel of the least distance are left to be looked at one by one."""
+    if len(points) < 50:
+        return points
+    P = np.array(points, dtype=np.float64)
+    q = P @ (M := np.array(rv3d.perspective_matrix, dtype=np.float64))[:, :3].T + M[:, 3]
+    w = np.where(q[:, 3] > 0.0, q[:, 3], np.nan)
+    x, y = (q[:, 0] / w + 1.0) * region.width / 2.0, (q[:, 1] / w + 1.0) * region.height / 2.0
+    d = np.hypot(x - mouse[0], y - mouse[1])
+    seen = [(x >= e) & (x <= region.width - e) & (y >= e) & (y <= region.height - e) for e in (-1.0, 1.0)]       # perhaps, surely in the view
+    least = d[seen[1]].min() if seen[1].any() else np.inf
+    return [points[i] for i in np.flatnonzero(seen[0] & (d <= least + 1.0))]
+
+
 @objects_by_name()
-def _snap_curves(context, exclude):
+def _snap_curves(context, exclude, near=None, name=None, surfaces=True):
     """Polylines to snap onto, (curve object or None, points, object name): Surfcore curves and the boundaries of
-    displayed surfaces (world space)."""
+    displayed surfaces (world space). near: (region, rv3d, mouse, pixels): only of objects whose box comes so near to the mouse;
+    name: only of this object (asked at every mouse move, the boundaries of all took half a second at 2000 surfaces)."""
     from . import display_child, is_surface
-    lines = []
-    for ob in context.visible_objects:
+    lines, obs = [], context.visible_objects
+    if name is not None:
+        obs = [ob for ob in [object_named(name)] if ob is not None and ob in obs]
+    elif near is not None and bpy.context.mode == 'OBJECT':
+        from .borders import _near_on_screen, places_of
+        bpy.context.evaluated_depsgraph_get()              # (the boxes and places as they are now)
+        region, rv3d, mouse, pixels = near
+        close = {ob.parent for ob in _near_on_screen(bpy.context.view_layer.objects, region, rv3d, np.array(tuple(mouse), dtype=np.float64), pixels + 1.0)
+                 if ob is not None and ob.parent is not None and ob.get("sc_display")}
+        order = places_of(obs) if close else {}
+        obs = sorted((ob for ob in close if ob in order), key=order.get)
+    for ob in obs:
         if ob.name in exclude or ob.get("sc_display"):
             continue
         if is_sc_curve(ob):
@@ -706,22 +733,31 @@ def _snap_curves(context, exclude):
             if disp and len(disp.data.vertices) > 1:
                 M = disp.matrix_world
                 lines.append((ob, [M @ v.co for v in disp.data.vertices], ob.name))
-        elif is_surface(ob):
+        elif surfaces and is_surface(ob):
             disp = display_child(ob)
             if disp is None:
                 continue
             me = disp.data
-            count = {}
-            for poly in me.polygons:
-                vs = poly.vertices
-                for k in range(len(vs)):
-                    e = tuple(sorted((vs[k], vs[(k + 1) % len(vs)])))
-                    count[e] = count.get(e, 0) + 1
-            M = disp.matrix_world
-            for (a, b), c in count.items():
-                if c == 1:
-                    lines.append((None, [M @ me.vertices[a].co, M @ me.vertices[b].co], ob.name))
+            M, co = disp.matrix_world, me.vertices
+            lines += [(None, [M @ co[a].co, M @ co[b].co], ob.name) for a, b in _open_edges(me)]
     return lines
+
+
+def _open_edges(me):
+    """The vertex pairs (smaller, larger) of a mesh's edges with one polygon, in the order of the polygons."""
+    n = len(me.loops)
+    if not n:
+        return []
+    v, first, size = np.empty(n, np.int32), np.empty(len(me.polygons), np.int32), np.empty(len(me.polygons), np.int32)
+    me.loops.foreach_get("vertex_index", v)
+    me.polygons.foreach_get("loop_start", first)
+    me.polygons.foreach_get("loop_total", size)
+    on = np.arange(1, n + 1)
+    on[first + size - 1] = first                           # (each polygon's last corner goes back to its first)
+    a, b = np.minimum(v, v[on]).astype(np.int64), np.maximum(v, v[on])
+    _pairs, at, count = np.unique(a * (len(me.vertices) + 1) + b, return_index=True, return_counts=True)
+    at = np.sort(at[count == 1])
+    return list(zip(a[at].tolist(), b[at].tolist()))
 
 
 SNAP_MARK_SECONDS = 0.6
@@ -904,7 +940,7 @@ def _snap(context, region, rv3d, mouse, alt, ctrl, exclude, spacing, lock):
     m = Vector(mouse)
     if ctrl and not alt:
         best, bd = None, 1e30                          # Alias: the nearest point seen, at any distance
-        for p in _snap_points(context, exclude):
+        for p in _likely_nearest(_snap_points(context, exclude), region, rv3d, mouse):
             s = _region_point(region, rv3d, p)
             if s is not None and (s - m).length < bd and 0 <= s.x <= region.width and 0 <= s.y <= region.height:
                 best, bd = p, (s - m).length
@@ -912,7 +948,7 @@ def _snap(context, region, rv3d, mouse, alt, ctrl, exclude, spacing, lock):
             return _f3(best), "point"
     if ctrl and alt and lock.get("name", "") is not None:
         best, at = None, None
-        lines = [ln for ln in _snap_curves(context, exclude) if lock.get("name", ln[2]) == ln[2]]
+        lines = _snap_curves(context, exclude, (region, rv3d, mouse, CURVE_PRESS_PX), lock.get("name"))
         if lines:
             from .borders import segments_on_screen
             own = np.repeat(np.arange(len(lines)), [len(ln[1]) - 1 for ln in lines])
@@ -1512,8 +1548,8 @@ def draw_cv_overlay():
         pass
     from . import cage_points, controls_on, to_world
     hull, marks = [], []
-    for ob in ctx.visible_objects:
-        if not is_sc_curve(ob) or not controls_on(ob):
+    for ob in in_scene(ctx.scene, CURVE_KEY):
+        if not is_sc_curve(ob) or not controls_on(ob) or not ob.visible_get():
             continue
         try:
             pts = [_region_point(region, rv3d, p) for p in to_world(ob, cage_points(ob))]

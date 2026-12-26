@@ -402,20 +402,29 @@ def edge_run(context, ob, edge, skip):
     S0 = surface_world(ob.name)
     first = ends(S0, edge)
     gap = 1e-4 * max(float(np.linalg.norm(first[0][0] - first[1][0])), 1e-9)
-    pool = [(o.name, e, ends(W, e)) for o in context.visible_objects
-            if is_surface(o) and not o.get("sc_display") and o.name not in skip and o.name != ob.name
-            for W in [surface_world(o.name)] for e in EDGES]
+    pool = [(o.name, surface_world(o.name)) for o in context.visible_objects
+            if is_surface(o) and not o.get("sc_display") and o.name not in skip and o.name != ob.name]
+    # an edge's ends lie in the box of the surface's CVs (with weights above 0): only surfaces whose box holds the place are looked at
+    boxes = np.array([(np.min(W[6], axis=0), np.max(W[6], axis=0)) if W[7] is None or min(W[7]) > 0.0 else (np.full(3, -np.inf), np.full(3, np.inf))
+                      for _n, W in pool]).reshape(-1, 2, 3)
+    known = {}
     run, used = [[ob.name, edge, False, first]], {ob.name}
 
     def step(at):
         p, d, n, w = at
-        for name, e, E in pool:
+        room = gap + 1e-9 * (1.0 + float(np.abs(p).max()))
+        for i in np.flatnonzero(((boxes[:, 0] <= p + room) & (boxes[:, 1] >= p - room)).all(axis=1)):
+            name, W = pool[i]
             if name in used:
                 continue
-            for k, (q, f, m, x) in enumerate(E):
-                if np.linalg.norm(p - q) <= gap and float(d @ -f) >= cos and abs(float(n @ m)) >= cos and float(w @ x) > 0.0:
-                    used.add(name)
-                    return [name, e, k == 1, E]
+            for e in EDGES:
+                if (i, e) not in known:
+                    known[i, e] = ends(W, e)
+                E = known[i, e]
+                for k, (q, f, m, x) in enumerate(E):
+                    if np.linalg.norm(p - q) <= gap and float(d @ -f) >= cos and abs(float(n @ m)) >= cos and float(w @ x) > 0.0:
+                        used.add(name)
+                        return [name, e, k == 1, E]
         return None
     while True:                                         # on from the run's forward end
         last = run[-1]

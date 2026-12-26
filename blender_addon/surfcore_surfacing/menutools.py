@@ -1500,7 +1500,8 @@ def clean_up(scene, null_nodes=False, layers=True, shaders=True, cos=True, locat
     if null_nodes:                                 # groups holding nothing (a group of empty groups goes too)
         out["null nodes"] = []
         while True:
-            empty = [o for o in scene.objects if o.get(GROUP_KEY) and not o.children]
+            full = {o.parent for o in bpy.data.objects.values()}
+            empty = [o for o in scene.objects if o.get(GROUP_KEY) and o not in full]
             if not empty:
                 break
             for o in empty:

@@ -58,6 +58,8 @@ import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty
 from mathutils import Matrix
 
+from .nametable import object_named
+
 TOOL = "ARRAYCOPY"
 # keys a copy must not keep: links to the original's own history, its curve-on-surface, blend, shell ...
 STRIP = ("sc_build", "sc_tool", "sc_report", "sc_fillet_check", "sc_trim_history", "sc_trim_tool", "sc_trim_stages", "sc_trim_stage_cos", "sc_cos", "sc_cos_input",
@@ -456,7 +458,7 @@ def _chains(o, path_names):
     turned to start where the previous ends, its frame going on from there)."""
     obs = []
     for name in path_names:
-        ob = bpy.data.objects.get(name)
+        ob = object_named(name)
         if ob is None:
             raise ValueError(f"path curve {name} is missing")
         obs.append(ob)
@@ -656,7 +658,7 @@ def _cos_of(ob):
         d = json.loads(raw)
     except (TypeError, ValueError):
         return None
-    if not d.get("surface") or bpy.data.objects.get(d["surface"]) is None or len(d.get("uv") or []) < 2:
+    if not d.get("surface") or object_named(d["surface"]) is None or len(d.get("uv") or []) < 2:
         return None
     return d["surface"], d["uv"]
 
@@ -771,7 +773,7 @@ def chain_uv(chain):
     or None when a member is missing."""
     lines = []
     for n, _r in chain:
-        c = _cos_of(bpy.data.objects.get(n))
+        c = _cos_of(object_named(n))
         if c is None:
             return None
         lines.append(np.array(c[1], dtype=float)[:, :2])
@@ -806,12 +808,12 @@ def surface_placements(o, pivot, surface_names):
     p0 = np.asarray(pivot, dtype=np.float64)
     out = []
     for si, name in enumerate(surface_names):
-        cos = _cos_of(bpy.data.objects.get(name))
+        cos = _cos_of(object_named(name))
         if cos and (o.get("chains") or {}).get(name):     # Chain Select: the run of curves on surface as one row
             cos = (cos[0], chain_uv(o["chains"][name]) or cos[1])
         sname = cos[0] if cos else name
         S = surface_world(sname)
-        ob = bpy.data.objects.get(sname)
+        ob = object_named(sname)
         loops = json.loads(ob[TRIM_KEY])["loops"] if TRIM_KEY in ob else None
         dom = _domain(S)
         (u0, u1), (v0, v1) = dom
@@ -1012,7 +1014,7 @@ _cache = {}
 def _stamp(names):
     out = []
     for n in names:
-        ob = bpy.data.objects.get(n)
+        ob = object_named(n)
         if ob is None:
             out.append(None)
             continue
@@ -1029,7 +1031,7 @@ def _placements_cached(spec):
     hit = _cache.get(key)
     if hit is not None and hit[0] == stamp:
         return hit[1]
-    ref = bpy.data.objects.get(spec["ref"])
+    ref = object_named(spec["ref"])
     if ref is None:
         raise ValueError(f"the array's reference object {spec['ref']} is missing")
     res = {json.dumps(list(k)): M for k, M in _placements(spec["kind"], spec["opts"], ref, spec.get("inputs", []))}
@@ -1047,7 +1049,7 @@ def update_copy(cp, spec):
     from .importing import TRIM_KEY
     if cp.mode == 'EDIT':
         return
-    src = bpy.data.objects.get(spec["source"])
+    src = object_named(spec["source"])
     if src is None:
         raise ValueError(f"the original {spec['source']} is missing")
     places = _placements_cached(spec)

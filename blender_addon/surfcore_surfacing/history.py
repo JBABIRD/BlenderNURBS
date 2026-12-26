@@ -12,6 +12,7 @@ import bpy
 import numpy as np
 
 from . import rigrecord
+from .nametable import object_named, objects_by_name, session_ids, with_ids, with_keys
 
 PENDING_KEY = "sc_history_pending"
 
@@ -68,27 +69,39 @@ class Built:
     def __init__(self):
         self.was, self.marks, self.waiting = {}, {}, None
 
+    @objects_by_name(changes=True)
     def take(self, names):
-        from .renames import LINKS, _words
+        from .renames import LINKS, _forms, _words
         from .surftools import BUILT_FROM
         if self.waiting is None:
             self.waiting = pending()
-        words = {o.name: _words(o) for o in bpy.data.objects if any(k in o for k in (*LINKS, "sc_cos"))}
+        texts, words = {}, {}                            # (a name between quotes in a text is a part of it: the words are only read of those)
+        for o in with_keys((*LINKS, "sc_cos")):
+            texts[o.name] = o, "\n".join(v for v in (o[k] for k in o.keys() if k.startswith(("sc_", "surfcore_"))) if isinstance(v, str))
         more, own = set(names), set(names)
+
+        def names_one(n, o, text):
+            if not any(m in text for m in said):
+                return False
+            if n not in words:
+                words[n] = _words(o)
+            return bool(words[n] & said)
         while more:                                      # what names one of them (histories, blends, Align), what names that, the surfaces it trims
-            users = {n for n, w in words.items() if n not in own and w & more}
-            cut = {x for n in users for x in json.loads(bpy.data.objects[n].get("sc_build", "{}")).get("retrim") or ()}
+            said = _forms(more)                          # (JSON writes letters with accents and umlauts in another way)
+            users = {n for n, (o, text) in texts.items() if n not in own and names_one(n, o, text)}
+            cut = {x for n in users for x in json.loads(texts[n][0].get("sc_build", "{}")).get("retrim") or ()}
             more = (users | cut) - own
             own |= more
         for n in own - set(names) - self.was.keys():
-            ob = bpy.data.objects.get(n)
+            ob = object_named(n)
             if ob is not None:
                 self.was[n], self.marks[n] = keys_of(ob), ob.get(BUILT_FROM)
 
+    @objects_by_name(changes=True)
     def back(self):
         from .surftools import BUILT_FROM, note_built
         for n, keys in self.was.items():
-            ob = bpy.data.objects.get(n)
+            ob = object_named(n)
             if ob is not None:
                 put_keys(ob, keys)
                 if ob.library is None and ob.get(BUILT_FROM) != self.marks[n]:         # (what it was built from: asked after an undo)
@@ -127,7 +140,7 @@ def _stored(names):
     """The stored values of built objects as they are, to see whether something else changes them."""
     out = {}
     for n in names:
-        ob = bpy.data.objects.get(n)
+        ob = object_named(n)
         if ob is not None:
             out[n] = {k: ob[k] if isinstance(ob[k], (str, int, float)) else np.asarray(ob[k]).tobytes() if hasattr(ob[k], "to_list") else None
                       for k in ob.keys() if k.startswith("sc_") and k not in ("sc_report", "sc_fillet_check", "sc_controls", "sc_own_name")}
@@ -143,7 +156,7 @@ def changes(names, reported=()):
     from .surftools import _sources, built_at
     if _live is not None and _live["left"] != _stored(_live["left"]):
         _live = None                                     # (what is built was changed itself meanwhile: that must not be put back)
-    new = {ob.session_uid: ob for ob in map(bpy.data.objects.get, names) if ob is not None and not (_live and ob.session_uid in _live["shapes"])
+    new = {ob.session_uid: ob for ob in map(object_named, names) if ob is not None and not (_live and ob.session_uid in _live["shapes"])
            and not ("sc_build" in ob and set(_sources(ob)) & set(names))}        # (moved together with what it is built from: that one counts)
     if any(built_at(uid) is None for uid in new):        # (a tool tells of every object it writes, also when nothing is built from that)
         used = names_in_use()
@@ -151,16 +164,16 @@ def changes(names, reported=()):
     if new:
         built = Built()
         built.take([ob.name for ob in new.values()])
-        if _live is None or any(ob is not None and ob.session_uid in _live["shapes"] for ob in map(bpy.data.objects.get, built.was)):
+        if _live is None or any(ob is not None and ob.session_uid in _live["shapes"] for ob in map(object_named, built.was)):
             # (nothing yet, or one that was changed before is built from these: it goes with them now)
-            _live = {"shapes": {}, "built": built, "objects": {o.session_uid for o in bpy.data.objects}, "places": {}, "left": {}}
+            _live = {"shapes": {}, "built": built, "objects": set(session_ids().tolist()), "places": {}, "left": {}}
         else:
             _live["built"].take([ob.name for ob in new.values()])
         for uid in new:
             _live["shapes"][uid] = built_at(uid)
         moved = {ob.name for ob in reported}             # (their places before are not known: whoever moved them puts them back)
         for n in _live["built"].was:
-            _live["places"].setdefault(n, None if n in moved else bpy.data.objects[n].matrix_world.copy())
+            _live["places"].setdefault(n, None if n in moved else object_named(n).matrix_world.copy())
 
 
 def gone_back():
@@ -171,14 +184,14 @@ def gone_back():
     from .surftools import _shape, note_built
     if _live is None or not _live["shapes"]:
         return False
-    now = {o.session_uid: o for o in bpy.data.objects if o.session_uid in _live["shapes"]}
+    now = with_ids(_live["shapes"])
     if len(now) != len(_live["shapes"]) or any(s is None or _shape(now[u]) != s for u, s in _live["shapes"].items()):
         _live["left"] = _stored(_live["built"].was)
         return False
     live, _live = _live, None
     # (the objects themselves, not how many: a fillet that gave up a surface and made another has as many)
-    if {o.session_uid for o in bpy.data.objects} != live["objects"] or any(
-            n not in bpy.data.objects or m is not None and bpy.data.objects[n].matrix_world != m for n, m in live["places"].items()):
+    if set(session_ids().tolist()) != live["objects"] or any(
+            (ob := object_named(n)) is None or m is not None and ob.matrix_world != m for n, m in live["places"].items()):
         return False
     live["built"].back()
     note_built([o.name for o in now.values()])
@@ -209,7 +222,7 @@ def resume(scene=None):
     names = pending(scene)
     if PENDING_KEY in scene:
         del scene[PENDING_KEY]
-    there = [n for n in names if bpy.data.objects.get(n) is not None]
+    there = [n for n in names if object_named(n) is not None]
     built = update_builds_using(there, force=True)
     pkg.follow(there, [], pkg.names_in_use(), built)
     return len(names)
@@ -374,7 +387,7 @@ class SURFCORE_OT_history_edit(bpy.types.Operator):
     window: bpy.props.BoolProperty(default=False, options={'HIDDEN', 'SKIP_SAVE'})      # the history window, not the tool
 
     def _object(self, context):
-        return bpy.data.objects.get(self.target) if self.target else context.active_object
+        return object_named(self.target) if self.target else context.active_object
 
     def invoke(self, context, event):
         ob = built_object(self._object(context))
@@ -556,7 +569,7 @@ def _set_picks(context, data):
     from .edges import set_picked
     from .prompts import _repick
     from .surftools import _pick_order, _pick_where, note_keys
-    obs = [o for o in (bpy.data.objects.get(n) for n in data.get("obs") or []) if o is not None]
+    obs = [o for o in (object_named(n) for n in data.get("obs") or []) if o is not None]
     if obs:
         _repick(context, obs)
     else:
@@ -627,7 +640,7 @@ def _named(names):
     if len(names) > 20:
         there = {o.name: o for o in bpy.data.objects}
         return [there[n] for n in names if n in there]
-    return [o for o in (bpy.data.objects.get(n) for n in names) if o is not None]
+    return [o for o in (object_named(n) for n in names) if o is not None]
 
 
 def _trims(picks, there=None):
@@ -754,7 +767,7 @@ def _restore(name, st):
     from . import is_surface, rebuild_display, set_cage_points, surface_tuple
     from .curves import is_sc_curve, rebuild_display as curve_display
     from .degree_ui import write_surface
-    o = bpy.data.objects.get(name)
+    o = object_named(name)
     if o is None:
         return
     now = _state(o)
@@ -788,7 +801,7 @@ def _restore_all(context, keep, quiet):
 
 def _set_loops(name, loops):
     from . import rebuild_display
-    o = bpy.data.objects.get(name)
+    o = object_named(name)
     if o is not None and "sc_curve" in o:               # Curve Fillet with Trim: the curve's shape from before
         from .curveedit import put_state
         put_state(o, loops, cut=True)
@@ -816,7 +829,7 @@ def _rename(v, names):
 def _remove(obs):
     """Delete objects (or the ones with these names) with their displays; one that is gone already is no error."""
     for n in [o if isinstance(o, str) else o.name for o in obs]:
-        o = bpy.data.objects.get(n)
+        o = object_named(n)
         if o is None:
             continue
         for ch in [c for c in o.children if c.get("sc_display")]:
@@ -867,7 +880,7 @@ def _run_again(op, context, orig, idname):
 
 
 def _run_on(op, context, orig, idname, data):
-    ob = bpy.data.objects.get(data["ob"])
+    ob = object_named(data["ob"])
     key, _spec = link_of(ob)
     if "obs" in data:
         _set_picks(context, data)
@@ -896,7 +909,7 @@ def _run_on(op, context, orig, idname, data):
     rec = _json(ob, TOOL_KEY) or {}
     free = {}                                           # surfaces it cut without history, not cut otherwise since
     for n, (was, now) in (rec.get("cuts") or {}).items():
-        o = bpy.data.objects.get(n)
+        o = object_named(n)
         if o is not None and n not in cut and o.get("sc_trim") == now:
             free[n] = json.loads(was)["loops"] if was else None
     keep = {n: _state(bpy.data.objects[n]) for n in {*cut, *free, *picks["obs"], *(e[0] for e in picks["edges"])}
@@ -922,7 +935,7 @@ def _run_on(op, context, orig, idname, data):
         news = [o for o in bpy.data.objects if o.name not in before and not o.get("sc_display")]
     finally:
         frozen.difference_update(still)
-    olds, ob = _named(was), bpy.data.objects.get(data["ob"])
+    olds, ob = _named(was), object_named(data["ob"])
     built = [o for o in news if link_of(o)[0]]
     if own:
         if not error and data["first"]:
@@ -1010,7 +1023,7 @@ def _run_on(op, context, orig, idname, data):
              and (_json(o, TOOL_KEY) or {}).get("run") == rec["run"]]
     problems = [o["sc_report"][9:] for o in _named(build) if str(o.get("sc_report", "")).startswith("History: ")]
     for n in kept:
-        o = bpy.data.objects.get(n)
+        o = object_named(n)
         if o is not None and BUILD not in o:
             _relink(o, link_of(o)[1])
     return _opened(op, context, idname, data, _named(kept + more), picks, "", gone, problems, also, cuts)
@@ -1047,7 +1060,7 @@ class _Shown:
         from . import display_child
         root = self.context.scene.collection
         for n in dict.fromkeys(self.names):
-            o = bpy.data.objects.get(n)
+            o = object_named(n)
             if o is None or o.name not in self.context.view_layer.objects and not o.users_collection:
                 continue
             if o.name in self.context.view_layer.objects and o.visible_get() and _selectable(self.context, o):
@@ -1134,7 +1147,7 @@ def _replace_also(old, new):
     from . import names_in_use
     used, out, new = names_in_use(), [], list(new)
     for n in old:
-        o = bpy.data.objects.get(n)
+        o = object_named(n)
         if o is None:
             continue
         same = next((q for q in new if q.type == o.type and bool(q.parent) == bool(o.parent)), None)
@@ -1166,7 +1179,7 @@ def _opened(op, context, idname, data, obs, picks, error, gone, problems=(), als
     from .prompts import _repick
     _last.update(refused=error, tool=idname)
     if error:
-        ob = bpy.data.objects.get(data["ob"])
+        ob = object_named(data["ob"])
         if ob is not None:
             _repick(context, [ob])
         if not data["first"]:
@@ -1312,14 +1325,14 @@ def _view_override(context):
 
 
 def _open_later(name):
-    ob, over = bpy.data.objects.get(name), _view_override(bpy.context)
+    ob, over = object_named(name), _view_override(bpy.context)
     if ob is None or over is None:
         return None
     with over:
         try:
             if reopen(bpy.context, ob):
                 if "sc_softmod" not in ob and not rigrecord.valid(ob):
-                    manipulators(bpy.data.objects.get(name))
+                    manipulators(object_named(name))
             else:
                 print(f"surfcore: Query Edit {name!r}: {_last['refused']}")
                 bpy.ops.surfcore.history_edit('INVOKE_DEFAULT', target=name, window=True)
@@ -1336,7 +1349,7 @@ def opened_on(op):
     if not text:
         return None
     idname = "surfcore." + op.bl_idname[len("SURFCORE_OT_"):]
-    ob = bpy.data.objects.get(json.loads(text)["ob"])
+    ob = object_named(json.loads(text)["ob"])
     return (ob, idname) if ob is not None else None
 
 

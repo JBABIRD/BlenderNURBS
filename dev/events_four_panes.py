@@ -523,7 +523,25 @@ def extendfree(V):
     return (yield from edgedrag(V, "extend_free"))
 
 
-CASES = (draft, tube, twist, bend, conform, fillet, varoffset, profile, feature, objeditor, softmod, combine, section, fourpoint, subset, hole, patch,
+def fitcurve(V):
+    mm = mod("meshman")
+    ce = mod("curveedit")
+    P = [(0.0, 0.0, 0.0), (0.02, 0.05, 0.01), (0.045, 0.02, 0.05), (0.065, 0.09, 0.03), (0.09, 0.07, 0.055)]
+    c = ce.new_curve(bpy.context, "target", (3, [0.0] * 4 + [1.0] + [2.0] * 4, P, None))
+    yield from run(V, "curve_fit", c, wait=lambda: mm._state["running"])
+    if not mm._state["running"]:
+        return False, "not running"
+    w, fit = ce.world(c), mm._state["name"]
+    at = lambda f: np.array(sc.curve_eval(w, 2.0 * f, 0)[0])
+    tail, tip = mm._state["model"].arrows(V.r, V.rv)[1]
+    yield from V.drag(V.px(0.5 * (tail + tip)), V.px(at(0.6)))
+    r = json.loads(bpy.data.objects[fit]["sc_build"])["range"]
+    e = np.linalg.norm(V.px(at(r[1])) - V.px(at(0.6)))
+    end = np.linalg.norm(np.array(ce.world(bpy.data.objects[fit])[2][-1]) - at(r[1])) * 1000
+    return r[0] == 0.0 and e < 1.5 and end < 1e-5, (r, float(e), float(end))
+
+
+CASES = (fitcurve, draft, tube, twist, bend, conform, fillet, varoffset, profile, feature, objeditor, softmod, combine, section, fourpoint, subset, hole, patch,
          position, cutparts, trim, rotscale, gextrap, extendfree)
 
 

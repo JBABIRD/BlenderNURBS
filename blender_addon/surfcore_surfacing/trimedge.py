@@ -368,10 +368,10 @@ def _tolerances():
             float(getattr(sc_, "surfcore_tol_curv", 0.5)) / 100.0)
 
 
-def _rows(S, uv, loops, n=240, lean=None):
+def _rows(S, uv, loops, n=240, lean=None, turning=False):
     """What the surface does along the stretch: (parameters by length 0..1, points, unit normals, first three derivatives
     into the kept part (unit length steps), the edge's unit tangents, largest turning of the edge in the surface). lean: the
-    rows' directions at the two ends (`leaning`), running from one to the other in between; None: square to the edge."""
+    rows' directions at the two ends (`leaning`), running from one to the other in between; None: square to the edge. turning: see `side`."""
     from . import sc
     X, D = _smooth(S, uv, n)
     side = _kept_side(S, loops, X, len(X) // 2)
@@ -399,7 +399,8 @@ def _rows(S, uv, loops, n=240, lean=None):
     s = np.concatenate([[0.0], np.cumsum(ds)])
     D1, D2 = In, np.zeros_like(In)
     if lean is not None:
-        D1, D2 = _leant(lean, P, N, In, T, s / s[-1]) if len(lean[0]) == 3 else (_along_borders(lean, N, In, s / s[-1]), D2)
+        D1, D2 = _leant(lean, P, N, In, T, s / s[-1]) if len(lean[0]) == 3 else \
+            ((_turning_borders(lean, In, T, s / s[-1]) if turning else _along_borders(lean, N, In, s / s[-1])), D2)
     wu, wv = in_uv(D1)
     c2 = wu ** 2 * der[:, 2, 0] + 2 * wu * wv * der[:, 1, 1] + wv ** 2 * der[:, 0, 2]
     c3 = wu ** 3 * der[:, 3, 0] + 3 * wu ** 2 * wv * der[:, 2, 1] + 3 * wu * wv ** 2 * der[:, 1, 2] + wv ** 3 * der[:, 0, 3]
@@ -480,6 +481,14 @@ def _along_borders(ends, N, In, s):
     return D / np.linalg.norm(D, axis=1)[:, None]
 
 
+def _turning_borders(ends, In, T, s):
+    """_along_borders for one piece of a run (Chain Select): the angle between the rows and the square to the edge runs from one end to the
+    other, level at both, so that the rows turn with the edge (also round a hole) and alike on both sides of a joint."""
+    a = [math.atan2(float(d @ T[i]), float(d @ In[i])) if float(d @ In[i]) > 0.2 else 0.0 for d, i in ((np.array(e[1]), i) for e, i in zip(ends, (0, -1)))]
+    at = (a[0] + (a[1] - a[0]) * s * s * (3.0 - 2.0 * s))[:, None]
+    return np.cos(at) * In + np.sin(at) * T
+
+
 def _forms(kn, X, s, deg, N):
     """The ribbon's second derivatives along N at its edge, at the parameters s: along-along, along-across, across-across."""
     k = np.array(kn)
@@ -500,10 +509,10 @@ def _square_to(along, a, N, L, M, K):
     return q * q * K + 2.0 * p * q * M + p * p * L
 
 
-def ribbon(S, uv, loops, spans=1, deg=5, lean=None):
+def ribbon(S, uv, loops, spans=1, deg=5, lean=None, turning=False):
     """The ribbon of a trim edge: (SurfT, spans); its edge "V0" is the trim edge, U along it, V into the kept part."""
     closed = _closed(uv)
-    s, P, N, In, c2, c3, T, turn = _rows(S, uv, loops, lean=None if closed else lean)
+    s, P, N, In, c2, c3, T, turn = _rows(S, uv, loops, lean=None if closed else lean, turning=turning)
     total = s[-1]
     wid = min(0.1 * total, 0.25 / turn if turn > 0 else total)       # narrow enough not to fold over itself
     s = s / total
@@ -622,7 +631,7 @@ def _turned(uv, S, like):
 def side(name, edge, like=None, spans=1, lean=None, flow=False):
     """(SurfT in world space, natural edge) of a picked edge, for the tools that join a surface to it. like: the `_ring` of
     the other side's closed edge: a closed edge starts and turns like it. lean: `leaning` of the surface that will be aligned to it.
-    flow: the rows of a trim edge run along the neighbouring edges at its ends (`borders`)."""
+    flow: the rows of a trim edge run along the neighbouring edges at its ends (`borders`); "RUN": a piece of a run (`_turning_borders`)."""
     from .surftools import surface_world
     S = surface_world(name)
     if not is_trim(edge):
@@ -640,11 +649,11 @@ def side(name, edge, like=None, spans=1, lean=None, flow=False):
         uv = _turned(uv, S, like)
     if flow and lean is None and not _closed(uv):
         lean = borders(ob, S, uv)
-    key = (name, json.dumps(uv), hash(json.dumps([list(map(list, S[6])), S[2], S[3]])), hash(json.dumps(loops)), _tolerances(), spans, json.dumps(lean))
+    key = (name, json.dumps(uv), hash(json.dumps([list(map(list, S[6])), S[2], S[3]])), hash(json.dumps(loops)), _tolerances(), spans, json.dumps(lean), flow == "RUN")
     if key not in _made:
         if len(_made) > 32:
             _made.clear()
-        _made[key] = ribbon(S, uv, loops, spans, lean=lean)
+        _made[key] = ribbon(S, uv, loops, spans, lean=lean, turning=flow == "RUN")
     return _made[key][0], "V0"
 
 
@@ -717,17 +726,18 @@ def _straight_over(sc, A, xa, B, xb, *how):
 REFINE = (1, 4, 8, 16, 32, 64)
 
 
-def blend_surface(a, ea, b, eb, la, lb, ta, tb, rule=None, explicit=None, form_factor=None, notes=None):
+def blend_surface(a, ea, b, eb, la, lb, ta, tb, rule=None, explicit=None, form_factor=None, notes=None, run=False):
     """Freeform Blend between two picked edges. Its tangent lengths follow the chord per control point along the edge (Alias'
     rule), which is only tangent with control points enough: with a trim edge spans are added along it until the asked
     tangent is within the scene's tolerance at the trim edges. Natural edges keep their spans, as Alias. rule "ALIAS2027": the
     tangents of a G1 / G1 blend as Alias 2027.1 (alias_check/FREEFORM_BLEND_2027.md); "ALIAS2027C": every continuity as there, with
-    Explicit Control and Form Factor (blendrule.py); "ALIAS2027B": the same as v0.474.0 had it; None: older histories."""
+    Explicit Control and Form Factor (blendrule.py); "ALIAS2027B": the same as v0.474.0 had it; None: older histories. run: a piece of a
+    run with trim edges (Chain Select)."""
     from . import sc
     from .surfedit import polynomial_surface
     if rule in ("ALIAS2027B", "ALIAS2027C"):
         from . import blendrule
-        (A, xa), (B, xb) = sides(a, ea, b, eb, flow=True)
+        (A, xa), (B, xb) = sides(a, ea, b, eb, flow="RUN" if run else True)
         A, B = polynomial_surface(A), polynomial_surface(B)
         if _both_ends(A, xa) is None or _both_ends(B, xb) is None:              # (two closed edges: by the core, below)
             tol = _tolerances()
@@ -872,6 +882,12 @@ def runs(context, edges, grow):
     """The picked edges as runs [[(surface, edge)]]: those that go on into each other, tangent and with their surfaces on the same
     side (chainrun.link's tolerances). grow (Chain Select): with every edge of a visible surface that goes on from them. The members
     are taken as `rolled` gives them."""
+    return [[m[:2] for m in run] for run, _closed in curve_runs(context, edges, grow)]
+
+
+def curve_runs(context, edges, grow):
+    """`runs` with the curves: [([(surface, edge, its curve running along the run)], closed)]."""
+    from .curveedit import _reverse_curve
     from . import DISPLAY_KEY, borders, is_surface, sc
     from .chainrun import ANGLE, _ends, link
     from .surftools import surface_world
@@ -923,8 +939,8 @@ def runs(context, edges, grow):
                 left.remove(j)
                 group.append(j)
                 todo.append(j)
-        for members, _closed in link(sc, [pool[j][2] for j in group]):
-            out.append([pool[group[i]][:2] for i, _r in members])
+        for members, closed in link(sc, [pool[j][2] for j in group]):
+            out.append(([(*pool[group[i]][:2], _reverse_curve(pool[group[i]][2]) if r else pool[group[i]][2]) for i, r in members], closed))
     return out
 
 
@@ -1140,7 +1156,7 @@ def on_trims_of(spec):
     srf = spec.get("surfaces") or []
     out = [it[1] for it in spec.get("inputs") or [] if it[0] == "E" and is_trim(it[2])]
     out += [srf[it[1]] for it in spec.get("items") or [] if it[0] == "E" and is_trim(it[2])]
-    out += [n for j in spec.get("joint") or [] if "spec" in j for n in on_trims_of(j["spec"])]      # (Accelerated Surface's neighbours)
+    out += [n for j in spec.get("joint") or [] for x in ("spec", "link") if x in j for n in on_trims_of(j[x])]      # (Chain Select's neighbours)
     if isinstance(spec.get("edge"), str) and srf and (is_trim(spec["edge"]) or spec.get("tool") in ROLLED):
         out.append(srf[0])
     for x, i in (("a", 0), ("b", -1)):

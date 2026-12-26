@@ -882,6 +882,10 @@ def _remember_inputs(cls):
     orig = cls.execute
 
     def execute(self, context):
+        with objects_by_name(changes=True):       # the tool's inputs, what is built from them: one name table
+            return run(self, context)
+
+    def run(self, context):
         bad = not_finite(self)
         if bad:
             self.report({'WARNING'}, f"{self.bl_label}: {', '.join(bad)}: not a finite number")

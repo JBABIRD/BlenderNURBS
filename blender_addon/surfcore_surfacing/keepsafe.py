@@ -154,19 +154,17 @@ def applied(ob, touched):
     return True
 
 
-def updated(depsgraph):
-    """The depsgraph handler's first step."""
+def updated(changed):
+    """The depsgraph handler's first step (`changed`: see renames.reported)."""
     obs, touched = [], set()
-    for upd in depsgraph.updates:
-        if isinstance(upd.id, bpy.types.Object):
-            ob = upd.id.original
-            if ob.get("sc_display"):
-                if upd.is_updated_geometry:
-                    touched.add(ob.session_uid)
-                if upd.is_updated_transform:
-                    rejoin(ob)
-            elif upd.is_updated_transform and _hollow(ob):
-                obs.append(ob)
+    for ob, geometry, place in changed:
+        if ob.get("sc_display"):
+            if geometry:
+                touched.add(ob.session_uid)
+            if place:
+                rejoin(ob)
+        elif place and _hollow(ob):
+            obs.append(ob)
     with objects_by_name():                         # (each one's display: one name table)
         for ob in obs:
             applied(ob, touched)

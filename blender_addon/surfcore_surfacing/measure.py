@@ -27,6 +27,7 @@ import math
 import blf
 import bpy
 from .borders import scene_ray_cast      # also meets surfaces drawn as their border
+from .nametable import in_scene
 import gpu
 import numpy as np
 from bpy.props import EnumProperty
@@ -491,7 +492,7 @@ def update_locators(context, names):
     """Measure again every locator that belongs to one of the objects `names` (moved or changed)."""
     from .curveedit import world
     names = set(names)
-    for ob in context.scene.objects:
+    for ob in [o for o in context.scene.objects.values() if LOC_KEY in o or CURVE_POINT_KEY in o]:
         if CURVE_POINT_KEY in ob:                 # a curve point (Curve Section > Insert Points) follows its curve
             try:
                 r = json.loads(ob[CURVE_POINT_KEY])
@@ -1436,12 +1437,15 @@ def draw_locators():
     if rv3d is None:
         return
     lines, labels, flat = [], [], ([], [])
+    from .curveman import redrawn
     try:
-        for ob in ctx.visible_objects:
-            if LOC_KEY not in ob:
+        for ob in in_scene(ctx.scene, LOC_KEY):
+            if not ob.visible_get():
                 continue
             d = _parsed(ob)
             if d["kind"] in ("DEVIATION", "CONTINUITY", "CURVATURE"):
+                if d["kind"] == "DEVIATION" and redrawn(d):
+                    continue                    # (Fit Curve's end is being dragged)
                 _draw_diagnostic(region, rv3d, d, flat, labels)
                 continue
             label = d.get("label", "")

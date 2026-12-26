@@ -18,6 +18,7 @@ from . import filletcheck
 from .chainrun import chain_props, draw_props
 from .filletflow import FlowOptions, core_args, for_core
 from .borders import scene_ray_cast      # also meets surfaces drawn as their border
+from .nametable import object_named, objects_by_name, with_keys
 from .tips import tip
 import numpy as np
 from bpy.props import EnumProperty, FloatProperty, FloatVectorProperty, IntProperty
@@ -121,7 +122,7 @@ def rail_input_curve(it):
     if it[0] == "E":
         from .trimedge import curve
         return curve(it[1], it[2])
-    o = bpy.data.objects.get(it[1])
+    o = object_named(it[1])
     if o is None:
         raise ValueError(f"input curve {it[1]} is missing")
     return curve_world(o)
@@ -748,7 +749,7 @@ def fewest_spans(sc, S, along, d_along, d_across, max_spans, tol):
 
 def surface_world(name):
     from . import surface_tuple
-    o = bpy.data.objects.get(name)
+    o = object_named(name)
     if o is None:
         raise ValueError(f"input surface {name} is missing")
     return surface_tuple(o, world=True)
@@ -1659,7 +1660,7 @@ def _compute(spec):
     from . import sc
     curves = []
     for n in spec["curves"]:
-        o = bpy.data.objects.get(n)
+        o = object_named(n)
         if o is None:
             raise ValueError(f"input curve {n} is missing")
         curves.append(curve_world(o))
@@ -1887,7 +1888,7 @@ def _compute(spec):
     if tool == "FEATUREMOD":                              # Object Edit > Feature Modifier (trims at the same (u, v))
         from .featuremod import compute
         from .importing import TRIM_KEY
-        o = bpy.data.objects.get(spec["own"])
+        o = object_named(spec["own"])
         r = compute(spec, spec["own"])
         if r[3] is not None:                              # Shrink to Trim: the trims in the shrunk surface's (u, v)
             return r[1], r[2], r[3]
@@ -1899,7 +1900,7 @@ def _compute(spec):
     if tool == "OBJOFFSET":                               # Object Edit > Offset
         from .objoffset import crease_piece, crease_places, offset_surface, offset_surface_nuv
         from .importing import TRIM_KEY                   # (trims at the same (u, v), as Alias; Surface Offset: the foot)
-        o = bpy.data.objects.get(spec["surfaces"][0])
+        o = object_named(spec["surfaces"][0])
 
         def offset_any(S):
             if spec.get("normal_mode") == "NUV":
@@ -4127,7 +4128,7 @@ def offset_trim(spec, src, off):
     its middle lines, so the same (u, v) is not the same place on a curved surface (0.16 mm off at 5 mm, 0.4 mm at
     12 mm). UNTRIM when the original has no trim (or Create Trim is off)."""
     from .importing import TRIM_KEY
-    o = bpy.data.objects.get(spec["surfaces"][0])
+    o = object_named(spec["surfaces"][0])
     if not spec.get("create_trim", True) or o is None or TRIM_KEY not in o:
         return UNTRIM
     loops = json.loads(o[TRIM_KEY])["loops"]
@@ -4212,7 +4213,7 @@ def retrim_inputs(fillet_ob, retrim, contacts):
         from .tuboffset import cut_strip
         ua, ub, mid = contacts["_strip"]
         for name, loops in retrim.items():
-            o = bpy.data.objects.get(name)
+            o = object_named(name)
             if o is None:
                 continue
             if loops:
@@ -4224,7 +4225,7 @@ def retrim_inputs(fillet_ob, retrim, contacts):
     away = contacts.get("_away_uv")         # Ball Corner: per input a uv inside the piece that goes
     if away:
         for name, loops in retrim.items():
-            o = bpy.data.objects.get(name)
+            o = object_named(name)
             if o is None or name not in contacts or name not in away:
                 continue
             if loops:
@@ -4239,7 +4240,7 @@ def retrim_inputs(fillet_ob, retrim, contacts):
         F = surface_world(fillet_ob.name)
         centre = sc.surface_eval(F, [(0.5 * (F[2][0] + F[2][-1]), 0.5 * (F[3][0] + F[3][-1]))])[0][0]
     for name, loops in retrim.items():
-        o = bpy.data.objects.get(name)
+        o = object_named(name)
         if o is None or name not in contacts:
             continue
         if loops:
@@ -4329,7 +4330,7 @@ def _own_curve(cu):
 def note_built(names):
     """What is built from these objects goes with their shapes as they are now."""
     edit = bpy.context.mode != 'OBJECT'       # (not everything can be built in Edit Mode: it comes when that is left)
-    for ob in filter(None, map(bpy.data.objects.get, names)):
+    for ob in filter(None, map(object_named, names)):
         if edit:
             _in_edit[ob.session_uid] = _shape(ob)
         else:
@@ -4355,7 +4356,7 @@ def _sources(ob):
     except ValueError:
         return []
     out = {n for k in ("curves", "surfaces") for n in (spec.get(k) or ()) if isinstance(n, str)} | ({spec["bound"]} if spec.get("bound") else set())
-    return sorted(n for n in out if n in bpy.data.objects)
+    return sorted(n for n in out if object_named(n) is not None)
 
 
 def _mark_of(ob, shapes):
@@ -4363,7 +4364,7 @@ def _mark_of(ob, shapes):
     names = _sources(ob)
     for n in names:
         if n not in shapes:
-            shapes[n] = _shape(bpy.data.objects[n])
+            shapes[n] = _shape(object_named(n))
     return _number(sorted(shapes[n] for n in names))       # (not by name: a renamed input is the same)
 
 
@@ -4372,7 +4373,7 @@ def mark_built(names):
     before what is built from the changed objects follows, and Blender's undo leaves objects as they are that it takes for unchanged: only
     the object itself can tell after an undo whether it goes with its inputs."""
     shapes = {}
-    for ob in filter(None, map(bpy.data.objects.get, names)):
+    for ob in filter(None, map(object_named, names)):
         if BUILD_KEY in ob and ob.mode != 'EDIT' and ob.library is None:
             mark = _mark_of(ob, shapes)
             if ob.get(BUILT_FROM) != mark:
@@ -4396,19 +4397,23 @@ def after_undo(have):
     _undone = False
     from . import BLEND_KEY, CORNER_KEY, LINK_KEY, SBLEND_KEY, is_curve, is_surface, names_in_use
     have, shapes, good, links = {o.name for o in have}, {}, {}, []
-    for o in bpy.data.objects:
+    keys = (LINK_KEY, SBLEND_KEY, CORNER_KEY, BLEND_KEY, "sc_trim_history", "sc_stitch", "sc_cos")
+    for o in with_keys((BUILD_KEY, *keys)):
         if BUILD_KEY in o:
             fits = (o.get(BUILT_FROM) or _first.get(o.session_uid)) == _mark_of(o, shapes)
             for n in _sources(o):
                 good[n] = good.get(n, True) and fits
             if fits and o.library is None:
                 o.update_tag()                # (Blender put its values back, but does not always work out its place from them)
-        links += [o[key] for key in (LINK_KEY, SBLEND_KEY, CORNER_KEY, BLEND_KEY, "sc_trim_history", "sc_stitch", "sc_cos") if isinstance(o.get(key), str)]
+                for t in _trimmed_by(o):      # (and for the next undo, as update_builds_using)
+                    if t.library is None:
+                        t.update_tag()
+        links += [o[key] for key in keys if isinstance(o.get(key), str)]
     links, edit = set(_QUOTED_NAMES.findall("\n".join(links))), bpy.context.mode != 'OBJECT'
     _in_edit.clear()
     out = []
-    for n in sorted(names_in_use()):
-        o = bpy.data.objects.get(n)
+    for n in sorted(names_in_use() & set(bpy.data.objects.keys())):        # (its strings are names, options, letters)
+        o = object_named(n)
         if o is None or not (is_surface(o) or is_curve(o)):
             continue
         if good.get(n) and json.dumps(n) not in links:
@@ -4439,7 +4444,7 @@ def first_met(obs):
         except ValueError:
             continue
         names.update(n for k in ("curves", "surfaces") for n in (spec.get(k) or ()) if isinstance(n, str))
-    note_built([n for n in names - told if (s := bpy.data.objects.get(n)) is not None and s.session_uid not in _built_from])
+    note_built([n for n in names - told if (s := object_named(n)) is not None and s.session_uid not in _built_from])
     first_marks([o for o in new if not told & set(_sources(o))])
 
 
@@ -4460,7 +4465,7 @@ def news(names):
     """The objects among `names` whose shape is another one than when their history ran last. Blender reports an object also when only its controls
     were switched, or when a tool put it back at Esc: what is built from it must not be built again then (a CV moved by hand on it was lost).
     In Edit Mode what counts is the shape built from there last (moved and undone: the one from before Edit Mode is no news, but was not built)."""
-    obs, edit = [(n, bpy.data.objects.get(n)) for n in names], bpy.context.mode != 'OBJECT'
+    obs, edit = [(n, object_named(n)) for n in names], bpy.context.mode != 'OBJECT'
 
     def new(ob):
         uid = ob.session_uid
@@ -4471,6 +4476,7 @@ def news(names):
     return [n for n, ob in obs if ob is None or new(ob)]
 
 
+@objects_by_name(changes=True)
 def update_builds_using(names, force=False, build=(), cuts=None):
     """`build`: objects whose own history was changed, built again first (also while rebuilds are suspended); `cuts`:
     {surface: (when, trims)} the trims it had before a tool that cuts it no longer (the later cuts come again).
@@ -4493,7 +4499,7 @@ def update_builds_using(names, force=False, build=(), cuts=None):
     if not frozen:
         note_built(names)
     for n in names:
-        if some("sc_cos"):
+        if some("sc_cos", n):
             _quietly("curves on surface", n, follow_cos)  # a surface's curves on surface move with it (not history: always)
     if not force:                                 # Suspend Rebuilds: remembered until Resume Rebuilds
         names = [n for n in names if not defer(n)]
@@ -4509,18 +4515,21 @@ def update_builds_using(names, force=False, build=(), cuts=None):
                                  "cuts": _running["cuts"] if _running else {}, "sides": _running["sides"] if _running else {}}
     for t, (at, loops) in (cuts or {}).items():
         _running["cuts"].setdefault(t, []).append((at - 0.5, loops))
-    done = []
+    done, cut_too = [], {}
     try:
         for n in plan:
-            o = bpy.data.objects.get(n)
+            o = object_named(n)
             if o is not None and BUILD_KEY in o:
+                some.forget(o)
+                if not frozen:
+                    _cut_too(o, cut_too)
                 _rebuild(o)
-                o = bpy.data.objects.get(n)       # (a set fillet with fewer surfaces may be gone)
+                o = object_named(n)       # (a set fillet with fewer surfaces may be gone)
                 if o is not None and not (n in frozen or HELD_KEY in o or str(o.get(REPORT_KEY, "")).startswith("History: ")):
                     done.append(n)
                 if not frozen:
                     note_built([n])
-                if some("sc_cos"):
+                if some("sc_cos", n):
                     _quietly("curves on surface", n, follow_cos)
     finally:
         cut, _running = [t for t in _running["cuts"] if t not in (cuts or {})], outer
@@ -4528,10 +4537,11 @@ def update_builds_using(names, force=False, build=(), cuts=None):
     from .trimedge import follow_trims
     from .trimtool import HISTORY_KEY, update_trim_history
     for n in names + plan:
-        if some(HISTORY_KEY):
+        if some(HISTORY_KEY, n):
             _quietly("trim history", n, update_trim_history)      # Trim Surface with Create History
-        if some(STITCH_KEY):
+        if some(STITCH_KEY, n):
             _quietly("stitch and seam history", n, update_history)
+            some.n = None                                 # (it may have made or deleted some)
     if outer is None:
         filletcheck.settle()
         from .subdalign import lead
@@ -4539,23 +4549,63 @@ def update_builds_using(names, force=False, build=(), cuts=None):
     if cut and outer is None:                     # surfaces trimmed again: Freeform Blends on their trim edges
         _quietly("blends on trim edges", cut, lambda names: follow_trims(names, blends_only=True))
     mark_built(done)                              # (last: a fillet's inputs have their trims now)
+    for n, quiet in cut_too.items():              # (as in mark_built: else an undo leaves them with the trims they have now)
+        o = object_named(n)
+        if o is not None and o.library is None and o.mode != 'EDIT':
+            if quiet:
+                note_built([n])
+            o.update_tag()
     if live:
         history.gone_back()
     return plan
 
 
+def _trimmed_by(ob):
+    """The surfaces that `ob` trims again when it is built (a fillet, a corner ... with history)."""
+    if '"retrim"' not in ob[BUILD_KEY]:
+        return []
+    try:
+        names = json.loads(ob[BUILD_KEY]).get("retrim") or ()
+    except ValueError:
+        return []
+    return [o for o in map(object_named, names) if o is not None]
+
+
+def _cut_too(ob, out):
+    """The surfaces that `ob` trims, {name: nothing that is built from it waits for a change of it}, into `out`."""
+    for o in _trimmed_by(ob):
+        if o.name not in out:
+            out[o.name] = built_at(o.session_uid) == _shape(o)
+
+
 class _Some:
-    """Has any object of the file this key? (Each of the followers walks through the whole file for every changed object: 1500 moved curves took
-    6 s, 3 s of them for that; 2026-12-26.) Asked again when objects came or went."""
+    """Has any object of the file this key, with this name in it, or the object of this name itself? (Each of the followers walks through the whole
+    file for every changed object: 1500 moved curves took 6 s, 3 s of them for that; 2026-12-26.) Asked again when objects came or went, and
+    after a rebuild that may make or delete some or write such a key."""
+    KEYS = "sc_cos", "sc_trim_history", "sc_stitch"
+    PLAIN = {"EXTRUDE", "SKIN", "OFFSET", "REVOLVE", "RAIL", "SQUARE", "PLANAR", "FILLET", "BEVEL"}        # these write the object itself and trims
 
     def __init__(self):
-        self.seen = {}
+        self.n, self.names = None, {}
 
-    def __call__(self, key):
+    def forget(self, ob):
+        """`ob` is about to be built again."""
+        if not any(f'"tool": "{t}"' in ob[BUILD_KEY] for t in self.PLAIN):
+            self.n = None
+
+    def __call__(self, key, name):
         n = len(bpy.data.objects)
-        if self.seen.get(key, (None,))[0] != n:
-            self.seen[key] = (n, any(key in o for o in bpy.data.objects))
-        return self.seen[key][1]
+        if self.n != n:
+            self.n, texts = n, {k: [] for k in self.KEYS}
+            self.names = {k: set() for k in self.KEYS}
+            for o in with_keys(self.KEYS):
+                for k in self.KEYS:
+                    if k in o:
+                        texts[k].append(o[k] if isinstance(o[k], str) else "")
+                        self.names[k].add(json.dumps(o.name))
+            for k, t in texts.items():
+                self.names[k].update(_QUOTED_NAMES.findall("\n".join(t)))
+        return json.dumps(name) in self.names[key]
 
 
 def _quietly(what, name, fn):
@@ -4633,11 +4683,11 @@ def _rebuild(o):
             _running["sides"][at] = _sides(spec)
             never = _never_cut(spec)              # (their trims of now may be a later fillet's)
             for t, was in (spec.get("retrim") or {}).items():
-                T = bpy.data.objects.get(t)
+                T = object_named(t)
                 if T is not None:
                     cuts.setdefault(t, []).append((at, was if t in never else json.loads(T[TRIM_KEY])["loops"] if TRIM_KEY in T else None))
     except Exception as e:                        # one bad object must not stop the others
-        o = bpy.data.objects.get(name)            # (a set fillet with fewer surfaces may have deleted it before)
+        o = object_named(name)            # (a set fillet with fewer surfaces may have deleted it before)
         if o is not None:
             o[REPORT_KEY] = f"History: {e}"
             filletcheck.forget(o)                 # (it stayed where it was, its inputs did not)
@@ -4685,7 +4735,7 @@ def history_plan(names, build=(), cuts=None):
     the same surface later (retrim_at) are built again as well, in the order they were made."""
     from .surfedit import COS_KEY
     uses, specs, cos = {}, {}, {}
-    for o in bpy.data.objects:
+    for o in with_keys((COS_KEY, BUILD_KEY)):
         try:
             if COS_KEY in o:
                 cos[o.name] = json.loads(o[COS_KEY]).get("surface")
@@ -4946,7 +4996,7 @@ class SURFCORE_OT_extrude(_CurveTool, bpy.types.Operator):
         curves = _input_curves(context)
         pv = None
         if self.along == "DIRECTION" and self.direction == "PICKED":
-            vo = bpy.data.objects.get(self.picked_vector)
+            vo = object_named(self.picked_vector)
             if vo is None or vo.get("sc_construction") != "VECTOR":
                 self.report({'INFO'}, "Extrude: Picked Vector needs the name of a construction vector")
                 return {'CANCELLED'}
@@ -5118,7 +5168,7 @@ class SURFCORE_OT_revolve(_CurveTool, bpy.types.Operator):
                 axis = M[:3, :3] @ axis
                 axis /= np.linalg.norm(axis) or 1.0
         elif self.axis_space == "PICKED":
-            vo = bpy.data.objects.get(self.picked_vector)
+            vo = object_named(self.picked_vector)
             if vo is None or vo.get("sc_construction") != "VECTOR":
                 self.report({'INFO'}, "Revolve: Picked Vector needs the name of a construction vector")
                 return {'CANCELLED'}
@@ -5609,7 +5659,7 @@ class SURFCORE_OT_multi_blend(_CurveTool, bpy.types.Operator):
             eds = _hole_edges(obs)
         surfs, items = list(obs), [["E", i, e] for i, e in enumerate(eds)]
         for i, c in enumerate(crvs):
-            on = bpy.data.objects.get(json.loads(c[COS_KEY]).get("surface", "")) if COS_KEY in c else None
+            on = object_named(json.loads(c[COS_KEY]).get("surface", "")) if COS_KEY in c else None
             if on is not None and on not in surfs:
                 surfs.append(on)
             items.append(["C", i, surfs.index(on) if on is not None else -1])
@@ -5869,7 +5919,7 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
         from .curveedit import new_curve
         made = [o for o in context.selected_objects]
         try:
-            ob = new_curve(context, "touch", profile_touch_line(spec), bpy.data.objects.get(spec["curves"][0]))
+            ob = new_curve(context, "touch", profile_touch_line(spec), object_named(spec["curves"][0]))
         except ValueError as e:
             self.report({'WARNING'}, f"Touch line: {e}")
             return
@@ -6001,7 +6051,7 @@ class SURFCORE_OT_profile(_CurveTool, bpy.types.Operator):
 
 def _first_input_object(inputs):
     it = inputs[0]
-    return bpy.data.objects.get(it[1])
+    return object_named(it[1])
 
 
 class SURFCORE_OT_rail(_CurveTool, bpy.types.Operator):
@@ -6516,7 +6566,7 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
         if self.to_surface:                     # Alias: To Surface takes the length from a bounding surface
             from . import is_surface
             owners = {n for n, _e in edges}
-            if not bpy.data.objects.get(self.bound):
+            if not object_named(self.bound):
                 cand = [o for o in context.selected_objects if is_surface(o) and not o.get("sc_display")
                         and o.name not in owners]
                 if not cand:
@@ -6643,7 +6693,7 @@ def _draft_normal(self, context, cs, edges, flip):
                     cs.append(c)
             meets += [(run[a.idx][0].name, ea, run[b.idx][0].name, eb) for a, ea, b, eb in joint_ends(R)]
     for c in cs:
-        so = found.get(c.name) or (bpy.data.objects.get(json.loads(c[COS_KEY]).get("surface", "")) if COS_KEY in c else None)
+        so = found.get(c.name) or (object_named(json.loads(c[COS_KEY]).get("surface", "")) if COS_KEY in c else None)
         if so is None:
             free.append(c.name)
             continue
@@ -6773,7 +6823,7 @@ def _draw_set_overlay():
     from .edges import EDGES, edge_points
     coords = []
     for n in names:
-        ob = bpy.data.objects.get(n)
+        ob = object_named(n)
         if ob is None:
             continue
         try:
@@ -7187,7 +7237,7 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
         """The two sets: as picked (set_a / set_b), else from the picked surfaces (two: one each)."""
         from . import is_surface
         if self.set_a and self.set_b:
-            get = lambda js: [o for o in (bpy.data.objects.get(n) for n in json.loads(js)) if o is not None and is_surface(o)]
+            get = lambda js: [o for o in (object_named(n) for n in json.loads(js)) if o is not None and is_surface(o)]
             return get(self.set_a), get(self.set_b)
         ss = _input_surfaces(context)
         if len(ss) == 2:
@@ -7526,7 +7576,7 @@ def sync_set_pieces(o, spec):
     if spec.get("retrim"):                        # inputs the fillet no longer touches: their trims from before it
         touched = set().union(*(set_contacts(spec, res, k).keys() for k in range(n)))
         for t, loops in spec["retrim"].items():
-            T = bpy.data.objects.get(t)
+            T = object_named(t)
             if T is None or t in touched:
                 continue
             if loops:
@@ -7682,7 +7732,7 @@ def update_contact_curve(ob, spec):
     """History of a fillet's contact curve on surface."""
     from .curveedit import replace_curve
     from .surfedit import COS_KEY, cos_fit
-    fil = bpy.data.objects.get(spec["surfaces"][0])
+    fil = object_named(spec["surfaces"][0])
     if fil is None or BUILD_KEY not in fil or spec["surfaces"][1] not in bpy.data.objects:
         raise ValueError("the fillet or the surface is missing")
     pieces = contact_pieces(json.loads(fil[BUILD_KEY]), spec["surfaces"][1])
@@ -7801,7 +7851,7 @@ def input_loops(spec, k):
     oc = spec.get("open_cut")                   # an old fillet's cut along the contact, opened (filletcut.py)
     if oc and name in oc:
         return oc[name]
-    o = bpy.data.objects.get(name)
+    o = object_named(name)
     return json.loads(o[TRIM_KEY])["loops"] if o is not None and TRIM_KEY in o else None
 
 

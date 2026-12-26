@@ -13,11 +13,14 @@ changed afterwards (here the values stay until Compute runs again, or go when th
 import bpy
 import numpy as np
 
+from .nametable import objects_by_name
+
 KEY = "sc_occlusion"
 ATTR = "sc_ao"
 DIRECTIONS = 256
 
 
+@objects_by_name()
 def canvases(scene):
     """The mesh objects that can show occlusion: the surfaces' displays and plain meshes."""
     from . import display_child, is_surface
@@ -179,7 +182,8 @@ def _targets(context, names):
     ok = [o for o in context.scene.objects if (is_surface(o) or plain_mesh(o)) and o.visible_get() and o.library is None]
     if names:
         return [o for o in ok if o.name in names]
-    picked = [o for o in ok if o.select_get() or (is_surface(o) and any(c.select_get() for c in o.children))]
+    over = {c.parent for c in context.view_layer.objects.selected}          # (o.children walks through the whole file for each surface)
+    picked = [o for o in ok if o.select_get() or (is_surface(o) and o in over)]
     return picked or ok
 
 
@@ -247,12 +251,13 @@ class SURFCORE_OT_occlusion_pick(bpy.types.Operator):
         from . import display_child, is_surface, remember_selection
         bpy.ops.object.select_all(action='DESELECT')
         n = 0
-        for o in _targets(context, None):
-            c = display_child(o) if is_surface(o) else o
-            if c is not None and c.type == 'MESH' and ATTR not in c.data.attributes:
-                o.select_set(True)
-                context.view_layer.objects.active = o
-                n += 1
+        with objects_by_name():
+            for o in _targets(context, None):
+                c = display_child(o) if is_surface(o) else o
+                if c is not None and c.type == 'MESH' and ATTR not in c.data.attributes:
+                    o.select_set(True)
+                    context.view_layer.objects.active = o
+                    n += 1
         remember_selection(context.view_layer)
         self.report({'INFO'}, f"Pick Uncalculated: {n} object(s)")
         return {'FINISHED'}

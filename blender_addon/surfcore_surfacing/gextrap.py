@@ -619,6 +619,7 @@ class SURFCORE_OT_gextrap(_Step, bpy.types.Operator):
         self.asked, self.answered, self.pending, self.entry, self.lit = "", self.connect, "", None, None
         self.list, self.kept, self.made, self.good = [], Kept(), None, None
         self.over, self.edges, self.stale, self.chain, self.at = None, {}, False, False, None
+        self.table = None
         self.first = {(o.parent or o).name if o.get("sc_display") else o.name for o in context.selected_objects}
         if self.amount and not self.properties.is_property_set("measure"):
             self.measure = "LENGTH"
@@ -677,21 +678,44 @@ class SURFCORE_OT_gextrap(_Step, bpy.types.Operator):
         w = np.where(q[..., 3] > 1e-9, q[..., 3], np.nan)
         return np.stack([(q[..., 0] / w + 1.0) * self.region.width / 2.0, (q[..., 1] / w + 1.0) * self.region.height / 2.0], axis=-1), w
 
+    def rows(self):
+        """The edges of self.edges as one table: (their (name, edge), their points (n, 33, 3), the lines a little inside, the middles and half sizes of
+        their boxes); made again when self.edges is another one."""
+        if self.table is None or self.table[0] is not self.edges:
+            rows, pts, ins = [], [], []
+            for name, (_k, lines) in self.edges.items():
+                for e, P, I in lines:
+                    rows.append((name, e))
+                    pts.append(P)
+                    ins.append(P if I is None else I)
+            pts = np.stack(pts) if pts else np.zeros((0, 33, 3))
+            lo, hi = pts.min(axis=1), pts.max(axis=1)
+            self.table = (self.edges, rows, pts, ins, (lo + hi) / 2.0, (hi - lo) / 2.0)
+        return self.table[1:]
+
+    def close(self, m, mid, half, radius):
+        """Which of the boxes reach on the screen to within `radius` pixels of m (some too many, never one too few): only these edges are worth
+        a look at each mouse move."""
+        M = np.array(self.region.data.perspective_matrix, dtype=np.float64)
+        ok = np.ones(len(mid), bool)
+        for row, size, at in ((M[0], self.region.width, m[0]), (M[1], self.region.height, m[1])):
+            for h in (row - (2.0 * (at - radius) / size - 1.0) * M[3], (2.0 * (at + radius) / size - 1.0) * M[3] - row):
+                ok &= ~(mid @ h[:3] + half @ np.abs(h[:3]) + h[3] < 0.0)
+        return np.flatnonzero(ok)
+
     def find(self, context, mouse, fresh=False):
         """What a click takes: a list of picks (two at a free corner), or []."""
         if fresh or not self.edges:
             self.outlines(context)
             self.stale = False
         scale = context.preferences.system.ui_scale or 1.0
-        m, rows, pts, ins = np.asarray(mouse, dtype=np.float64), [], [], []
-        for name, (_k, lines) in self.edges.items():
-            for e, P, I in lines:
-                rows.append((name, e))
-                pts.append(P)
-                ins.append(P if I is None else I)
-        if not rows:
+        m = np.asarray(mouse, dtype=np.float64)
+        every, all_pts, all_ins, mid, half = self.rows()
+        some = self.close(m, mid, half, REACH * scale + 1.0) if every else ()
+        if not len(some):
             return []
-        Q, _w = self.flat(np.stack(pts))
+        rows, pts, ins = [every[j] for j in some], all_pts[some], [all_ins[j] for j in some]
+        Q, _w = self.flat(pts)
         A, B = Q[:, :-1], Q[:, 1:]
         AB = B - A
         s = np.clip(((m - A) * AB).sum(axis=2) / np.maximum((AB * AB).sum(axis=2), 1e-12), 0.0, 1.0)
@@ -726,11 +750,11 @@ class SURFCORE_OT_gextrap(_Step, bpy.types.Operator):
             if np.linalg.norm(Q[j, end] - m) <= reach:
                 P = pts[j][end]
                 tol = self.tol(context)
-                if not any(n != name and x not in ("0", "1") and np.linalg.norm(q[[0, -1]] - P, axis=1).min() <= tol for (n, x), q in zip(rows, pts)):
-                    other = next(((x, q) for (n, x), q in zip(rows, pts) if n == name and x != e and x[0] != e[0]
-                                  and np.linalg.norm(q[[0, -1]] - P, axis=1).min() <= tol), None)
+                there = np.flatnonzero(np.linalg.norm(all_pts[:, [0, -1]] - P, axis=2).min(axis=1) <= tol)
+                if not any(every[r_][0] != name and every[r_][1] not in ("0", "1") for r_ in there):
+                    other = next((x for n, x in (every[r_] for r_ in there) if n == name and x != e and x[0] != e[0]), None)
                     if other is not None:
-                        return [{"o": name, "e": e, "t": 0.5}, {"o": name, "e": other[0], "t": 0.5}]
+                        return [{"o": name, "e": e, "t": 0.5}, {"o": name, "e": other, "t": 0.5}]
         return [{"o": name, "e": e, "t": t}]
 
     def tol(self, context):

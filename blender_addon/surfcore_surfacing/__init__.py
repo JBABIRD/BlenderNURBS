@@ -234,7 +234,7 @@ _no_display_yet = {}
 _no_display_ptr = {}        # pointer -> the name its _no_display_yet entry is under (no scan of all entries)
 
 
-from .nametable import objects_by_name, object_named as _object_named, block_memo as _name_table_memo
+from .nametable import child_with, known_child, object_named, objects_by_name, with_keys
 
 
 _made_displays = None        # {cage pointer: display} inside displays_made_here(), else None
@@ -353,21 +353,14 @@ def display_child(ob):
             return c
     if (ob.name, ob.as_pointer()) in _no_display_yet or (SURF_KEY not in ob and "sc_curve" not in ob):
         return None                             # only surfaces and curves have one
+    c = known_child(ob, DISPLAY_KEY)            # (a cage has one display)
+    if c is not None:
+        return c
     for suffix in (" surface", " curve") if SURF_KEY in ob else (" curve", " surface"):     # their display names
-        c = _object_named(ob.name + suffix)
+        c = object_named(ob.name + suffix)
         if c is not None and c.parent == ob and c.get(DISPLAY_KEY):
             return c
-    memo = _name_table_memo()
-    if memo is not None:                        # a renamed cage keeps its display's old name: one pass over the
-        by_parent = memo.get("displays")        # objects per block finds every display by its parent
-        if by_parent is None:
-            by_parent = memo["displays"] = {c.parent.as_pointer(): c for c in bpy.data.objects
-                                            if c.parent is not None and c.get(DISPLAY_KEY)}
-        return by_parent.get(ob.as_pointer())
-    for c in ob.children:
-        if c.get(DISPLAY_KEY):
-            return c
-    return None
+    return child_with(ob, DISPLAY_KEY)          # (a renamed cage keeps its display's old name)
 
 
 def new_cage_collections(ob):
@@ -396,6 +389,11 @@ def new_cage_collections(ob):
 @persistent
 def _clear_display_cache(_dummy=None):
     """A loaded file can reuse names and addresses: forget the cages of the file before."""
+    with objects_by_name(changes=True):
+        _file_loaded()
+
+
+def _file_loaded():
     _no_display_yet.clear()
     _no_display_ptr.clear()
     history.forget_changes()
@@ -412,7 +410,7 @@ def _clear_display_cache(_dummy=None):
     used = names_in_use()
     if used:                                    # what is built in the file goes with its sources as they are
         bpy.context.view_layer.update()
-        surftools.note_built(used)
+        surftools.note_built(used & set(bpy.data.objects.keys()))
         surftools.first_marks(bpy.data.objects)
 
 
@@ -665,7 +663,7 @@ def do_align_alias(slave, master, link):
     from .surfedit import polynomial_surface
     M, loops, data, edge = polynomial_surface(surface_tuple(master, True)), [], [], link["master_edge"]
     if link.get("mode") == "COS":
-        c = bpy.data.objects.get(link.get("cos", ""))
+        c = object_named(link.get("cos", ""))
         if c is None or "sc_cos" not in c:
             raise ValueError("the curve on surface is gone")
         edge, data = "TRIM", [(float(q[0]), float(q[1])) for q in json.loads(c["sc_cos"])["uv"]]
@@ -815,7 +813,7 @@ def do_align_face(slave, master, spec):
             raise ValueError("the master is not trimmed")
         kind, data = "TRIM", loops[min(spec.get("loop", 0), len(loops) - 1)]
     elif spec["mode"] == "COS":
-        c = bpy.data.objects.get(spec.get("cos", ""))
+        c = object_named(spec.get("cos", ""))
         if c is None or "sc_cos" not in c:
             raise ValueError("the curve on surface is gone")
         kind, data = "TRIM", [(float(q[0]), float(q[1])) for q in json.loads(c["sc_cos"])["uv"]]
@@ -919,7 +917,7 @@ def blend_end_tuple(link, side):
     if fx:
         return (int(fx[0]), [float(x) for x in fx[1]], [tuple(map(float, p)) for p in fx[2]],
                 None if fx[3] is None else [float(w) for w in fx[3]])
-    return curve_end_tuple(bpy.data.objects.get(link[side]), link["end_" + side])
+    return curve_end_tuple(object_named(link[side]), link["end_" + side])
 
 
 def blend_input(ob, end, frac, t=None):
@@ -988,7 +986,7 @@ def _blend_solve(ta, tb, link):
 
 def blend_world(link):
     """(the blend's curve tuple in world space, the start input, the end input) for a link."""
-    a, b = bpy.data.objects.get(link["a"]), bpy.data.objects.get(link["b"])
+    a, b = object_named(link["a"]), object_named(link["b"])
     link = _planarized(link)
     if link.get("kind") == "ffcurve":               # Alias' Freeform Curve Blend (blendedit.ffcurve_cvs)
         from .blendedit import ffcurve_build
@@ -1001,7 +999,7 @@ def blend_world(link):
 
 
 def make_or_update_blend(blend, link):
-    a = bpy.data.objects.get(link["a"])
+    a = object_named(link["a"])
     (deg, knots, pts, _w), ta, tb = blend_world(link)
     if blend is None:
         cu = bpy.data.curves.new("Blend", 'CURVE')
@@ -1062,13 +1060,12 @@ def make_or_update_blend(blend, link):
     return blend
 
 
-def _blends_using(name):
+def _blends_using(name, blends):
     out = []
-    for o in bpy.data.objects:
-        if BLEND_KEY in o:
-            link = json.loads(o[BLEND_KEY])
-            if name in (link["a"], link["b"], link.get("plane")):    # plane: Blend Curve Planarize
-                out.append(o)
+    for o in blends:
+        link = json.loads(o[BLEND_KEY])
+        if name in (link["a"], link["b"], link.get("plane")):    # plane: Blend Curve Planarize
+            out.append(o)
     return out
 
 
@@ -1076,7 +1073,7 @@ def _blend_plane(link):
     """The matrix of a planarized blend's reference plane; of one renamed or deleted the last it was built with; None: no plane."""
     if not link.get("plane"):
         return None
-    pl = bpy.data.objects.get(link["plane"])
+    pl = object_named(link["plane"])
     if pl is not None:
         return pl.matrix_world
     return Matrix([link["plane_at"][i:i + 4] for i in range(0, 16, 4)]) if link.get("plane_at") else None
@@ -1086,7 +1083,7 @@ def blend_made_from(link):
     """A hash of all a blend's shape comes from (input pieces, reference plane, settings); "" when that is not known."""
     if link.get("kind") == "ffcurve":           # Freeform Curve Blend reads more than its two curves
         return ""
-    a, b = bpy.data.objects.get(link["a"]), bpy.data.objects.get(link["b"])
+    a, b = object_named(link["a"]), object_named(link["b"])
     t = [blend_input(o, link["end_" + s], link.get("p" + s), blend_end_tuple(link, s)) for o, s in ((a, "a"), (b, "b"))]
     M = _blend_plane(link)
     own = {key: v for key, v in link.items() if key != "plane_at"}
@@ -1188,11 +1185,10 @@ def create_cage(name, surf_world, collections, ob=None):
 
 def _sblends_using(name):
     out = []
-    for o in bpy.data.objects:
-        if SBLEND_KEY in o:
-            l = json.loads(o[SBLEND_KEY])
-            if name in (l["a"], l["b"]) or any(name in (j["link"]["a"], j["link"]["b"]) for j in l.get("joint") or ()):
-                out.append(o)
+    for o in with_keys((SBLEND_KEY,)):
+        l = json.loads(o[SBLEND_KEY])
+        if name in (l["a"], l["b"]) or any(name in (j["link"]["a"], j["link"]["b"]) for j in l.get("joint") or ()):
+            out.append(o)
     return out
 
 
@@ -1215,7 +1211,7 @@ def _crowned_g0_blend(A, ea, B, eb, crown):
 
 def _sblend_surface(link):
     """Blend Surface's surface (world) from its link alone: (surface, part of edge a, part of edge b, notes)."""
-    a, b = bpy.data.objects.get(link["a"]), bpy.data.objects.get(link["b"])
+    a, b = object_named(link["a"]), object_named(link["b"])
     if not (is_surface(a) and is_surface(b)):
         raise ValueError("a source surface of this blend is missing")
     part_a = part_b = (0.0, 1.0)                # the parts of the two edges the blend uses
@@ -1228,12 +1224,12 @@ def _sblend_surface(link):
         from .fflange import _tol
         from .surfedit import polynomial_surface
         (A, ea), (B, eb) = trimedge.sides(a.name, link["edge_a"], b.name, link["edge_b"],
-                                          flow=link.get("rule") in ("ALIAS2027B", "ALIAS2027C") or
+                                          flow="RUN" if link.get("run") else link.get("rule") in ("ALIAS2027B", "ALIAS2027C") or
                                           (link.get("rule") == "ALIAS2027" and link["la"] == link["lb"] == "G1"))
         res, part_a, part_b, notes = freeform_blend(sc, polynomial_surface(A), ea, polynomial_surface(B), eb, link, _tol())
     else:
         res = trimedge.blend_surface(a.name, link["edge_a"], b.name, link["edge_b"], link["la"], link["lb"], link.get("ta", 1.0),
-                                     link.get("tb", 1.0), link.get("rule"), link.get("explicit"), link.get("form_factor"), notes)
+                                     link.get("tb", 1.0), link.get("rule"), link.get("explicit"), link.get("form_factor"), notes, bool(link.get("run")))
     return res, part_a, part_b, notes
 
 
@@ -1248,14 +1244,15 @@ def _sblend_joined(S, link):
     built again on its own."""
     from .chainrun import meet_held, ready
     S, me = ready(sc, S), (link["a"], link["edge_a"])
+    near = bool(link.get("run")) or link.get("exact", False)        # (neither: histories up to v0.476.0, always the exact solution)
     for j in link["joint"]:
         other = j["link"]
         N = ready(sc, _sblend_surface(other)[0])
         held = tuple(max(_ROWS.get(x.get(k), 0) for x in (link, other)) for k in ("la", "lb"))
         if me < (other["a"], other["edge_a"]):
-            S = meet_held(S, j["end"], N, j["their"], held)[0]
+            S = meet_held(S, j["end"], N, j["their"], held, near)[0]
         else:
-            S = meet_held(N, j["their"], S, j["end"], held)[1]
+            S = meet_held(N, j["their"], S, j["end"], held, near)[1]
     return S
 
 
@@ -1275,7 +1272,7 @@ def sblend_joints(surfs, tol):
 
 
 def make_or_update_sblend(ob, link):
-    a, b = bpy.data.objects.get(link["a"]), bpy.data.objects.get(link["b"])
+    a, b = object_named(link["a"]), object_named(link["b"])
     res, part_a, part_b, notes = _sblend_surface(link)
     if link.get("joint"):                       # Chain Select: the neighbouring pieces meet exactly
         res = _sblend_joined(res, link)
@@ -1317,16 +1314,15 @@ def make_or_update_sblend(ob, link):
 
 def _corner_groups_using(name):
     groups = {}
-    for o in bpy.data.objects:
-        if CORNER_KEY in o:
-            l = json.loads(o[CORNER_KEY])
-            if name in l["blends"]:
-                groups.setdefault(tuple(l["blends"]), []).append(o)
+    for o in with_keys((CORNER_KEY,)):
+        l = json.loads(o[CORNER_KEY])
+        if name in l["blends"]:
+            groups.setdefault(tuple(l["blends"]), []).append(o)
     return groups
 
 
 def make_or_update_corner(blend_names, quads=None, collections=None):
-    blends = [bpy.data.objects.get(n) for n in blend_names]
+    blends = [object_named(n) for n in blend_names]
     if not all(is_surface(b) for b in blends):
         raise ValueError("a blend of this corner is missing")
     tuples = [surface_tuple(b, True) for b in blends]
@@ -1361,11 +1357,21 @@ _busy = False
 
 
 def _slaves_of(name):
-    return [o for o in bpy.data.objects if is_surface(o) and LINK_KEY in o
+    return [o for o in with_keys((LINK_KEY,)) if is_surface(o)
             and json.loads(o[LINK_KEY]).get("master") == name]
 
 
 _STRINGS = re.compile(r'"((?:[^"\\]|\\.)*)"')
+
+
+class UsedNames(set):
+    """names_in_use's names; `by`: {key: the names in the values of this key}."""
+    by = {}
+
+
+def _may_use(used, key, name):
+    """Can an object with this key name `name`? (used: names_in_use's, None: not known. Asked before a walk through the whole file.)"""
+    return not isinstance(used, UsedNames) or name in used.by[key]
 
 
 def names_in_use():
@@ -1373,23 +1379,24 @@ def names_in_use():
     is not among them has nothing that follows it. Without it each changed object searched the whole file six times:
     an undo, which marks every object as changed, took 66 s with 3600 surfaces."""
     keys = (LINK_KEY, SBLEND_KEY, CORNER_KEY, BLEND_KEY, surftools.BUILD_KEY, "sc_trim_history", "sc_stitch", "sc_cos", planeman.ON_CURVE, subdalign.KEY)
-    names = set()
-    for o in bpy.data.objects:
-        if DISPLAY_KEY in o:                          # half of all objects, with none of these
-            continue
+    out = UsedNames()
+    out.by = {key: set() for key in keys}
+    for o in with_keys(keys):
         for key in keys:
             if key in o:
                 v = o[key]
                 if isinstance(v, str):
-                    names.update(_STRINGS.findall(v))
+                    out.by[key].update(_STRINGS.findall(v))
                     if key == "sc_trim_history" and '"own": true' in v:      # its trim follows the surface itself (a script's trim)
-                        names.add(o.name)
-    for n in [n for n in names if "\\" in n]:         # JSON writes other letters as \\uXXXX
-        try:
-            names.add(json.loads(f'"{n}"'))
-        except ValueError:
-            pass
-    return names
+                        out.by[key].add(o.name)
+    for names in out.by.values():
+        for n in [n for n in names if "\\" in n]:         # JSON writes other letters as \\uXXXX
+            try:
+                names.add(json.loads(f'"{n}"'))
+            except ValueError:
+                pass
+        out |= names
+    return out
 
 
 @objects_by_name()
@@ -1417,7 +1424,7 @@ def refresh(ob, depth=0, used=None, touched=None):
         return
     link = json.loads(ob[LINK_KEY]) if LINK_KEY in ob else None
     if link and ob.mode != 'EDIT' and not history.held(ob):        # (Suspend Selected: it keeps its shape)
-        master = bpy.data.objects.get(link["master"])
+        master = object_named(link["master"])
         if is_surface(master):
             try:
                 if link.get("rule") == "ALIAS":
@@ -1435,10 +1442,10 @@ def refresh(ob, depth=0, used=None, touched=None):
     refresh_display(ob)
     if used is not None and ob.name not in used:
         return
-    for s in _slaves_of(ob.name):
-        refresh(s, depth + 1, touched=touched)
+    for s in _slaves_of(ob.name) if _may_use(used, LINK_KEY, ob.name) else ():
+        refresh(s, depth + 1, used, touched)
     fed = [ob.name]
-    for bl in _sblends_using(ob.name):
+    for bl in _sblends_using(ob.name) if _may_use(used, SBLEND_KEY, ob.name) else ():
         if history.held(bl):
             continue
         try:
@@ -1446,13 +1453,13 @@ def refresh(ob, depth=0, used=None, touched=None):
         except ValueError as e:
             bl[REPORT_KEY] = f"Blend Surface failed: {e}"
         fed.append(bl.name)
-        for s in _slaves_of(bl.name):
-            refresh(s, depth + 1, touched=touched)
+        for s in _slaves_of(bl.name) if _may_use(used, LINK_KEY, bl.name) else ():
+            refresh(s, depth + 1, used, touched)
     if touched is not None:
         touched.extend(fed[1:])
     done = set()
     for name in fed:
-        for key, quads in _corner_groups_using(name).items():
+        for key, quads in _corner_groups_using(name).items() if _may_use(used, CORNER_KEY, name) else ():
             if key in done or any([history.held(q) for q in quads]):
                 continue
             done.add(key)
@@ -1577,7 +1584,7 @@ def _drop_hidden_from_box():
         return None
     box, names = _visible_box
     _visible_box.clear()
-    added = [bpy.data.objects.get(n) for n in names]
+    added = [object_named(n) for n in names]
     added = [o for o in added if o is not None]
     owners = {picking.owner(o) for o in added} - {None}
     if not owners:
@@ -1709,9 +1716,8 @@ def _drop_displays_from_edit_mode():
         _busy = True
         try:
             bpy.ops.object.mode_set(mode='OBJECT')
-            for o in ctx.view_layer.objects:
-                if o.select_get():
-                    o.select_set(False)
+            for o in ctx.view_layer.objects.selected[:]:
+                o.select_set(False)
             for o in cages:
                 o.select_set(True)
             if cages:
@@ -1758,6 +1764,7 @@ def before_depsgraph_update(scene, *_args):
 
 
 @persistent
+@objects_by_name(changes=True)
 def on_depsgraph_update(scene, depsgraph):
     was, history.handling = history.handling, True
     try:
@@ -1770,29 +1777,27 @@ def _on_depsgraph_update(scene, depsgraph):
     global _busy, _fix_pending
     moved, refill, uids = [], [], []         # their cached world borders (picking by the border) are out of date
     updated = []
+    objects, colls, touched = renames.reported(depsgraph)
     try:                                      # a renamed object keeps its history
-        ids = [upd.id.original for upd in depsgraph.updates if isinstance(upd.id, (bpy.types.Object, bpy.types.Collection))]
-        renames.seen([x for x in ids if isinstance(x, bpy.types.Object)], [x for x in ids if isinstance(x, bpy.types.Collection)])
+        renames.seen(objects, colls)
     except Exception as e:
         print(f"surfcore: links of renamed objects failed: {e!r}")
     if not renames._state_["undoing"]:
         try:                                  # what Blender's own commands did to surfaces and curves (Apply, Clear Parent ...)
-            keepsafe.updated(depsgraph)
+            keepsafe.updated(touched)
         except Exception as e:
             print(f"surfcore: objects changed by Blender's commands: {e!r}")
-    for upd in depsgraph.updates:
-        if (upd.is_updated_geometry or upd.is_updated_transform) and isinstance(upd.id, bpy.types.Object):
-            ob = upd.id.original
-            updated.append(ob)
-            moved.append(ob.as_pointer())
-            uids.append(ob.session_uid)
-            if SURF_KEY in ob:
-                refill.append(ob.name)
-            elif ob.parent is not None:      # a display changed: its surface's entry
-                moved.append(ob.parent.as_pointer())
-                selsync.changed(ob)
-                if ob.get(DISPLAY_KEY) and SURF_KEY in ob.parent:
-                    refill.append(ob.parent.name)
+    for ob, _geometry, _place in touched:
+        updated.append(ob)
+        moved.append(ob.as_pointer())
+        uids.append(ob.session_uid)
+        if SURF_KEY in ob:
+            refill.append(ob.name)
+        elif ob.parent is not None:          # a display changed: its surface's entry
+            moved.append(ob.parent.as_pointer())
+            selsync.changed(ob)
+            if ob.get(DISPLAY_KEY) and SURF_KEY in ob.parent:
+                refill.append(ob.parent.name)
     if moved:
         borders.invalidate(moved, uids)
         borders.schedule_warm(refill)
@@ -1989,7 +1994,7 @@ def follow(curves, surfaces, used, built=()):
         for n in surfaces:
             try:
                 if first or n in used:
-                    refresh(bpy.data.objects[n], used=used, touched=touched)
+                    refresh(object_named(n), used=used, touched=touched)
             except Exception as e:
                 print(f"surfcore: update of {n!r} failed: {e!r}")
         curves = [n for n in curves if n in used]
@@ -2004,7 +2009,7 @@ def follow(curves, surfaces, used, built=()):
             built = list(built) + surftools.update_builds_using(names) if names else list(built)
         except Exception as e:
             print(f"surfcore: history of {names} failed: {e!r}")
-        obs = [bpy.data.objects.get(n) for n in dict.fromkeys(built) if n in used and again("> " + n)]
+        obs = [object_named(n) for n in dict.fromkeys(built) if n in used and again("> " + n)]
         surfaces, curves = [o.name for o in obs if is_surface(o)], [o.name for o in obs if o is not None and is_curve(o)]
         first, built = False, ()
         if not surfaces and not curves:
@@ -2019,11 +2024,11 @@ def follow_built(built, used):
 def update_blends_from(names):
     """Rebuild the blend surfaces using the curves `names` (and the blends using those, in turn); the names of the blends."""
     todo = list(names)
-    done = set()
+    done, blends = set(), with_keys((BLEND_KEY,)) if todo else ()
     while todo:
         name = todo.pop()
         try:
-            users = _blends_using(name)
+            users = _blends_using(name, blends)
         except Exception as e:
             print(f"surfcore: blend lookup for {name!r} failed: {e!r}")
             continue
@@ -2381,15 +2386,22 @@ class SURFCORE_OT_blend_surface(bpy.types.Operator):
         if self.explicit_control:
             link["explicit"] = {"deg_u": self.u_degree, "max_spans": self.max_spans}
         pairs = [((a.name, ea), (b.name, eb))]
-        if self.chain_select and not (trimedge.is_trim(ea) or trimedge.is_trim(eb)):
-            from .freeform import paired_runs   # each side the run of tangent edges through the picked one (trim edges: not followed)
-            pairs = paired_runs(context, a.name, ea, b.name, eb)
+        if self.chain_select:
+            from .freeform import paired_runs   # each side the run of tangent edges through the picked one
+            try:
+                pairs = paired_runs(context, a.name, ea, b.name, eb)
+            except ValueError as e:
+                pairs = str(e)
             if isinstance(pairs, str):
                 self.report({'WARNING'}, f"Freeform Blend Chain Select: {pairs}")
                 return {'CANCELLED'}
+        if len(pairs) > 1 and any(trimedge.is_trim(e) for p in pairs for _n, e in p):
+            link["run"] = True                  # (a run with trim edges: its pieces turn alike at the joints, freeform.run_joints)
+        elif len(pairs) > 1:
+            link["exact"] = "SAFE"              # (exact joints where they do not throw CVs far away, chainrun.meet_held)
         global _busy
         _busy = True
-        made = []
+        made, apart, turn = [], 0, 0.0
         try:
             for (na, xa), (nb, xb) in pairs:
                 made.append(make_or_update_sblend(None, {**link, "a": na, "edge_a": xa, "b": nb, "edge_b": xb}))
@@ -2397,7 +2409,12 @@ class SURFCORE_OT_blend_surface(bpy.types.Operator):
                 links = [json.loads(bl[SBLEND_KEY]) for bl in made]
                 W = [_sblend_surface(l)[0] for l in links]
                 size = max(float(np.ptp(np.array(S[6], dtype=np.float64), axis=0).max()) for S in W)
-                for i, e, k, f in sblend_joints(W, 1e-4 * size):
+                if link.get("run"):
+                    from .freeform import run_joints
+                    joints, apart = run_joints(links, W)
+                else:
+                    joints = sblend_joints(W, 1e-4 * size)
+                for i, e, k, f in joints:
                     links[i].setdefault("joint", []).append({"end": e, "their": f, "link": {**links[k], "joint": []}})
                     links[k].setdefault("joint", []).append({"end": f, "their": e, "link": {**links[i], "joint": []}})
                 for bl, l in zip(made, links):
@@ -2405,6 +2422,9 @@ class SURFCORE_OT_blend_surface(bpy.types.Operator):
                         for j in l["joint"]:
                             j["link"].pop("joint", None)
                         make_or_update_sblend(bl, l)
+                if joints:
+                    from .freeform import joint_angle
+                    turn = joint_angle([surface_tuple(bl, True) for bl in made], joints)
         except ValueError as e:
             self.report({'ERROR'}, str(e))
             for bl in made:                     # (all or nothing)
@@ -2420,7 +2440,9 @@ class SURFCORE_OT_blend_surface(bpy.types.Operator):
                 del bl[SBLEND_KEY]
         bl = made[-1]
         if len(made) > 1:
-            self.report({'INFO'}, f"Blend Surface: {len(made)} blends along the chains; {bl[REPORT_KEY]}")
+            self.report({'INFO'}, f"Blend Surface: {len(made)} blends along the chains; {bl[REPORT_KEY]}"
+                        + (f"; {apart} joint(s) not closed: the blends do not end together there, or their surfaces are not tangent to each other" if apart else "")
+                        + (f"; the joints are tangent within {turn:.2g} degrees only" if turn > context.scene.surfcore_tol_angle else ""))
             return {'FINISHED'}
         self.report({'INFO'}, f"Blend Surface {a.name} {trimedge.label(ea)} -> {b.name} {trimedge.label(eb)}: {bl[REPORT_KEY]}")
         return {'FINISHED'}
@@ -2563,7 +2585,7 @@ class SURFCORE_OT_align(bpy.types.Operator):
         coss = [c for c in cs if "sc_cos" in c]
         if len(surfs) == 1 and len(coss) == 1:
             # Alias: a curve on surface as the master - the slave's edge goes onto it, continuous with its surface
-            host = bpy.data.objects.get(json.loads(coss[0]["sc_cos"]).get("surface", ""))
+            host = object_named(json.loads(coss[0]["sc_cos"]).get("surface", ""))
             if not is_surface(host) or host == surfs[0]:
                 self.report({'WARNING'}, "Align: the curve on surface must lie on another surface")
                 return {'CANCELLED'}

@@ -227,6 +227,8 @@ def build(sc, A, ea, B, eb, la, lb, ta=1.0, tb=1.0, trims=(False, False), tol=1e
     inner = sorted((own[0] | own[1]).elements())
     if explicit:
         deg = explicit["deg_u"]
+    elif not natural:                           # (a natural edge of a higher degree with full knots beside a trim edge)
+        inner = [x for x, m in sorted((own[0] | own[1]).items()) for _i in range(min(m, deg))]
     if natural and form_factor is None:
         ha, hb = (_hull(s, s.inner, s.deg) for s in (a, b))
         X0 = [s.at(ends) for s in (a, b)]

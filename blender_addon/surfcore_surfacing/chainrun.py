@@ -683,9 +683,26 @@ def meet(A, ea, B, eb):
     return put(A, PA), put(B, PB)
 
 
-def coplanar_held(A, B, J, band, QA, QB):
+FAR = 0.1                   # of the longest arm beside a joint: a CV moves no farther where the exact solution is out of reach,
+SANE = 0.5                  # of that arm: natural edges take the exact solution while no CV moves farther
+COST = 0.02                 # and such a move counts as so many radians between the two sides (it turns the blend off its surfaces)
+
+
+def coplanar_held(A, B, J, band, QA, QB, near=False):
     """coplanar with each CV's change kept in its own directions: QA[c], QB[c] (3 x m arrays, m 0 .. 3) for the CVs across
-    of the two sides; rows of residuals scaled by the lengths, so that units do not matter."""
+    of the two sides; rows of residuals scaled by the lengths, so that units do not matter. near: where the CVs that stay do not allow
+    it exactly the steps run away (CVs many times the arms off): then, of steps cut at several sizes, the nearest within FAR."""
+    A, B = np.array(A), np.array(B)
+    if not near:
+        return _held_steps(A, B, J, band, QA, QB, 1e-12)[-1][:2]
+    arm = max(float(np.linalg.norm(X[band[0]], axis=1).max()) for X in (A, B))
+    far = lambda x: max(float(np.linalg.norm(x[0] - A, axis=1).max()), float(np.linalg.norm(x[1] - B, axis=1).max()))
+    got = [x for r in (1e-12, 1e-5, 1e-4, 1e-3, 3e-3, 1e-2, 3e-2, 0.1, 0.3) for x in _held_steps(A, B, J, band, QA, QB, r, 12)]
+    return min((x for x in got if far(x) <= FAR * arm), key=lambda x: x[2] + COST * far(x) / arm)[:2]            # (the first is where it starts)
+
+
+def _held_steps(A, B, J, band, QA, QB, rcond, count=40):
+    """coplanar_held's Newton steps, cut at rcond: [(A, B, the largest residual)]."""
     A, B = np.array(A), np.array(B)
     cols, deg, knots = band
     v = np.linspace(knots[deg], knots[-deg - 1], 4 * len(cols))
@@ -693,31 +710,58 @@ def coplanar_held(A, B, J, band, QA, QB):
     sv = D @ J[cols]
     sv = sv / np.maximum(np.linalg.norm(sv, axis=1), 1e-300)[:, None]
     at = np.cumsum([0] + [Q.shape[1] for Q in list(QA) + list(QB)])
-    if not at[-1]:
-        return A, B
-    for _ in range(40):
+    out = []
+    for i in range(count + 1):
         a, b = N @ A[cols], N @ B[cols]
         s = np.maximum(np.linalg.norm(a, axis=1) * np.linalg.norm(b, axis=1), 1e-300)
         g = np.einsum("ij,ij->i", sv, np.cross(a, b)) / s
-        if np.abs(g).max() < 1e-14:
-            break
+        out.append((A.copy(), B.copy(), float(np.abs(g).max())))
+        if out[-1][2] < 1e-14 or i == count or not at[-1]:
+            return out
         ga, gb = np.cross(b, sv) / s[:, None], np.cross(sv, a) / s[:, None]
         m = np.zeros((len(v), at[-1]))
         for x, c in enumerate(cols):
             m[:, at[c]:at[c + 1]] += N[:, x, None] * (ga @ QA[c])
             m[:, at[len(QA) + c]:at[len(QA) + c + 1]] += N[:, x, None] * (gb @ QB[c])
-        step = np.linalg.lstsq(m, -g, rcond=1e-12)[0]
+        step = np.linalg.lstsq(m, -g, rcond=rcond)[0]
         for c in range(len(QA)):
             A[c] += QA[c] @ step[at[c]:at[c + 1]]
             B[c] += QB[c] @ step[at[len(QA) + c]:at[len(QA) + c + 1]]
-    return A, B
 
 
-def meet_held(A, ea, B, eb, held):
+def _free(K, held, normal):
+    """The directions (3 x m) in which each of the K CVs beside a joint may move (meet_held); normal(row, the row beside it)."""
+    free = {c: np.eye(3) for c in range(K)}
+    for row, step, n in ((0, 1, held[0]), (K - 1, -1, held[1])):
+        free[row] = np.zeros((3, 0))                # the edge rows stay
+        if n < 1 or K < 3:
+            continue
+        nrm = normal(row, row + step)
+        if np.linalg.norm(nrm) < 1e-300:
+            continue
+        nrm = nrm / np.linalg.norm(nrm)
+        plane = np.linalg.svd(np.eye(3) - np.outer(nrm, nrm))[0][:, :2]
+        for x in range(1, n + 1):
+            r = row + step * x
+            if 0 < r < K - 1:
+                Q = plane if x == n else np.zeros((3, 0))
+                have = free[r]
+                if have.shape[1] == 3:
+                    free[r] = Q
+                elif have.shape[1] and Q.shape[1]:          # (claimed by both sides: along both planes' line)
+                    d = np.cross(np.cross(*have.T), np.cross(*Q.T))
+                    free[r] = (d / np.linalg.norm(d))[:, None] if np.linalg.norm(d) > 1e-12 else np.zeros((3, 0))
+                else:
+                    free[r] = np.zeros((3, 0))
+    return [free[c] for c in range(K)]
+
+
+def meet_held(A, ea, B, eb, held, near=False):
     """meet for surfaces whose edges across (V0, V1) lie on other surfaces (Freeform Blend's pieces along a chain): the edge rows
     of the CVs beside the joint stay, held = (rows at V0, rows at V1) beyond the edge rows that keep the continuity: the first of
     them (G1) moves only in the tangent plane at the joint, further ones (G2, G3) the first stays and the last moves in that
-    plane, so that position, tangent and curvature across are kept. (A, B); unchanged where their CVs across or their weights
+    plane, so that position, tangent and curvature across are kept. near: as coplanar_held; "SAFE": only where the exact solution moves
+    a CV farther than SANE. (A, B); unchanged where their CVs across or their weights
     differ."""
     if A[1] != B[1] or A[5] != B[5] or not np.allclose(A[3], B[3], rtol=0.0, atol=1e-12) \
             or any(S[7] is not None and any(abs(w - 1.0) > 1e-12 for w in S[7]) for S in (A, B)):
@@ -731,30 +775,16 @@ def meet_held(A, ea, B, eb, held):
     K = A[5]
     if A[0] >= 2 and B[0] >= 2 and A[4] >= 4 and B[4] >= 4 and K >= 2:
         a0, b0 = PA[ia] - PA[ib], PB[jb][across] - PB[ja][across]
-        free = {c: np.eye(3) for c in range(K)}
-        for row, step, n in ((0, 1, held[0]), (K - 1, -1, held[1])):
-            free[row] = np.zeros((3, 0))                # the edge rows stay
-            if n < 1 or K < 3:
-                continue
-            nrm = np.cross(J[row + step] - J[row], a0[row]) + np.cross(J[row + step] - J[row], b0[row])
-            if np.linalg.norm(nrm) < 1e-300:
-                continue
-            nrm = nrm / np.linalg.norm(nrm)
-            plane = np.linalg.svd(np.eye(3) - np.outer(nrm, nrm))[0][:, :2]
-            for x in range(1, n + 1):
-                r = row + step * x
-                if 0 < r < K - 1:
-                    Q = plane if x == n else np.zeros((3, 0))
-                    have = free[r]
-                    if have.shape[1] == 3:
-                        free[r] = Q
-                    elif have.shape[1] and Q.shape[1]:          # (claimed by both sides: along both planes' line)
-                        d = np.cross(np.cross(*have.T), np.cross(*Q.T))
-                        free[r] = (d / np.linalg.norm(d))[:, None] if np.linalg.norm(d) > 1e-12 else np.zeros((3, 0))
-                    else:
-                        free[r] = np.zeros((3, 0))
-        Q = [free[c] for c in range(K)]
-        a, b = coplanar_held(a0, b0, J, (list(range(K)), A[1], list(A[3])), Q, Q)
+        QA = QB = _free(K, held, lambda r, q: np.cross(J[q] - J[r], a0[r]) + np.cross(J[q] - J[r], b0[r]))
+        band = (list(range(K)), A[1], list(A[3]))
+        if near == "SAFE":
+            a, b = coplanar_held(a0, b0, J, band, QA, QB)
+            arm = max(float(np.linalg.norm(X, axis=1).max()) for X in (a0, b0))
+            near = not max(float(np.linalg.norm(x - y, axis=1).max()) for x, y in ((a, a0), (b, b0))) <= SANE * arm       # (also not a number)
+        if near:                                # each side's CVs in the tangent plane where they are, not in the one at the joint
+            own = lambda P, i: lambda r, q: np.cross(P[i][q] - P[i][r], P[2 * i if i > 0 else i - 1][r] - P[i - 1 if i > 0 else -1][r])
+            QA, QB = _free(K, held, own(PA, ib)), _free(K, held, own(PB[:, across], jb))
+        a, b = coplanar_held(a0, b0, J, band, QA, QB, near)
         PA[ib], PB[jb] = J - a, (J + b)[across]
     PA[ia], PB[ja] = J, J[across]
     put = lambda S, P: (*S[:6], [tuple(map(float, q)) for q in P.reshape(-1, 3)], S[7])

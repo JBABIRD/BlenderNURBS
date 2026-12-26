@@ -16,6 +16,7 @@ import json
 import bpy
 
 from . import shadeviews
+from .nametable import object_named, objects_by_name
 
 MAT_NAME = "Surfcore User Texture"
 VIEW_KEY = "sc_usertex_view"
@@ -116,6 +117,7 @@ def active(scene):
     return getattr(scene, "surfcore_usertex", False)
 
 
+@objects_by_name()
 def _targets(scene):
     """The displays that show it: the surfaces' named when it was switched on."""
     from . import display_child
@@ -125,7 +127,8 @@ def _targets(scene):
         names = []
     out = []
     for n in names:
-        o = scene.objects.get(n)
+        o = object_named(n)
+        o = o if o is not None and scene in o.users_scene else None
         d = display_child(o) if o is not None else None
         if d is not None and d.type == 'MESH':
             out.append(d)

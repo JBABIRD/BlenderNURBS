@@ -17,6 +17,7 @@ import bpy
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty
 from . import viewmath as view3d_utils
+from .nametable import object_named, with_keys
 
 COS_KEY = "sc_cos"      # curve on surface: {"surface": name, "uv": [[u, v], ...]}
 
@@ -416,14 +417,15 @@ def follow_cos(name):
     from . import is_surface, to_local
     from .curveedit import world
     from .curves import rebuild_display, write_curve
-    ob = bpy.data.objects.get(name)
+    ob = object_named(name)
     if ob is None:
         return
     moved = COS_KEY in ob
     if moved:
         todo = [ob]
     elif is_surface(ob):
-        todo = [c for c in bpy.data.objects if COS_KEY in c and "sc_curve" in c]
+        said = json.dumps(name)                       # (as it stands in their keys: the lines of other surfaces are not read)
+        todo = [c for c in with_keys((COS_KEY,)) if "sc_curve" in c and said in str(c[COS_KEY])]
     else:
         return
     tol = max(float(getattr(bpy.context.scene, "surfcore_tol_position", 1e-5)), 1e-9)
@@ -434,7 +436,7 @@ def follow_cos(name):
         except ValueError:
             continue
         uv = [tuple(map(float, p[:2])) for p in d.get("uv", ())]
-        so = bpy.data.objects.get(d.get("surface") or "")
+        so = object_named(d.get("surface") or "")
         if (not moved and so is not ob) or not is_surface(so) or len(uv) < 2 or c.mode == 'EDIT' or "sc_curve" not in c:
             continue
         if so.name not in shapes:
@@ -1307,7 +1309,7 @@ def trim_click(context, ob, click_uv, curve_names, mode="KEEP"):
         copy = new_surface(context, ob.name, sworld(ob), like=ob, loops=loops)
     n = 0
     for cn in curve_names:
-        c = bpy.data.objects.get(cn)
+        c = object_named(cn)
         if c is None or not curve_belongs(c, ob):
             continue
         uv = cos_uv(c, ob)
@@ -1386,8 +1388,9 @@ class SURFCORE_OT_untrim(bpy.types.Operator):
             # curves on surface: the ones the undone stages used are free again, or deleted as asked (Alias 2027.1,
             # 2026-12-13: Untrim Last with Used in Trim deleted only the last stage's curve; the first stage's stayed
             # in the trim)
-            for cname in [o.name for o in bpy.data.objects if COS_KEY in o]:
-                c = bpy.data.objects.get(cname)
+            said = json.dumps(ob.name)                  # (as it stands in their keys)
+            for cname in [o.name for o in with_keys((COS_KEY,)) if said in str(o[COS_KEY])]:
+                c = object_named(cname)
                 if c is None:
                     continue
                 try:
@@ -2415,14 +2418,27 @@ def edge_chain(context, ob, edge, angle=1.0):
     others = {}
     for o in context.view_layer.objects:
         if o is not None and o is not ob and is_surface(o) and o.visible_get():
-            S = sworld(o)
-            others[o.name] = (o, {e: tips(o, S, e) for e in ("U0", "U1", "V0", "V1")})
+            others[o.name] = (o, sworld(o))
+    # the corners of a surface lie in the box of its CVs (with weights above 0): only where that reaches an end are its edges looked at
+    names, known = list(others), {}
+    P = [np.array(S[6], dtype=np.float64) if S[7] is None or min(S[7]) > 0.0 else np.array([[-np.inf] * 3, [np.inf] * 3]) for _o, S in others.values()]
+    lo, hi = (np.array([f(p, axis=0) for p in P]).reshape(-1, 3) for f in (np.min, np.max))
     found, todo = [(ob, edge)], [tips(ob, sworld(ob), edge)]
     cos = float(np.cos(np.radians(angle)))
     while todo:
         ends, size = todo.pop()
-        for name in list(others):
-            o, es = others[name]
+        room = 1e-4 * np.maximum(size, np.maximum((hi - lo).max(axis=1, initial=0.0), 1e-9))[:, None]
+        room = room * (1.0 + 1e-9) + 1e-9 * (1.0 + max(float(np.abs(p).max()) for p, _d in ends))
+        near = np.zeros(len(names), bool)
+        for p, _d in ends:
+            near |= ((lo - room <= p) & (hi + room >= p)).all(axis=1)
+        for name in [names[i] for i in np.flatnonzero(near)]:
+            if name not in others:
+                continue
+            o, S = others[name]
+            if name not in known:
+                known[name] = {e: tips(o, S, e) for e in ("U0", "U1", "V0", "V1")}
+            es = known[name]
             hit = next((e for e, (E, sz) in es.items()
                         if any(np.linalg.norm(p - q) <= 1e-4 * max(size, sz) and float(d @ -g) >= cos
                                for p, d in ends for q, g in E)), None)
@@ -3614,7 +3630,7 @@ def trim_restore(ob, snap):
         else:
             ob[key] = val
     for name, val in snap["cos"].items():
-        c = bpy.data.objects.get(name)
+        c = object_named(name)
         if c is not None:
             c[COS_KEY] = val
 
@@ -3652,7 +3668,7 @@ def trims_after_edge_move(ob, snap, S_old, S_new, edge, longer, grow):
         except ValueError:                          # an earlier stage the cut empties: Untrim Last can't go there
             ob[STAGES_KEY] = "[]"
     for name, val in snap["cos"].items():           # (shorter: points past the cut stay off the surface)
-        c = bpy.data.objects.get(name)
+        c = object_named(name)
         if c is not None:
             d = json.loads(val)
             d["uv"] = [list(f(p)) for p in d["uv"]]
@@ -3853,7 +3869,7 @@ class SURFCORE_OT_to_bezier(_SEdit, bpy.types.Operator):
             if len(parts) <= 1:
                 continue
             for p in parts:                       # Alias names them surface, surface#2, surface#3 ...
-                nm = "surface" if bpy.data.objects.get("surface") is None else _alias_copy_name("surface")
+                nm = "surface" if object_named("surface") is None else _alias_copy_name("surface")
                 made.append(new_surface(context, nm, p, o))
             if not self.keep:
                 d = display_child(o)
@@ -4020,7 +4036,7 @@ class SURFCORE_OT_shell_unstitch(_SEdit, bpy.types.Operator):
                 base = f"{name}_xshell"
                 for o in members:
                     d = display_child(o)
-                    o.name = base if bpy.data.objects.get(base) in (None, o) else _alias_copy_name(base)
+                    o.name = base if object_named(base) in (None, o) else _alias_copy_name(base)
                     if d is not None:
                         d.name = o.name + " surface"
                     _parent(o, g)
@@ -4722,7 +4738,7 @@ def _alias_copy_name(name):
     """Alias' name for a copy: name#2, name#3 ... (the first free one)."""
     base = name.split("#")[0] if "#" in name and name.rsplit("#", 1)[1].isdigit() else name
     k = 2
-    while bpy.data.objects.get(f"{base}#{k}") is not None:
+    while object_named(f"{base}#{k}") is not None:
         k += 1
     return f"{base}#{k}"
 
@@ -5158,7 +5174,7 @@ def geometry_map(S, crv, opts):
 def update_geometry_map(ob, spec):
     """History of Geometry Mapping: the curve mapped again onto the surface (both may have changed)."""
     from .curveedit import replace_curve, world
-    src, surf = bpy.data.objects.get(spec["curves"][0]), bpy.data.objects.get(spec["surfaces"][0])
+    src, surf = object_named(spec["curves"][0]), object_named(spec["surfaces"][0])
     if src is None or surf is None:
         raise ValueError("the mapped curve or the surface is missing")
     res = geometry_map(sworld(surf), world(src), spec)
@@ -5581,7 +5597,7 @@ class SURFCORE_OT_rotational_scale(bpy.types.Operator):
         from .curveedit import replace_curve
         axis = tuple(self.sc_view)
         for name, (is_c, data) in self._orig.items():
-            o = bpy.data.objects.get(name)
+            o = object_named(name)
             if o is None:
                 continue
             fn = lambda X: rotational_scale_points(X, self.pivot, axis, self.reference, self.scale)  # noqa: E731
@@ -5596,7 +5612,7 @@ class SURFCORE_OT_rotational_scale(bpy.types.Operator):
     def _restore(self, context):
         from .curveedit import replace_curve
         for name, (is_c, data) in self._orig.items():
-            o = bpy.data.objects.get(name)
+            o = object_named(name)
             if o is not None:
                 (replace_curve(o, data) if is_c else replace_surface(o, data))
 

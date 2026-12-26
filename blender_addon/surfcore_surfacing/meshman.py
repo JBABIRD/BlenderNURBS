@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""In-canvas manipulators of Surface From Mesh and Combine Surfaces (and, through curveman.py, of two curve tools).
+"""In-canvas manipulators of Surface From Mesh and Combine Surfaces (and, through curveman.py, of three curve tools).
 
 They stand in the view after the tool was run from the palette (or redone from its options window) with Create History
 on; Query Edit on the surface brings them back.
@@ -778,7 +778,7 @@ def render(picture, size):
 
 class SURFCORE_OT_mesh_manip(bpy.types.Operator):
     """Manipulators of Surface From Mesh (corners, plane), Combine Surfaces (extend, degree, normal arrow), Curve & COS Trim
-    (Range) and Project Tangent"""
+    (Range), Fit Curve and Project Tangent"""
     bl_idname = "surfcore.mesh_manip"
     bl_label = "Surface Manipulators"
     bl_options = {'INTERNAL'}                  # not the last operation: the options window keeps the tool

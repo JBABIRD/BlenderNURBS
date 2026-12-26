@@ -226,7 +226,7 @@ def edge_run(context, name, edge):
     closed). Only surfaces on the same side of the run count (not a blend or fillet leaving the next edge); trim edges are not followed."""
     from mathutils import Vector
     from . import display_child, is_surface, sc
-    from .chainrun import _ends, link
+    from .chainrun import ANGLE, _ends, link
     from .edges import EDGES, edge_curve
     from .surftools import surface_world
     S0 = surface_world(name)
@@ -241,7 +241,7 @@ def edge_run(context, name, edge):
     pool, seen, todo = [(name, edge, first, S0)], {(name, edge)}, [0]
     while todo:
         _n0, e0, c0, T = pool[todo.pop()]
-        for p, _d in _ends(sc, c0):
+        for p, d in _ends(sc, c0):
             into = None
             for n, (lo, hi) in boxes.items():
                 if (p < lo - 10 * tol).any() or (p > hi + 10 * tol).any():
@@ -254,7 +254,8 @@ def edge_run(context, name, edge):
                         c = edge_curve(S, e)
                     except ValueError:
                         continue
-                    if not any(np.linalg.norm(q - p) <= tol for q, _e in _ends(sc, c)):
+                    # (only what goes on from here: by the side edges of an earlier blend its own edges came in, from the other side of the run)
+                    if not any(np.linalg.norm(q - p) <= tol and float(d @ -f) >= np.cos(np.radians(ANGLE)) for q, f in _ends(sc, c)):
                         continue
                     into = _inward(sc, T, e0, c0, p) if into is None else into
                     if float(_inward(sc, S, e, c, p) @ into) <= 0.0:
@@ -266,17 +267,126 @@ def edge_run(context, name, edge):
     return [(pool[i][0], pool[i][1], bool(r)) for i, r in members], closed
 
 
+def _trimmed_run(context, name, edge):
+    """The run through a picked edge that takes trim edges too (trimedge.curve_runs): ([(surface, edge, curve)], closed)."""
+    import bpy
+    from . import trimedge as te
+    ob = bpy.data.objects[name]
+    if te.is_trim(edge):
+        edge = te.find(ob, edge)[0]             # (its name as the surface is trimmed now)
+    elif edge not in te.edges_of(ob):           # a natural edge that is cut: what is left of it
+        from .surftools import surface_world
+        (u0, u1), (v0, v1) = te._domain(surface_world(name))
+        at = (u0, u1)[int(edge[1])] if edge[0] == "U" else (v0, v1)[int(edge[1])]
+        line = [(at, v0), (at, v1)] if edge[0] == "U" else [(u0, at), (u1, at)]
+        edge = te.find(ob, "T" + ";".join(f"{x:.6f},{y:.6f}" for x, y in te._marks(surface_world(name), line)))[0]
+    return next(r for r in te.curve_runs(context, [(name, edge)], True) if any(m[:2] == (name, edge) for m in r[0]))
+
+
+def run_joints(links, surfs):
+    """Where the pieces `surfs` (world tuples, U along the run, in run order) of a run with trim edges meet: ([(i, its end, k, its end)], how
+    many joints are left open). A joint is made exact when the ends of the two pieces lie together and the surfaces on each side go on
+    into each other there (tangent within chainrun's 1 degree); else both cannot be met and each piece keeps to its own surfaces."""
+    from . import sc
+    from .chainrun import ANGLE
+    from .surftools import surface_world
+    cols = [(P[0], P[-1]) for S in surfs for P in [np.array(S[6], dtype=np.float64).reshape(S[4], S[5], 3)]]
+    n, out, left = len(surfs), [], 0
+    off = lambda x, y: max(np.linalg.norm(x[0] - y[0]), np.linalg.norm(x[-1] - y[-1]))
+
+    def normal(name, p):
+        S = surface_world(name)
+        return np.array(sc.surface_eval(S, [sc.surface_closest(S, tuple(map(float, p)))[:2]])[1][0])
+    used = set()
+    for i in range(n if n > 1 else 0):
+        k = (i + 1) % n
+        free = [(off(cols[i][e], cols[k][f]), e, f) for e in (0, 1) for f in (0, 1) if (i, e) not in used and (k, f) not in used]
+        size = max(float(np.ptp(np.array(surfs[x][6], dtype=np.float64), axis=0).max()) for x in (i, k))
+        d, e, f = min(free, default=(np.inf, 0, 0))
+        if d > 2e-4 * size:
+            left += i < n - 1                   # (the last to the first: an open run)
+            continue
+        used |= {(i, e), (k, f)}
+        x, y = cols[i][e], cols[k][f]
+        turn = [np.degrees(np.arcsin(min(1.0, float(np.linalg.norm(np.cross(normal(links[i][s], p), normal(links[k][s], q)))))))
+                for s, g, p, q in (("a", "la", x[0], y[0]), ("b", "lb", x[-1], y[-1])) if links[i][g] != "G0"]
+        if x.shape != y.shape or any(t > ANGLE for t in turn):
+            left += 1
+            continue
+        out.append((i, e, k, f))
+    return out, left
+
+
+def joint_angle(surfs, joints):
+    """The largest angle (degrees) between the pieces' tangent planes along their joints [(i, its end, k, its end)]."""
+    from . import sc
+    from .trimedge import _domain
+    worst = 0.0
+    for i, e, k, f in joints:
+        n = []
+        for S, end in ((surfs[i], e), (surfs[k], f)):
+            u, v = _domain(S)
+            n.append(np.array(sc.surface_eval(S, [(u[end], float(t)) for t in np.linspace(*v, 33)])[1]))
+        worst = max(worst, *(float(x) for x in np.linalg.norm(np.cross(*n), axis=1)))
+    return float(np.degrees(np.arcsin(min(1.0, worst))))
+
+
+def _cut(run):
+    """Whether a trim edge, or a natural edge that is not whole any more, is among the edges [(surface, edge, ...)]."""
+    import bpy
+    from .trimedge import edges_of, is_trim
+    return any(is_trim(m[1]) or m[1] not in edges_of(bpy.data.objects[m[0]]) for m in run)
+
+
+def _pair_trimmed(A, B):
+    """paired_runs for runs with trim edges: of all ways to lay side 2's run beside side 1's (both directions, a closed one begun
+    at any of its joints) the one whose joints and middles lie nearest."""
+    from . import sc
+    (ra, closed_a), (rb, closed_b) = A, B
+    if len(ra) != len(rb):
+        return _uneven(ra, rb)
+    if {m[:2] for m in ra} & {m[:2] for m in rb}:
+        return "the two picked edges are in the same run of tangent edges"
+    if closed_a != closed_b:
+        return f"the run of side {1 if closed_a else 2} is closed, the other is not"
+
+    def places(run):
+        return [[np.array(sc.curve_eval(c, float(c[1][c[0]] + (c[1][-c[0] - 1] - c[1][c[0]]) * f), 0)[0]) for f in (0.0, 0.5, 1.0)] for _n, _e, c in run]
+    pa, pb, n = places(ra), places(rb), len(ra)
+    best = None
+    for back in (False, True):
+        for first in range(n if closed_b else 1):
+            order = [(first - i if back else first + i) % n for i in range(n)] if closed_b else (list(range(n))[::-1] if back else list(range(n)))
+            d = sum(float(np.sum((p - q) ** 2)) for x, i in zip(pa, order) for p, q in zip(x, pb[i][::-1] if back else pb[i]))
+            if best is None or d < best[0]:
+                best = (d, order)
+    return [(x[:2], rb[i][:2]) for x, i in zip(ra, best[1])]
+
+
+def _uneven(ra, rb):
+    return f"side 1 runs over {len(ra)} edge(s), side 2 over {len(rb)}: one blend per pair needs as many on both"
+
+
 def paired_runs(context, a, ea, b, eb):
     """Chain Select: the two sides' runs of edges paired member by member in run order (side 2's run turned to run along side 1's):
     [((surface, edge), (surface, edge))], or a message why not (not as many edges on both sides). One blend per pair; not compared with
     Alias."""
-    from . import sc
+    from . import is_surface, sc
+    from .curveedit import _reverse_curve
     from .edges import edge_curve
+    from .importing import TRIM_KEY
     from .surftools import surface_world
-    ra, _ca = edge_run(context, a, ea)
-    rb, _cb = edge_run(context, b, eb)
+    from .trimedge import is_trim
+    (ra, ca), (rb, cb) = ((None, False) if is_trim(e) else edge_run(context, n, e) for n, e in ((a, ea), (b, eb)))
+    if any(TRIM_KEY in o and is_surface(o) and o.visible_get() for o in context.view_layer.objects):
+        runs = [_trimmed_run(context, *x) for x in ((a, ea), (b, eb))]
+        if any(r is None or _cut(r) for r in (ra, rb, *(r for r, _closed in runs))):
+            return _pair_trimmed(*runs)
     if len(ra) != len(rb):
-        return f"side 1 runs over {len(ra)} edge(s), side 2 over {len(rb)}: one blend per pair needs as many on both"
+        return _uneven(ra, rb)
+    if ca and cb and len(ra) > 1:               # (closed runs have no ends to go by)
+        whole = [[(n, e, _reverse_curve(c) if r else c) for n, e, r in run for c in [edge_curve(surface_world(n), e)]] for run in (ra, rb)]
+        return _pair_trimmed((whole[0], True), (whole[1], True))
 
     def tip(member, last):
         n, e, r = member

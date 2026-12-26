@@ -34,6 +34,8 @@ import zlib
 import bpy
 from bpy.props import EnumProperty, StringProperty
 
+from .nametable import objects_by_name
+
 FOLDER_KEY = "sc_folder"
 SELECT_KEY = "sc_layer_selected"
 NUMBER_KEY = "sc_layer_number"
@@ -321,6 +323,7 @@ def copy_name(name):
     return f"{base}#{k}"
 
 
+@objects_by_name(changes=True)
 def duplicate_layer(scene, coll, parent=None):
     """A copy of the layer (or folder, with the layers in it) and its objects (surfaces with their displays, curves ...)."""
     from . import display_child
