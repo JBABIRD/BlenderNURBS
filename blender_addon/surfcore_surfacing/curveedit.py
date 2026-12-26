@@ -4814,6 +4814,10 @@ def update_curve_build(ob, spec, cuts=None):
         from .featuremod import update_curve
         update_curve(ob, spec)
         return
+    if spec["tool"] == "FDESIGN_CURVE":          # Object Edit > FDesign
+        from .fdesign import update_curve
+        update_curve(ob, spec)
+        return
     if spec["tool"] == "OFFSET_CHAIN":           # offsets of connected curves (Restore Connection)
         update_offset_chain_build(ob, spec)
         return

@@ -751,6 +751,24 @@ def _(ic):
     ic.arrow((34, 28), (26, 33), EDT, 3, 7)
 
 
+@icon("2 Planes")
+def _(ic):
+    ic.poly([(6, 44), (30, 36), (30, 54), (6, 60)], DIM, 3)
+    ic.poly([(32, 14), (54, 4), (60, 26), (38, 36)], FG, 3.6, fill=FG, alpha=50)
+    ic.dot((18, 48), 4, YEL)
+    ic.dot((46, 20), 4, YEL)
+    ic.arrow((22, 40), (38, 25), EDT, 3, 7)
+
+
+@icon("Adjust")
+def _(ic):
+    ic.poly([(6, 36), (26, 30), (30, 52), (10, 58)], DIM, 3)
+    for a, b in (((6, 36), (30, 8)), ((26, 30), (56, 8)), ((30, 52), (56, 34))):
+        ic.arrow(a, b, EDT, 2.4, 6)
+        ic.dot(a, 3.6, YEL)
+        ic.dot(b, 3.6, FG)
+
+
 def _box(ic, c, s, col, alpha):
     ic.poly([(c[0] - s, c[1] - s), (c[0] + s, c[1] - s), (c[0] + s, c[1] + s), (c[0] - s, c[1] + s)], col, 2.6,
             fill=col, alpha=alpha)
@@ -2093,6 +2111,17 @@ def _(ic):
     ic.arrow((16, 40), (30, 52), FG, 3, 7)
 
 
+@icon("FDesign")
+def _(ic):
+    for x, bend, col in ((2, 0, DIM), (34, 9, SRF)):            # a flat reference and its modified one, the same bars on both
+        top = bez((x, 40), (x + 9, 40 - bend * 1.8), (x + 18, 40 - bend * 1.8), (x + 27, 40 + bend * 0.4))
+        ic.poly(top + [(a, b + 16) for a, b in top[::-1]], col, 2.4, fill=col, alpha=40)
+        for i in (6, 17, 28):
+            a, b = top[i], top[i + 6]
+            ic.poly([a, b, (b[0], b[1] - 15), (a[0], a[1] - 15)], EDT, 2.4, fill=EDT, alpha=80)
+    ic.arrow((22, 10), (42, 10), FG, 3, 7)
+
+
 @icon("Object to Plane")
 def _(ic):
     ic.poly([(4, 50), (40, 60), (60, 44), (24, 34)], EVL, 3, fill=EVL, alpha=35)
@@ -2146,6 +2175,14 @@ def _(ic):
     ic.line([(30, 58), (58, 58)], FG, 2.4)
     ic.poly([(58, 58), (52, 54), (52, 62)], FG, 1, fill=FG)
     ic.poly([(30, 58), (36, 54), (36, 62)], FG, 1, fill=FG)
+
+
+@icon("GExtrap")
+def _(ic):
+    ic.patch([(4, 40), (20, 58), (44, 36), (26, 16)], iso=0, alpha=50)
+    ic.poly([(44, 36), (60, 20), (34, 8), (26, 16)], EDT, 2.6, dash=(4, 3))
+    ic.line([(26, 16), (44, 36)], YEL, 3.6)
+    ic.arrow((38, 30), (52, 17), FG, 3, 7)
 
 
 def _lattice_box(ic, col=FG, dash=(4, 3), bulge=0):

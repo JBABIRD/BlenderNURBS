@@ -6878,7 +6878,7 @@ def t_query_edit_tools():
 
 
 # Query Edit (dev/query_edit_survey.py looks at all of them, with their inputs moved as well): the tools that open again ...
-QE_OPENS = set("""feature_modifier accelerated_surface align array_tool ball_corner blend_surface bridge_fillet combine_curves combine_surfaces corner_blend
+QE_OPENS = set("""feature_modifier fdesign accelerated_surface align array_tool ball_corner blend_surface bridge_fillet combine_curves combine_surfaces corner_blend
     contour curvature_curves curve_fillet curve_fit curve_offset curve_project_tangent curve_trim draft extrude fillet_flange fit_scan geometry_mapping highlights horizon intersect isoangle_curves
     mesh_collar mesh_project_curve mesh_project_normal
     mirror multi_blend nurbs_to_subdiv object_offset panel_gap path_array profile profile_blend project rail refit_surfaces revolve round set_planar skin square
@@ -6894,7 +6894,7 @@ QE_NOT = set("""angular_deviation clean_up contact_analysis edit_comment lattice
     mesh_hole_fill mesh_intersect mesh_merge mesh_offset mesh_patch mesh_positioning mesh_reduce mesh_repair mesh_reverse mesh_smooth
     mesh_stitch mesh_subset mesh_theoretical mesh_weld_vertices minmax_curvature mirror_display move_cv_normal move_pivot nurbs_to_mesh
     object_to_plane orient_normals patch_precision planarize_hull prop_mod query_edit reverse_surface_uv reverse_visual
-    rotational_scale set_cplane set_local_axes shell_boolean shell_stitch shell_unstitch smooth_hull soft_mod sort_sections stretch
+    rotational_scale two_planes adjust gextrap set_cplane set_local_axes shell_boolean shell_stitch shell_unstitch smooth_hull soft_mod sort_sections stretch
     subdiv_to_mesh surface_attach surface_close surface_continuity surface_detach surface_extend surface_insert surface_rebuild
     symmetric_modeling symmetry_align text to_bezier toggle_cplane transform_curve transform_cv trim_convert twist_rig unify_normals untrim
     visual_clip wheel_instances zero_transforms add_points blend_constraint_continuity blend_curve_degree grow_shrink primitive selection_set
@@ -7711,6 +7711,380 @@ def t_place():
     finally:
         bpy.data.objects.remove(C)
 
+
+
+def _drop_made(before):
+    """Every object made since `before` (session ids) removed."""
+    for o in [o for o in bpy.data.objects if o.session_uid not in before]:
+        bpy.data.objects.remove(o)
+
+
+def t_two_planes():
+    """2 Planes (refmove.py, Surfcore's own): the maths against its definition, then a surface, a curve, a mesh and a group moved."""
+    from mathutils import Matrix
+    rm = sys.modules[M + ".refmove"]
+    rng = np.random.default_rng(5)
+    bad, least = 0.0, 0.0
+    for _ in range(200):
+        a, b, n, m, x, y = (rng.normal(size=3) for _ in range(6))
+        n, m = n / np.linalg.norm(n), m / np.linalg.norm(m)
+        for way in ("POINT", "SHORTEST", "AXES"):
+            for flip in (False, True):
+                T = rm.two_planes((a, n, x), (b, m, y), way, flip, 0.3, 40.0)
+                q, w = T[:3, :3] @ a + T[:3, 3], T[:3, :3] @ n
+                e = [np.abs(T[:3, :3] @ T[:3, :3].T - np.eye(3)).max(), abs(np.linalg.det(T[:3, :3]) - 1), 1 - abs(w @ m), abs((q - b) @ m - 0.3)]
+                if way != "SHORTEST":
+                    e.append(np.linalg.norm(q - 0.3 * m - b))
+                if way == "AXES":                       # its normal looks along the target's, flipped against it
+                    e.append(abs(w @ m - (-1 if flip else 1)))
+                I = rm.two_planes((a, n, x), (b, m, y), way, flip, 0.3, 40.0, True)
+                e.append(np.abs(I @ T - np.eye(4)).max())
+                bad = max(bad, *e)
+        T = rm.two_planes((a, n, None), (b, m, None), "SHORTEST")
+        d = np.cross(n, m)                              # the line in which the planes cross does not move
+        p = np.linalg.solve(np.array([n, m, d]), [n @ a, m @ b, 0.0])
+        for q in (p, p + d):
+            least = max(least, np.linalg.norm(T[:3, :3] @ q + T[:3, 3] - q) / (1 + np.linalg.norm(q)))
+        ang = math.acos(min(1.0, max(-1.0, (np.trace(T[:3, :3]) - 1) / 2)))
+        least = max(least, abs(ang - math.acos(min(1.0, abs(n @ m)))))
+    check("2 Planes: rigid, the planes meet (offset, rotation, flip), points and axes too, Inverse is the way back", bad < 1e-9, f"{bad:.1e}")
+    check("2 Planes, Shortest: turns about the line in which the planes cross, by the angle between them", least < 1e-6, f"{least:.1e}")
+    near = rm.two_planes(((0, 0, 0), (0, 0, 1), None), ((5, 0, 1), (1e-10, 0, 1), None), "SHORTEST")
+    par = rm.two_planes(((0, 0, 0), (0, 0, 1), None), ((5, 3, 1), (0, 0, -1), None), "SHORTEST")
+    check("2 Planes, Shortest: (nearly) parallel planes: along the normal", np.abs(near[:3, 3] - (0, 0, 1)).max() < 1e-8 and np.abs(par[:3, 3] - (0, 0, 1)).max() < 1e-12,
+          (near[:3, 3].tolist(), par[:3, 3].tolist()))
+
+    before, had = {o.session_uid for o in bpy.data.objects}, ctx.scene.get(rm.LAST)
+    try:
+        one = [0.0, 0.0, 1.0, 1.0]
+        srf = root.create_cage("SMOKE_2pl_s", (1, 1, one, one, 2, 2, [(x * k, (7300 + y) * k, 0.0) for x in (0, 40) for y in (0, 20)], None), [ctx.collection])
+        root.rebuild_display(srf)
+        crv = mk("2pl_c", [(0, 7300, 0), (10, 7310, 5), (20, 7300, 9), (40, 7300, 0)])
+        me = bpy.data.meshes.new("SMOKE_2pl_m")
+        me.from_pydata([(0, 0, 0), (10 * k, 0, 0), (0, 10 * k, 0)], [], [(0, 1, 2)])
+        msh = bpy.data.objects.new("SMOKE_2pl_m", me)
+        top = bpy.data.objects.new("SMOKE_2pl_top", None)
+        ctx.collection.objects.link(msh)
+        ctx.collection.objects.link(top)
+        top.matrix_world = Matrix.Diagonal((1.0, 2.0, 0.5, 1.0))        # an uneven parent: the move has to go into its parent inverse
+        ctx.view_layer.update()
+        msh.parent = top
+        msh.matrix_world = Matrix.Translation((5 * k, 7305 * k, 3 * k)) @ Matrix.Rotation(0.6, 4, 'X')
+        ctx.view_layer.update()
+
+        def places():
+            ctx.view_layer.update()
+            return np.vstack([np.array(root.surface_tuple(srf, world=True)[6]), np.array(ce.world(crv)[2]),
+                              np.array([msh.matrix_world @ v.co for v in me.vertices])]) / k
+        was = places()
+        kw = dict(start_point=(0, 7300 * k, 0), start_normal=(0, 0, 1), target_point=(100 * k, 7300 * k, 50 * k), target_normal=(1, 0, 0))
+        pick([srf, crv, msh])
+        r = bpy.ops.surfcore.two_planes('EXEC_DEFAULT', offset=2 * k, **kw)
+        now = places()
+        want = np.column_stack([102 + was[:, 2], was[:, 1], 50 - was[:, 0]])
+        check("2 Planes: a surface, a curve and a mesh under a stretched parent stand upright 2 mm off the target plane", r == {'FINISHED'}
+              and np.abs(now - want).max() < 2e-3, (r, float(np.abs(now - want).max())))
+        pick([srf, crv, msh])
+        r = bpy.ops.surfcore.two_planes('EXEC_DEFAULT', offset=2 * k, inverse=True, **kw)
+        check("2 Planes, Inverse: back where they were", r == {'FINISHED'} and np.abs(places() - was).max() < 4e-3, float(np.abs(places() - was).max()))
+        pick([crv])
+        n0 = {o.session_uid for o in bpy.data.objects}
+        r = bpy.ops.surfcore.two_planes('EXEC_DEFAULT', keep_original=True, **kw)
+        new = [o for o in bpy.data.objects if o.session_uid not in n0 and "sc_curve" in o]
+        ctx.view_layer.update()
+        c = np.array(ce.world(new[0])[2]) / k if new else np.zeros((4, 3))
+        P = was[4:8]
+        check("2 Planes, Keep Original: a moved copy, the curve stays", r == {'FINISHED'} and len(new) == 1 and np.abs(places() - was).max() < 4e-3
+              and np.abs(c - np.column_stack([100 + P[:, 2], P[:, 1], 50 - P[:, 0]])).max() < 2e-3, (r, len(new)))
+        pick([crv])
+        r = bpy.ops.surfcore.two_planes('EXEC_DEFAULT', start_point=(0, 0, 0))
+        pick([])
+        r2 = bpy.ops.surfcore.two_planes('EXEC_DEFAULT', **kw)
+        check("2 Planes without planes or without objects: nothing happens", r == r2 == {'CANCELLED'} and np.abs(places() - was).max() < 4e-3, (r, r2))
+        pick([crv])
+        crv.constraints.new('LIMIT_LOCATION').use_max_x = True
+        n0 = len(bpy.data.objects)
+        r = [bpy.ops.surfcore.two_planes('EXEC_DEFAULT', keep_original=q, **kw) for q in (False, True)]
+        check("2 Planes: what a constraint holds is left alone, no copy stays behind", r == [{'CANCELLED'}] * 2 and len(bpy.data.objects) == n0, (r, len(bpy.data.objects) - n0))
+    finally:
+        _drop_made(before)
+        if had is None:
+            ctx.scene.pop(rm.LAST, None)
+        else:
+            ctx.scene[rm.LAST] = had
+
+
+def t_adjust():
+    """Adjust (refmove.py, Surfcore's own): one, two and more pairs, scale, best fit (no small change of the move is better), first pair exact."""
+    from mathutils import Matrix
+    rm = sys.modules[M + ".refmove"]
+    rng = np.random.default_rng(8)
+    exact, better, first = 0.0, 0.0, 0.0
+    for _ in range(40):
+        A = rng.normal(size=(5, 3)) * 30
+        R = rm.turn_about((lambda v: v / np.linalg.norm(v))(rng.normal(size=3)), rng.uniform(0, 3.1))
+        t, f = rng.normal(size=3) * 100, rng.uniform(0.3, 3)
+        for n in (2, 3, 5):
+            for mode, g in (("ROTATE", 1.0), ("SCALE", f)):
+                B = g * A[:n] @ R.T + t
+                T = rm.fit_pairs(A[:n], B, mode, "FIRST" if n == 3 else "SHARED")
+                exact = max(exact, float(np.abs(rm.apply(T, A[:n]) - B).max()))
+        B = A @ R.T + t + rng.normal(size=(5, 3))
+        for mode in ("ROTATE", "SCALE"):
+            T, F = rm.fit_pairs(A, B, mode), rm.fit_pairs(A, B, mode, "FIRST")
+            first = max(first, float(np.linalg.norm(rm.apply(F, A[:1]) - B[:1])))
+            for X, c in ((T, B.mean(axis=0)), (F, B[0])):
+                e = float(((rm.apply(X, A) - B) ** 2).sum())
+                for i in range(3):
+                    for s in (1e-3, -1e-3):
+                        Y = (rm.apply(X, A) - c) @ rm.turn_about(np.eye(3)[i], s).T + c
+                        better = max(better, e - float(((Y - B) ** 2).sum()))
+                        if X is T:
+                            better = max(better, e - float(((rm.apply(X, A) + s * np.eye(3)[i] - B) ** 2).sum()))
+                        if mode == "SCALE":
+                            better = max(better, e - float((((rm.apply(X, A) - c) * (1 + s) + c - B) ** 2).sum()))
+    check("Adjust: two, three and five fitting pairs land exactly, with and without scale", exact < 1e-9, f"{exact:.1e}")
+    check("Adjust: pairs that do not fit: least squares (no small turn, shift or scale is better); First Pair Exact keeps the first", better < 1e-9 and first < 1e-9,
+          f"{better:.1e} {first:.1e}")
+    turned = rm.fit_pairs([(0, 0, 0), (1, 0, 0)], [(0, 0, 0), (-3, 0, 0)])
+    one = rm.fit_pairs([(1, 2, 3)], [(4, 4, 4)], "SCALE")
+    said = []
+    for A, B in (([], []), ([(1, 1, 1)] * 2, [(0, 0, 0), (1, 0, 0)]), ([(0, 0, 0), (1, 0, 0)], [(2, 2, 2)] * 2)):
+        try:
+            rm.fit_pairs(A, B, "SCALE")
+        except ValueError as e:
+            said.append(str(e))
+    check("Adjust: opposite lines, one pair, points on one spot", np.allclose(turned[:3, :3] @ (1, 0, 0), (-1, 0, 0)) and abs(np.linalg.det(turned[:3, :3]) - 1) < 1e-12
+          and np.allclose(one[:3, 3], (3, 2, 1)) and np.allclose(one[:3, :3], np.eye(3)) and len(said) == 3, said)
+
+    before, had = {o.session_uid for o in bpy.data.objects}, ctx.scene.get(rm.LAST)
+    try:
+        crv = mk("adj_c", [(0, 7400, 0), (10, 7410, 5), (20, 7400, 9), (40, 7400, 0)])
+        grp = bpy.data.objects.new("SMOKE_adj_g", None)
+        ctx.collection.objects.link(grp)
+        crv.parent = grp
+        crv.matrix_parent_inverse = Matrix.Identity(4)
+        ctx.view_layer.update()
+        P = np.array(ce.world(crv)[2]) / k
+        T = np.eye(4)
+        T[:3, :3], T[:3, 3] = 1.5 * rm.turn_about(np.array((0.0, 0.6, 0.8)), 0.9), (10, -40, 25)
+        Q = rm.apply(T, P)
+        pick([grp, crv])                                                # a picked group and its member: moved once
+        r = bpy.ops.surfcore.adjust('EXEC_DEFAULT', mode="SCALE", pairs=json.dumps({"from": (P * k).tolist(), "to": (Q * k).tolist()}))
+        ctx.view_layer.update()
+        e = float(np.abs(np.array(ce.world(crv)[2]) / k - Q).max())
+        check("Adjust: a group with its curve picked moved, turned and scaled by four pairs, once", r == {'FINISHED'} and e < 5e-3, (r, e))
+        other = mk("adj_o", [(0, 7450, 0), (10, 7460, 5), (20, 7450, 9), (40, 7450, 0)])
+        N = np.array(ce.world(other)[2]) / k
+        pick([other])
+        r = bpy.ops.surfcore.two_planes('EXEC_DEFAULT', again=True, move=json.dumps(rm._from_metres(ctx, ctx.scene[rm.LAST]).ravel().tolist()))
+        ctx.view_layer.update()
+        e = float(np.abs(np.array(ce.world(other)[2]) / k - rm.apply(T, N)).max())
+        check("2 Planes and Adjust, Same Move: the last move on another curve", r == {'FINISHED'} and e < 5e-3, (r, e))
+    finally:
+        _drop_made(before)
+        if had is None:
+            ctx.scene.pop(rm.LAST, None)
+        else:
+            ctx.scene[rm.LAST] = had
+
+
+def t_fdesign():
+    """FDesign (fdesign.py, Surfcore's own) on a whole grille of 52 surfaces, partly trimmed: where the points go against the definition worked
+    out here, every joint before and after at the same (u, v), identity, rigid moves, options, copies with history, fixed edges."""
+    import time
+    where = {"__name__": "fdesign_grille"}
+    path = os.path.join(os.environ.get("SC_TREE") or os.path.expanduser("~/Documents/surfcore"), "dev", "fdesign_grille.py")
+    exec(compile(open(path, encoding="utf-8").read(), path, "exec"), where)
+    se, hi = sys.modules[M + ".surfedit"], sys.modules[M + ".history"]
+    before = {o.name for o in bpy.data.objects}
+    ev = lambda S, uv: np.array(sc.surface_eval(S, [tuple(map(float, q)) for q in uv])[0])
+    nrm = lambda S, uv: np.array(sc.surface_eval(S, [tuple(map(float, q)) for q in uv])[1])
+    run = lambda **kw: bpy.ops.surfcore.fdesign('EXEC_DEFAULT', **{"pairs": json.dumps([["SMOKE_fd_ref", "SMOKE_fd_mod"]]), **kw})
+    now = lambda n: se.sworld(bpy.data.objects[n])
+
+    def cage(name, S, loops=None):
+        ob = root.create_cage("SMOKE_fd_" + name, S, [ctx.collection])
+        if loops:
+            ob["sc_trim"] = json.dumps({"loops": loops})
+        root.rebuild_display(ob)
+        return ob
+    try:
+        S, T = where["references"](k)
+        cage("ref", S), cage("mod", T)
+        parts = [(cage(n, g, lp).name, g, lp) for n, g, lp in where["grille"](k)]
+        names = [n for n, _g, _l in parts]
+        obs = [bpy.data.objects[n] for n in names]
+        ctx.view_layer.update()
+
+        # the joints: border points of one surface that lie on another one, by their (u, v) on both
+        joints = []
+        for i, (n, g, lp) in enumerate(parts):
+            x = np.linspace(0, 1, 25)
+            uv = [q for loop in lp for q in loop] if lp else [q for t in x for q in ((t, 0.0), (t, 1.0), (0.0, t), (1.0, t))]
+            P = ev(g, uv)
+            for j, (m, h, _l) in enumerate(parts):
+                box = np.array(h[6])
+                near = np.flatnonzero(((P > box.min(axis=0) - 1e-6 * k) & (P < box.max(axis=0) + 1e-6 * k)).all(axis=1)) if i != j else ()
+                hit = [(uv[a], sc.surface_closest(h, tuple(P[a].tolist()))) for a in near]
+                hit = [(a, c[0:2] if not isinstance(c[0], (tuple, list)) else c[0]) for a, c in hit if c[2] < 1e-7 * k]
+                if len(hit) > 2:
+                    joints.append((n, m, [a for a, _b in hit], [b for _a, b in hit]))
+
+        def measure():
+            gap, turn = 0.0, 0.0
+            for n, m, a, b in joints:
+                A, B = now(n), now(m)
+                gap = max(gap, float(np.linalg.norm(ev(A, a) - ev(B, b), axis=1).max()) / k)
+                g, h = next(p[1] for p in parts if p[0] == n), next(p[1] for p in parts if p[0] == m)
+                s = lambda x, y: np.degrees(np.arcsin(np.minimum(np.linalg.norm(np.cross(nrm(x, a), nrm(y, b)), axis=1), 1.0)))
+                flat = s(g, h) < 1e-3
+                if flat.any():
+                    turn = max(turn, float(s(A, B)[flat].max()))
+            return gap, turn
+        g0, a0 = measure()
+
+        def exact(P, S=S, T=T):
+            """The definition by itself: the foot by the core's closest point, frames by differences of the core's points."""
+            out = []
+            for p in P:
+                c = sc.surface_closest(S, tuple(p.tolist()))
+                u, v = c[0:2] if not isinstance(c[0], (tuple, list)) else c[0]
+                e, Q = 1e-4, []
+                for X in (S, T):
+                    o, a, b, c2, d = ev(X, [(u, v), (u + e, v), (u - e, v), (u, v + e), (u, v - e)])
+                    n = np.cross(a - b, c2 - d)
+                    Q.append((o, a - b, c2 - d, n / np.linalg.norm(n)))
+                out.append(Q[1][0] + ((p - Q[0][0]) @ Q[0][3]) * Q[1][3])
+            return np.array(out)
+        rng = np.random.default_rng(3)
+        some = [(n, g, rng.uniform(0.05, 0.95, (6, 2))) for n, g, lp in parts if not lp]
+        pick(obs)
+        t = time.time()
+        r = run()
+        t = time.time() - t
+        g1, a1 = measure()
+        off = max(float(np.linalg.norm(ev(now(n), uv) - exact(ev(g, uv)), axis=1).max()) for n, g, uv in some) / k
+        moved = max(float(np.linalg.norm(ev(now(n), uv) - ev(g, uv), axis=1).max()) for n, g, uv in some) / k
+        print(f"     FDesign: {len(parts)} surfaces, {len(joints)} joints, {t:.2f} s, moved {moved:.1f} mm, off {off:.2g} mm, gap {g0:.2g} -> {g1:.2g} mm, smooth {a0:.2g} -> {a1:.2g} degrees")
+        check("FDesign: a grille of 52 surfaces changed in one run, every point where the references put it", r == {'FINISHED'} and off < 2e-3 and moved > 30, (r, off, moved))
+        check("FDesign: all joints still closed, trim edges too, smooth ones still smooth", len(joints) > 100 and g0 < 1e-5 and g1 < 2.5e-3 and a1 < 0.1, (len(joints), g0, g1, a0, a1))
+        check("FDesign: degrees went up, no spans added", all(len(now(n)[2]) == 2 * now(n)[0] + 2 and len(now(n)[3]) == 2 * now(n)[1] + 2 for n in names) and
+              max(max(now(n)[:2]) for n in names) <= 9 and now(names[0])[0] > 2, now(names[0])[:2])
+        check("FDesign: the trims stay at their (u, v)", all(json.loads(bpy.data.objects[n]["sc_trim"])["loops"] == json.loads(json.dumps(lp)) for n, _g, lp in parts if lp))
+
+        def reset():
+            for n, g, _l in parts:
+                se.replace_surface(bpy.data.objects[n], g)
+            pick([bpy.data.objects[n] for n in names])
+        same = lambda: max(np.abs(np.array(now(n)[6]) - np.array(g[6])).max() if now(n)[:2] == g[:2] else 9e9 for n, g, _l in parts) / k
+        reset()
+        run(keep_structure=True)
+        g2 = measure()[0]
+        check("FDesign, Keep Structure: the joints open (the measuring sees it)", g2 > 0.5, g2)
+        reset()
+        clean = same()
+        run(pairs='[["SMOKE_fd_ref", "SMOKE_fd_ref"]]')
+        check("FDesign: modified = reference changes nothing", same() <= clean + 1e-9, (clean, same()))
+        c, s = math.cos(0.7), math.sin(0.7)
+        R, tr = np.array([[c, -s, 0], [s, c, 0], [0, 0, 1]]) @ np.array([[1, 0, 0], [0, c, -s], [0, s, c]]), np.array([300, 100, -200]) * k
+        cage("rigid", (*S[:6], [tuple((R @ np.array(q) + tr).tolist()) for q in S[6]], None))
+        reset()
+        run(pairs='[["SMOKE_fd_ref", "SMOKE_fd_rigid"]]')
+        e = max(np.abs(np.array(now(n)[6]) - np.array(g[6]) @ R.T - tr).max() if now(n)[:2] == g[:2] else 9e9 for n, g, _l in parts) / k
+        check("FDesign: a turned and moved reference moves everything rigidly, degrees kept", e < 1e-4, e)
+
+        # a cubic reference of 5 x 3 spans, wavy slats of 2 spans, 20 mm longer than it: few spans, and only where they are needed
+        def spline(d, s, P):
+            kn = [0.0] * (d + 1) + [i / s for i in range(1, s)] + [1.0] * (d + 1)
+            return kn, np.array([sum(kn[i + 1:i + d + 1]) / d for i in range(d + s)]) if P is None else P
+        (ku, gu), (kv, gv) = spline(3, 5, None), spline(3, 3, None)
+        U, V = np.meshgrid(gu * 700, gv * 280, indexing="ij")
+        a2 = (U - 350) / 350
+        flat = np.stack([U, V, 8 - 16 * a2 * a2], axis=2)
+        bent = np.stack([U + 25 * a2, 140 + (V - 140) * (1.05 - 0.35 * a2 * a2) + 18 * a2 * a2, flat[..., 2] - 45 * a2 * a2], axis=2)
+        bent[3, 2, 2] += 15
+        for m, P in (("wide", flat), ("wide2", bent)):
+            cage(m, (3, 3, ku, kv, 8, 6, [tuple((q * k).tolist()) for q in P.reshape(-1, 3)], None))
+        xs, slats = np.linspace(-20, 720, 5), {}
+        for i in range(3):
+            lo = np.stack([xs, 40 + 80 * i + 4 * np.sin(xs / 90 + i), -10 + 3 * np.cos(xs / 110 + 2 * i)], axis=1)
+            for m, p, q in (("front", lo, lo + (0, 11, 2)), ("side", lo, lo + (0, 1.5, -28))):
+                S2 = (3, 1, spline(3, 2, None)[0], [0.0, 0.0, 1.0, 1.0], 5, 2, [tuple((c * k).tolist()) for c in np.stack([p, q], axis=1).reshape(-1, 3)], None)
+                slats[cage(f"slat{i}_{m}", S2).name] = S2
+        ctx.view_layer.update()
+        pick([bpy.data.objects[m] for m in slats])
+        t = time.time()
+        r = run(pairs='[["SMOKE_fd_wide", "SMOKE_fd_wide2"]]')
+        count = [len(set(now(m)[2])) - 1 for m in slats]
+        x = [(u, 0.0) for u in np.linspace(0, 1, 101)]
+        e = max(np.linalg.norm(ev(now(f"SMOKE_fd_slat{i}_front"), x) - ev(now(f"SMOKE_fd_slat{i}_side"), x), axis=1).max() for i in range(3)) / k
+        t = time.time() - t
+        uv = rng.uniform(0.06, 0.94, (6, 2))
+        off = max(np.linalg.norm(ev(now(m), uv) - exact(ev(g, uv), now("SMOKE_fd_wide"), now("SMOKE_fd_wide2")), axis=1).max() for m, g in slats.items()) / k
+        print(f"     FDesign: slats of 2 spans, reference of 5 x 3: now {count} spans, degree {max(now(m)[0] for m in slats)}, {t:.2f} s, off {off:.2g} mm")
+        check("FDesign: few spans on a reference of several spans (16 with evenly halved ones), the shared edges the same", r == {'FINISHED'} and max(count) <= 8 and e < 1e-9 and off < 2e-3, (count, e, off))
+        check("FDesign: the report counts the spans", "spans 2 x 1 -> " in bpy.data.objects["SMOKE_fd_slat0_front"]["sc_report"], bpy.data.objects["SMOKE_fd_slat0_front"]["sc_report"])
+
+        se.replace_surface(bpy.data.objects["SMOKE_fd_slat0_front"], slats["SMOKE_fd_slat0_front"])
+        pick([bpy.data.objects["SMOKE_fd_slat0_front"]])
+        run(pairs='[["SMOKE_fd_wide", "SMOKE_fd_wide2"]]', max_degree=3)
+        X = now("SMOKE_fd_slat0_front")
+        off = np.linalg.norm(ev(X, uv) - exact(ev(slats["SMOKE_fd_slat0_front"], uv), now("SMOKE_fd_wide"), now("SMOKE_fd_wide2")), axis=1).max() / k
+        check("FDesign, Max. Degree 3: spans do what the degree may not", max(X[:2]) == 3 and off < 2e-3, (X[:2], len(set(X[2])) - 1, off))
+
+        # the options, on one bar's front
+        n = "SMOKE_fd_bar3_front"
+        g = next(q for m, q, _l in parts if m == n)
+        uv = rng.uniform(0.05, 0.95, (8, 2))
+        P = ev(g, uv)
+        feet = [sc.surface_closest(S, tuple(p.tolist())) for p in P]
+        feet = [f[0:2] if not isinstance(f[0], (tuple, list)) else f[0] for f in feet]
+
+        def one(**kw):
+            reset()
+            pick([bpy.data.objects[n]])
+            return run(**kw), now(n)
+        _r, X = one(rotation=False)
+        e = np.abs(ev(X, uv) - P - ev(T, feet) + ev(S, feet)).max() / k
+        check("FDesign, Rotation off: every point moved as the reference below it", e < 2e-3, e)
+        _r, X = one(rotation=False, factor=-1.0)
+        e = np.abs(ev(X, uv) - P + ev(T, feet) - ev(S, feet)).max() / k
+        check("FDesign, Factor -1: the opposite change", e < 2e-3, e)
+        _r, full = one()
+        nu, nv, Q = T[4], T[5], T[6]
+        cage("other", (T[1], T[0], T[3], T[2], nv, nu, [Q[(nu - 1 - i) * nv + j] for j in range(nv) for i in range(nu)], None))
+        _r, X = one(pairs='[["SMOKE_fd_ref", "SMOKE_fd_other"]]')
+        check("FDesign, Alignment: a modified reference with U and V exchanged and reversed gives the same", np.abs(ev(X, uv) - ev(full, uv)).max() / k < 1e-6)
+        _r, X = one(keep_structure=True)
+        check("FDesign, Keep Structure: degrees and spans as they were", X[:6] == g[:6], X[:2])
+        edge = [(0.0, v) for v in np.linspace(0, 1, 9)]
+        _r, X = one(fixed=json.dumps([[n, "U0"]]), tangent=True)
+        e = (np.abs(ev(X, edge) - ev(g, edge)).max() / k, float(np.abs(np.cross(nrm(X, edge), nrm(g, edge))).max()), float(np.linalg.norm(ev(X, uv) - P, axis=1).max()) / k)
+        check("FDesign, Fixed Edges and Tangent: the edge and its normals stay, the rest changes", e[0] < 1e-6 and e[1] < 1e-7 and e[2] > 1, e)
+        r, X = one(pairs='[["SMOKE_fd_ref", "SMOKE_fd_gone"]]')
+        check("FDesign: a missing reference is refused, nothing changed", r == {'CANCELLED'} and X[:6] == g[:6], r)
+
+        # copies with history
+        reset()
+        line = ce.new_curve(ctx, "SMOKE_fd_line", (1, [0.0, 0.0, 1.0, 1.0], [(50 * k, 40 * k, -5 * k), (500 * k, 150 * k, -20 * k)], None))
+        ctx.view_layer.update()
+        some = [bpy.data.objects[m] for m in ("SMOKE_fd_plate", n)] + [line]
+        pick(some)
+        had = {o.name for o in bpy.data.objects}
+        r = run(duplicate=True)
+        new = {json.loads(o["sc_build"])["own"]: o for o in bpy.data.objects if o.name not in had and "sc_build" in o}
+        e = np.abs(ev(se.sworld(new[n]), uv) - ev(full, uv)).max() / k if n in new else None
+        check("FDesign, Duplicate: changed copies of surfaces and a curve, the originals stay", len(new) == 3 and e is not None and e < 2e-3 and np.array_equal(np.array(now(n)[6]), np.array(g[6])), (len(new), e))
+        mod = bpy.data.objects["SMOKE_fd_mod"]
+        se.replace_surface(mod, (*T[:6], [(x, y, z + 7 * k) for x, y, z in T[6]], None))
+        e = np.abs(ev(se.sworld(new[n]), uv) - ev(full, uv) - (0, 0, 7 * k)).max() / k
+        q = np.array(ce.world(new["SMOKE_fd_line"])[2])[0] - np.array(ce.world(line)[2])[0]
+        check("FDesign, Create History: the copies follow the modified reference", e < 2e-3 and np.linalg.norm(q) / k > 1, (e, (q / k).tolist()))
+        check("FDesign: Query Edit opens a copy again", bool(hi.reopen(ctx, new[n])), hi._last)
+    finally:
+        for o in [o for o in bpy.data.objects if o.name not in before]:
+            bpy.data.objects.remove(o)
 
 
 def t_mesh_tools():
@@ -17371,6 +17745,572 @@ def t_close_trimmed():
             bpy.data.objects.remove(ch)
         bpy.data.objects.remove(ob)
     check("Close on a trimmed surface: the surface and its trim stay as they are (Alias)", same, r)
+
+
+def _gx_shapes():
+    """Test shapes for GExtrap (mm): a wavy degree 5 surface, exactly polynomial, the same as three connected pieces that run every which way,
+    one of them raised to degree 6, and their neighbour cut shorter across."""
+    gm = sys.modules[M + ".gextrapmath"]
+    se = sys.modules[M + ".surfedit"]
+
+    def f(a, b):
+        return (8000 + 100 * a + 8 * b * b, 90 * b - 6 * a * b, 25 * a * (1 - a) + 12 * math.sin(2.2 * b + 0.5) * (1 + 0.4 * a))
+
+    def fitted(du, dv, ku, kv):
+        gu, gv = ([sum(q[i + 1:i + p + 1]) / p for i in range(len(q) - p - 1)] for q, p in ((ku, du), (kv, dv)))
+        Y = np.array([[f(a, b) for b in gv] for a in gu]) * k
+        X = np.einsum('ia,jb,abc->ijc', np.linalg.inv(gm.basis(ku, du, gu)), np.linalg.inv(gm.basis(kv, dv, gv)), Y)
+        return (du, dv, ku, kv, len(gu), len(gv), [tuple(map(float, q)) for q in X.reshape(-1, 3)], None)
+    one = fitted(5, 5, [0.0] * 6 + [1.0] * 6, [0.0] * 6 + [1.0] * 6)
+    spans = fitted(3, 3, [0.0] * 4 + [0.3, 0.6] + [1.0] * 4, [0.0] * 4 + [0.5] + [1.0] * 4)
+    a, rest = sc.surface_split(one, "V", 0.4)
+    b, c = sc.surface_split(rest, "V", 0.5)
+    run = [se.reverse_v(a), se.swap_uv(b), se.swap_uv(se.reverse_v(sc.surface_change_degree(c, "v", 6)[0]))]
+    return one, spans, list(zip(run, ("U1", "V1", "V1")))
+
+
+def _gx_line(S, edge, v, n=6001):
+    """Points across an edge, from the opposite edge to it, at the fraction v along it (straight from the core)."""
+    (u0, u1), (v0, v1) = sys.modules[M + ".surfedit"].domain(S)
+    t = np.linspace(0, 1, n) if edge[1] == "1" else np.linspace(1, 0, n)
+    uv = [(u0 + (u1 - u0) * float(x), v0 + (v1 - v0) * v) if edge[0] == "U" else (u0 + (u1 - u0) * v, v0 + (v1 - v0) * float(x)) for x in t]
+    return np.array(sc.surface_eval(S, uv)[0])
+
+
+def _gx_len(P):
+    return float(np.linalg.norm(np.diff(P, axis=0), axis=1).sum())
+
+
+def _gx_far(P, Q):
+    """Largest distance of the points P from the polyline Q."""
+    a, ab = Q[:-1], np.diff(Q, axis=0)
+    out = 0.0
+    for p in P:
+        x = np.clip(((p - a) * ab).sum(axis=1) / np.maximum((ab * ab).sum(axis=1), 1e-300), 0, 1)
+        out = max(out, float(np.linalg.norm(a + ab * x[:, None] - p, axis=1).min()))
+    return out
+
+
+def _gx_off(S, big, n=15):
+    """Largest distance of the surface S from the surface `big` (closest points of the core)."""
+    (u0, u1), (v0, v1) = sys.modules[M + ".surfedit"].domain(S)
+    P = sc.surface_eval(S, [(u0 + (u1 - u0) * i / n, v0 + (v1 - v0) * j / n) for i in range(n + 1) for j in range(n + 1)])[0]
+    return max(sc.surface_closest(big, tuple(p))[2] for p in P)
+
+
+def t_gextrap():
+    """GExtrap on single curves and surfaces: lengths measured on the results, evenly and unevenly, + and -, percentages, both sides."""
+    gx = sys.modules[M + ".gextrap"]
+    one, spans_, _run = _gx_shapes()
+    before = {o.name for o in bpy.data.objects}
+    P0 = lambda n, e, t: json.dumps([{"o": n, "e": e, "t": t}])
+    try:
+        ob = root.create_cage("SMOKE_gx", one, [ctx.collection])
+        root.rebuild_display(ob)
+        run = lambda **kw: bpy.ops.surfcore.gextrap('EXEC_DEFAULT', **kw)
+        now = lambda o=ob: root.surface_tuple(o, world=True)
+
+        def reset(S=one):
+            sys.modules[M + ".surfedit"].replace_surface(ob, S)
+        # evenly: exact
+        worst, far, r = 0.0, 0.0, []
+        for e in ("U0", "U1", "V0", "V1"):
+            for d in (20, -20, -60):
+                reset()
+                L = _gx_len(_gx_line(one, e, 0.5))
+                r.append(run(picks=P0("SMOKE_gx", e, 0.5), amount=d * k))
+                worst = max(worst, abs((_gx_len(_gx_line(now(), e, 0.5)) - L) / k - d))
+                big = sc.surface_extend(one, e, 40 * k)
+                far = max(far, _gx_off(now(), big) / k)
+        check("GExtrap, evenly: +20 / -20 / -60 mm at each edge, the middle line's length; the surface lies on the original one's continuation",
+              all(q == {'FINISHED'} for q in r) and worst < 1e-3 and far < 1e-3, (f"lengths {worst:.1e} mm, off {far:.1e} mm"))
+        # unevenly: the clicked end gets the amount, the other nothing or its share, straight in between; degrees and spans kept
+        info, good = [], True
+        for name, S in (("one span", one), ("spans", spans_)):
+            for e, t, other in (("U1", 0.9, 0), ("V0", 0.1, 25)):
+                for d in (20, -20):
+                    reset(S)
+                    kw = dict(picks=P0("SMOKE_gx", e, t), amount=d * k, spread='UNEVEN', other=other)
+                    r = run(**kw)
+                    R = now()
+                    got = [(_gx_len(_gx_line(R, e, v)) - _gx_len(_gx_line(S, e, v))) / k for v in (0, 0.5, 1)]
+                    pulled, held = (got[2], got[0]) if t > 0.5 else (got[0], got[2])
+                    off = _gx_off(R, sc.surface_extend(S, e, 60 * k)) / k
+                    same = (R[0], R[1], R[4], R[5]) == (S[0], S[1], S[4], S[5])
+                    opp = e[0] + "10"[int(e[1])]
+                    kept = np.abs(np.array(ef_edge(R, opp)) - np.array(ef_edge(S, opp))).max() / k
+                    ok = r == {'FINISHED'} and same and abs(pulled - d) < 2e-2 and abs(held - d * other / 100) < 2e-2 and off < 0.03 and kept < 2e-3
+                    good = good and ok
+                    info.append((name, e, d, [round(x, 4) for x in got], f"off {off:.4f}", f"far edge {kept:.1e}", ok))
+        check("GExtrap, unevenly: the clicked end's side edge gets the amount, the other Other End, degrees and spans stay, the opposite edge too; "
+              "at most 0.03 mm off the original", good, info)
+        reset(spans_)
+        run(picks=P0("SMOKE_gx", "U1", 0.9), amount=20 * k, spread='UNEVEN', refine=2)
+        off = _gx_off(now(), sc.surface_extend(spans_, "U1", 60 * k)) / k
+        ends = [(_gx_len(_gx_line(now(), "U1", v)) - _gx_len(_gx_line(spans_, "U1", v))) / k for v in (0, 1)]
+        check("GExtrap, Refine 2: under 0.001 mm off, the side edges exact", off < 1e-3 and abs(ends[0]) < 1e-3 and abs(ends[1] - 20) < 1e-3, (off, ends))
+        # percentages, both sides, the same length everywhere
+        reset()
+        L = _gx_len(_gx_line(one, "V1", 0.5))
+        run(picks=P0("SMOKE_gx", "V1", 0.5), measure='PERCENT', percent=-10)
+        a = _gx_len(_gx_line(now(), "V1", 0.5)) / L
+        reset()
+        run(picks=P0("SMOKE_gx", "V1", 0.5), measure='PERCENT', percent=10, both=True)
+        b = _gx_len(_gx_line(now(), "V1", 0.5)) / L
+        reset()
+        run(picks=P0("SMOKE_gx", "U1", 0.5), amount=15 * k, equal=True)
+        c = [(_gx_len(_gx_line(now(), "U1", v)) - _gx_len(_gx_line(one, "U1", v))) / k for v in (0, 0.3, 0.7, 1)]
+        check("GExtrap: -10 % of itself, +10 % on both sides, the same length everywhere", abs(a - 0.9) < 1e-5 and abs(b - 1.2) < 1e-4
+              and max(abs(x - 15) for x in c) < 1e-2, (a, b, c))
+        # curves
+        cv = mk("gx_c", [(8000, 200, 0), (8030, 260, 5), (8080, 230, 30), (8120, 200, 0), (8160, 210, 10), (8200, 260, 0)])
+        C0 = ce.world(cv)
+        clen = lambda C: _gx_len(np.array([sc.curve_eval(C, float(C[1][C[0]] + (C[1][-C[0] - 1] - C[1][C[0]]) * x), 0)[0] for x in np.linspace(0, 1, 6001)]))
+        L, res = clen(C0), []
+        for e, kw, want in (("1", dict(amount=20 * k), L + 20 * k), ("0", dict(amount=-35 * k), L - 35 * k), ("1", dict(measure='PERCENT', percent=-25), 0.75 * L),
+                            ("0", dict(measure='PERCENT', percent=10, both=True), 1.2 * L)):
+            ce.replace_curve(cv, C0)
+            r = run(picks=P0(cv.name, e, 0), **kw)
+            C1 = ce.world(cv)
+            stays = 0.0 if kw.get("both") else float(np.linalg.norm(np.array(C1[2][0 if e == "1" else -1]) - np.array(C0[2][0 if e == "1" else -1]))) / k
+            res.append((r == {'FINISHED'}, abs(clen(C1) - want) / k, stays))
+        check("GExtrap on a curve: +20 mm, -35 mm, -25 %, +10 % at both ends; the other end stays", all(q[0] and q[1] < 2e-3 and q[2] < 2e-3 for q in res), res)
+        # refused: nothing left, closed, no amount; copies
+        reset()
+        was = list(now()[6])
+        r = [run(picks=P0("SMOKE_gx", "U1", 0.5), amount=-500 * k), run(picks=P0("SMOKE_gx", "U1", 0.9), amount=-500 * k, spread='UNEVEN'),
+             run(picks=P0("SMOKE_gx", "U1", 0.5)), run(amount=5 * k), run(picks=P0("gone", "U1", 0.5), amount=5 * k)]
+        n = 7
+        ring = [(8000 + x, 400 + 10 * math.cos(2 * math.pi * (j % 4) / 4), 10 * math.sin(2 * math.pi * (j % 4) / 4)) for x in (0, 40) for j in range(n)]
+        tube = root.create_cage("SMOKE_gx_t", (1, 3, [0.0, 0.0, 1.0, 1.0], [float(i - 3) for i in range(n + 4)], 2, n, [tuple(q * k for q in p) for p in ring], None), [ctx.collection])
+        root.rebuild_display(tube)
+        r.append(run(picks=P0(tube.name, "V1", 0.5), amount=5 * k))
+        ok = all(q == {'CANCELLED'} for q in r) and np.abs(np.array(now()[6]) - np.array(was)).max() == 0
+        r2 = run(picks=P0(tube.name, "U1", 0.9), amount=5 * k, spread='UNEVEN')
+        x = np.array(now(tube)[6])[:, 0] / k
+        check("GExtrap refuses to leave nothing, an edge a closed surface does not have, no amount; a tube's end goes evenly whatever was clicked",
+              ok and r2 == {'FINISHED'} and abs(x.max() - 8045) < 2e-3 and abs(x.min() - 8000) < 2e-3, (r, r2, x.max()))
+        names = {o.name for o in bpy.data.objects}
+        r = run(picks=P0("SMOKE_gx", "U1", 0.5), amount=20 * k, duplicate=True)
+        new = [o for o in bpy.data.objects if o.name not in names and root.is_surface(o)]
+        check("GExtrap, Duplicate: a longer copy, the original stays", r == {'FINISHED'} and len(new) == 1 and np.abs(np.array(now()[6]) - np.array(was)).max() == 0
+              and abs((_gx_len(_gx_line(now(new[0]), "U1", 0.5)) - _gx_len(_gx_line(one, "U1", 0.5))) / k - 20) < 1e-2, (r, len(new)))
+        # rational: a quarter cylinder longer round the arc and unevenly along its axis
+        w = math.sqrt(0.5)
+        arc = [(0, 50), (50, 50), (50, 0)]
+        Q = (2, 1, [0.0] * 3 + [1.0] * 3, [0.0, 0.0, 1.0, 1.0], 3, 2, [((8000 + x) * k, y * k, z * k) for x, y in arc for z in (0, 40)], [1.0, 1.0, w, w, 1.0, 1.0])
+        out = []
+        for e, t, kw in (("U1", 0.5, {}), ("U1", 0.9, dict(spread='UNEVEN', refine=2)), ("V1", 0.9, dict(spread='UNEVEN'))):
+            reset(Q)
+            r = run(picks=P0("SMOKE_gx", e, t), amount=15 * k, **kw)
+            P = np.vstack([_gx_line(now(), "U1", v, 60) for v in (0, 0.3, 0.6, 1)]) / k
+            out.append((r == {'FINISHED'}, float(np.abs(np.hypot(P[:, 0] - 8000, P[:, 1]) - 50).max())))
+        check("GExtrap on a rational quarter cylinder: still the cylinder", all(q[0] for q in out) and out[0][1] < 1e-3 and out[1][1] < 1e-2 and out[2][1] < 2e-2, out)
+    finally:
+        for o in [o for o in bpy.data.objects if o.name not in before]:
+            bpy.data.objects.remove(o)
+
+
+def ef_edge(S, edge):
+    return sys.modules[M + ".extendfree"].edge_points(S, edge, 12)
+
+
+def t_gextrap_run():
+    """GExtrap over connected edges: joints measured on the results, the amount along the whole run, trims and curves on surface."""
+    gx, se = sys.modules[M + ".gextrap"], sys.modules[M + ".surfedit"]
+    one, spans_, parts = _gx_shapes()
+    before = {o.name for o in bpy.data.objects}
+    try:
+        obs = []
+        for i, (S, e) in enumerate(parts):
+            obs.append(root.create_cage(f"SMOKE_gxr{i}", S, [ctx.collection]))
+            root.rebuild_display(obs[-1])
+        reset = lambda: [se.replace_surface(o, S) for o, (S, _e) in zip(obs, parts)]
+        now = lambda i: root.surface_tuple(obs[i], world=True)
+        ends = {0: (1, 0), 1: (0, 1), 2: (1, 0)}                  # each edge's own parameter at the run's start and end side
+        whole = lambda S, i, s: _gx_line(S, parts[i][1], ends[i][s], 3001)
+        where = {}
+        for i, (S, e) in enumerate(parts):                       # (found, not assumed: which side edges coincide)
+            for s in (0, 1):
+                where[i, s] = whole(S, i, s)
+        closed = max(np.abs(where[0, 1] - where[1, 0]).max(), np.abs(where[1, 1] - where[2, 0]).max()) / k
+        picks = lambda t, order=(1, 0, 2): json.dumps([{"o": obs[i].name, "e": parts[i][1], "t": t if i == order[-1] else 0.5} for i in order])
+        res, big = [], sc.surface_extend(one, "U1", 60 * k)
+        for d in (20, -20):
+            for what, kw, t in (("even", {}, 0.5), ("equal", dict(equal=True), 0.5), ("uneven", dict(spread='UNEVEN'), 0.0), ("refined", dict(spread='UNEVEN', other=30, refine=2), 0.0)):
+                reset()
+                r = bpy.ops.surfcore.gextrap('EXEC_DEFAULT', picks=picks(t), amount=d * k, **kw)
+                lines = {(i, s): whole(now(i), i, s) for i in range(3) for s in (0, 1)}
+                gain = [(_gx_len(lines[q]) - _gx_len(where[q])) / k for q in ((0, 0), (0, 1), (1, 0), (1, 1), (2, 0), (2, 1))]
+                gap = max(_gx_far(a[::60], b) for a, b in ((lines[0, 1], lines[1, 0]), (lines[1, 0], lines[0, 1]), (lines[1, 1], lines[2, 0]), (lines[2, 0], lines[1, 1]))) / k
+                off = max(_gx_off(now(i), big) for i in range(3)) / k
+                edges = [root.sc.surface_eval(parts[i][0], [tuple(q) for q in np.array(gx_edge_uv(parts[i][0], parts[i][1]))])[0] for i in range(3)]
+                L = np.array([_gx_len(np.array(P)) for P in edges])
+                at = np.concatenate([[0], np.cumsum(L)]) / L.sum()
+                lo = 0.3 if what == "refined" else 0.0
+                want = [d * (lo + (1 - lo) * x) for x in (at[0], at[1], at[1], at[2], at[2], at[3])] if "ne" in what else [d] * 6
+                miss = max(abs(a - b) for a, b in zip(gain, want))
+                res.append((what, d, r == {'FINISHED'} and gap < 1e-3 and off < 1e-3 and miss < (0.6 if what == "even" else 5e-3), f"gap {gap:.1e} off {off:.1e}", [round(x, 3) for x in gain]))
+        check("GExtrap over three connected surfaces (directions mixed, degree 5 and 6): joints closed, on the original, an uneven pull runs straight "
+              "through the whole run", closed < 1e-3 and all(q[2] for q in res), (closed, res))
+        # neighbours of different length across: a step each, as Extend, would open the joint
+        a, b = sc.surface_split(one, "V", 0.4)
+        b = sc.surface_split(b, "U", 0.3)[1]
+        se.replace_surface(obs[0], a)
+        se.replace_surface(obs[1], b)
+        res = []
+        for d in (20, -20):
+            for kw in ({}, dict(spread='UNEVEN')):
+                se.replace_surface(obs[0], a)
+                se.replace_surface(obs[1], b)
+                bpy.ops.surfcore.gextrap('EXEC_DEFAULT', picks=json.dumps([{"o": obs[0].name, "e": "U1", "t": 0.5}, {"o": obs[1].name, "e": "U1", "t": 0.95}]), amount=d * k, **kw)
+                A, B = _gx_line(now(0), "U1", 1.0), _gx_line(now(1), "U1", 0.0)
+                step = np.linalg.norm(_gx_line(sc.surface_extend(a, "U1", 20 * k), "U1", 1.0)[-1] - _gx_line(sc.surface_extend(b, "U1", 20 * k), "U1", 0.0)[-1]) / k
+                res.append((float(np.linalg.norm(A[-1] - B[-1])) / k, _gx_far(B[::60], A) / k, round(step, 3)))
+        check("GExtrap, neighbours of different length across: the joint's corner stays one point", all(q[0] < 1e-3 and q[1] < 1e-3 for q in res), res)
+        # history: a surface built on one follows, a refused run changes nothing
+        reset()
+        was = [now(i)[6] for i in range(3)]
+        r = bpy.ops.surfcore.gextrap('EXEC_DEFAULT', picks=picks(0.0), amount=-300 * k, spread='UNEVEN')
+        check("GExtrap over a run: refused where a surface would be used up, all of them as they were", r == {'CANCELLED'} and
+              max(np.abs(np.array(now(i)[6]) - np.array(was[i])).max() for i in range(3)) == 0, r)
+        # two edges of one surface (a corner click)
+        se.replace_surface(obs[0], one)
+        L = [_gx_len(_gx_line(one, e, 0.5)) for e in ("U1", "V1")]
+        bpy.ops.surfcore.gextrap('EXEC_DEFAULT', picks=json.dumps([{"o": obs[0].name, "e": e, "t": 0.5} for e in ("U1", "V1")]), measure='PERCENT', percent=10)
+        R = now(0)
+        off = _gx_off(R, sc.surface_extend(sc.surface_extend(one, "U1", 40 * k), "V1", 40 * k)) / k
+        g = [_gx_len(_gx_line(R, e, 0.5)) / q - 1 for e, q in zip(("U1", "V1"), L)]
+        check("GExtrap on both edges of a corner: 10 % each, on the original's continuation", off < 1e-3 and max(abs(x - 0.1) for x in g) < 5e-3, (off, g))
+    finally:
+        for o in [o for o in bpy.data.objects if o.name not in before]:
+            bpy.data.objects.remove(o)
+
+
+def gx_edge_uv(S, edge, n=2000):
+    (u0, u1), (v0, v1) = sys.modules[M + ".surfedit"].domain(S)
+    t = np.linspace(0, 1, n)
+    x = {"U0": u0, "U1": u1, "V0": v0, "V1": v1}[edge]
+    return [(x, v0 + (v1 - v0) * q) if edge[0] == "U" else (u0 + (u1 - u0) * q, x) for q in t]
+
+
+def t_gextrap_trim():
+    """GExtrap unevenly on a trimmed surface: the hole and a curve on surface stay in place, the face goes out with its edge or is cut."""
+    se = sys.modules[M + ".surfedit"]
+    one, _s, _r = _gx_shapes()
+    before = {o.name for o in bpy.data.objects}
+    try:
+        ob = root.create_cage("SMOKE_gxt", one, [ctx.collection])
+        outer = [(0.1, 0.05), (1, 0.05), (1, 0.95), (0.1, 0.95)]
+        hole = [(0.5, 0.3), (0.5, 0.7), (0.7, 0.7), (0.7, 0.3)]
+        ob["sc_trim"] = json.dumps({"loops": [outer, hole]})
+        cos = ce.new_curve(ctx, "SMOKE_gxt_c", sc.curve_from_cvs([tuple(p) for p in sc.surface_eval(one, [(0.2, 0.2), (0.3, 0.4), (0.4, 0.5), (0.6, 0.8)])[0]], 3, "uniform"))
+        cos["sc_cos"] = json.dumps({"surface": ob.name, "uv": [[0.2, 0.2], [0.4, 0.5], [0.6, 0.8]]})
+        root.rebuild_display(ob)
+        se.replace_surface(ob, one)                             # (the curve's uv line now as Surfcore keeps it)
+        P3 = lambda S, uv: np.array(sc.surface_eval(S, [tuple(map(float, q)) for q in uv])[0])
+        line = lambda a, b, n=400: P3(one, [np.array(a) + (np.array(b) - np.array(a)) * i / n for i in range(n + 1)])
+        ring = np.vstack([line(a, b) for a, b in zip(hole, hole[1:] + hole[:1])])
+        keep = {q: ob[q] for q in ("sc_trim", "sc_surface")} | {"cv": list(ob["sc_cv"]), "cos": cos["sc_cos"]}
+        res = {}
+        for d in (20, -20):
+            ob["sc_trim"], cos["sc_cos"] = keep["sc_trim"], keep["cos"]
+            se.replace_surface(ob, one)
+            r = bpy.ops.surfcore.gextrap('EXEC_DEFAULT', picks=json.dumps([{"o": ob.name, "e": "U1", "t": 0.9}]), amount=d * k, spread='UNEVEN')
+            S = root.surface_tuple(ob, world=True)
+            L = [np.array(lp) for lp in json.loads(ob["sc_trim"])["loops"]]
+            L.sort(key=lambda q: -np.ptp(q[:, 0]) * np.ptp(q[:, 1]))
+            h = _gx_far(P3(S, L[1]), ring) / k
+            c = _gx_far(P3(S, json.loads(cos["sc_cos"])["uv"]), P3(one, json.loads(keep["cos"])["uv"])) / k
+            hi = se.domain(S)[0][1]
+            on = L[0][np.abs(L[0][:, 0] - hi) < 1e-9]
+            left = _gx_far(P3(S, L[0][L[0][:, 0] < 0.5]), np.vstack([line((0.1, 0.95), (0.1, 0.05)), line((0.1, 0.05), (1, 0.05)), line((0.1, 0.95), (1, 0.95))])) / k
+            res[d] = (r == {'FINISHED'} and len(L) == 2 and h < 2e-2 and c < 2e-2 and left < 2e-2 and len(on) >= 2 and abs(on[:, 1].min() - 0.05) < 0.01
+                      and abs(on[:, 1].max() - 0.95) < 0.01, len(L), h, c, left, on.tolist()[:4])
+        check("GExtrap unevenly on a trimmed surface: hole, curve on surface and the other sides stay in place, the face reaches the new edge (+20, -20 mm)",
+              all(q[0] for q in res.values()), res)
+        ob["sc_trim"], cos["sc_cos"] = keep["sc_trim"], keep["cos"]
+        se.replace_surface(ob, one)
+        r = bpy.ops.surfcore.gextrap('EXEC_DEFAULT', picks=json.dumps([{"o": ob.name, "e": "U1", "t": 0.9}]), amount=-70 * k, spread='UNEVEN', other=80)
+        L = [np.array(lp) for lp in json.loads(ob["sc_trim"])["loops"]]
+        check("GExtrap: a cut through the hole leaves one boundary", r == {'FINISHED'} and len(L) == 1, (r, len(L)))
+        ob["sc_trim"], cos["sc_cos"] = json.dumps({"loops": [[(0.8, 0.1), (0.95, 0.1), (0.95, 0.9), (0.8, 0.9)]]}), keep["cos"]
+        se.replace_surface(ob, one)
+        was = {q: ob[q] for q in ("sc_trim", "sc_surface")}
+        r = bpy.ops.surfcore.gextrap('EXEC_DEFAULT', picks=json.dumps([{"o": ob.name, "e": "U1", "t": 0.9}]), amount=-70 * k, spread='UNEVEN', other=80)
+        check("GExtrap: a cut that takes the whole trimmed face is refused, nothing changes", r == {'CANCELLED'} and all(ob[q] == v for q, v in was.items())
+              and np.abs(np.array(list(ob["sc_cv"])) - np.array(keep["cv"])).max() == 0 and cos["sc_cos"] == keep["cos"], r)
+    finally:
+        for o in [o for o in bpy.data.objects if o.name not in before]:
+            bpy.data.objects.remove(o)
+
+
+def _gx_meet(A, ea, va, B, eb, vb, n=3001):
+    """How two surfaces meet along a joint, from the core's points only: (gap in mm, angle between the normals in degrees, distance of the
+    corners at the moved edges in mm). va, vb: which side line (0 / 1 along the picked edge) is the joint."""
+    P, Q = _gx_line(A, ea, va, n), _gx_line(B, eb, vb, n)
+
+    def normals(S, e, v, L):
+        N = _gx_line(S, e, v + (1e-5 if v < 0.5 else -1e-5), n) - L
+        N = np.cross(np.gradient(L, axis=0, edge_order=2), N)
+        return N / np.linalg.norm(N, axis=1)[:, None]
+    M, N = normals(A, ea, va, P)[::30], normals(B, eb, vb, Q)
+    j = np.argmin(((P[::30][:, None] - Q[None]) ** 2).sum(axis=2), axis=1)
+    bend = np.degrees(np.arcsin(np.clip(np.linalg.norm(np.cross(M, N[j]), axis=1), 0, 1))).max()
+    return max(_gx_far(P[::30], Q), _gx_far(Q[::30], P)) / k, float(bend), float(np.linalg.norm(P[-1] - Q[-1])) / k
+
+
+def t_gextrap_hard():
+    """What the stress run of 2026-12-26 found (dev/stress_refmove_gextrap.py): a trimmed closed surface moved at its seam, the deviation told on
+    surfaces of many spans, a pull at a pole, many separate edges, what cannot be picked, objects of a reference file."""
+    from types import SimpleNamespace
+    gx, se, pk = (sys.modules[M + "." + n] for n in ("gextrap", "surfedit", "picking"))
+    before, q, c4 = {o.session_uid for o in bpy.data.objects}, 1 / math.sqrt(2), [0.0] * 4 + [1.0] * 4
+    ring = [(0, 1, 1), (-1, 1, q), (-1, 0, 1), (-1, -1, q), (0, -1, 1), (1, -1, q), (1, 0, 1), (1, 1, q), (0, 1, 1)]
+    P0 = lambda n, e, t=0.5: json.dumps([{"o": n, "e": e, "t": t}])
+    try:
+        # a closed cylinder's side with a trim: the old edge lies on the seam, where the surface passes twice
+        cyl = (2, 1, [0, 0, 0, .25, .25, .5, .5, .75, .75, 1, 1, 1.0], [0, 0, 1, 1.0], 9, 2,
+               [((9000 + 30 * x) * k, 30 * y * k, z * k) for x, y, _w in ring for z in (0, 50)], [w for _x, _y, w in ring for _z in (0, 1)])
+        res = []
+        for e in ("U0", "U1"):
+            for tool in ("gextrap", "surface_extend"):
+                for d in (15, -15) if tool == "gextrap" else (15,):
+                    ob = root.create_cage("SMOKE_gxh", cyl, [ctx.collection])
+                    hole = [(0.4, 0.3), (0.6, 0.3), (0.6, 0.7), (0.4, 0.7)]
+                    ob["sc_trim"] = json.dumps({"loops": [[(0, 0), (1, 0), (1, 1), (0, 1)], hole]})
+                    root.rebuild_display(ob)
+                    pick([ob])
+                    if tool == "gextrap":
+                        r = bpy.ops.surfcore.gextrap('EXEC_DEFAULT', picks=P0(ob.name, e), amount=d * k)
+                    else:
+                        r = bpy.ops.surfcore.surface_extend('EXEC_DEFAULT', edge=e, length=d * k)
+                    L = [np.array(lp) for lp in json.loads(ob["sc_trim"])["loops"]]
+                    new = min(L, key=lambda a: np.ptp(a[:, 0])) if len(L) == 2 else np.zeros((1, 2))
+                    X = np.array(sc.surface_eval(root.surface_tuple(ob, world=True), [tuple(map(float, a)) for a in new])[0])
+                    Y = np.array(sc.surface_eval(cyl, hole)[0])
+                    off = max(float(np.linalg.norm(X - y, axis=1).min()) for y in Y) / k
+                    res.append((e, tool, d, r == {'FINISHED'} and len(L) == 2 and off < 1e-3 and len(root.display_child(ob).data.polygons) > 0, round(off, 5)))
+                    _drop_made(before)
+        check("GExtrap and Extend at the seam of a closed trimmed surface: the hole stays where it was", all(a[3] for a in res), res)
+        # many short spans with bends: the deviation told against the nearest of many points
+        n = 40
+        kn = [0.0] * 4 + list(np.linspace(0, 1, n - 2)[1:-1]) + [1.0] * 4
+        S = (3, 3, [float(x) for x in kn], c4, n, 4, [((x * 250.0 / (n - 1)) * k, (40.0 * y + 3 * math.sin(x)) * k, 12 * math.sin(x * 1.1) * (1 + 0.1 * y) * k)
+                                                      for x in range(n) for y in range(4)], None)
+        made = gx.plan({"a": S}, [{"o": "a", "e": "U1", "t": 0.95}], None, 10.0, "UNEVEN")
+        X = np.array(sc.surface_eval(made["new"]["a"], [(float(x), float(y)) for x in np.linspace(0, 1, 121) for y in np.linspace(0, 1, 5)])[0])
+        D = np.array(sc.surface_eval(sc.surface_extend(S, "U1", 40 * k), [(float(x), float(y)) for x in np.linspace(0, 1, 2401) for y in np.linspace(0, 1, 41)])[0])
+        true = max(float(np.sqrt(((D - x) ** 2).sum(axis=1).min())) for x in X) / k
+        said = max(made["off"]) / k
+        check("GExtrap unevenly over 37 spans: the deviation it tells is the real one", true - 0.75 < said < true + 0.5, (said, true))
+        # a side that comes to a point cannot be pulled there
+        tri = (1, 1, [0, 0, 1, 1.0], [0, 0, 1, 1.0], 2, 2, [(0, 0, 0), (0, 0, 0), (50 * k, 0, 0), (50 * k, 40 * k, 0)], None)
+        said = []
+        for t in (0.05, 0.95):
+            try:
+                gx.plan({"a": tri}, [{"o": "a", "e": "V1", "t": t}], 5 * k, 0.0, "UNEVEN")
+                said.append("done")
+            except ValueError as e:
+                said.append(str(e))
+        check("GExtrap pulled at a pole: said so; at the other end it works", "point" in said[0] and said[1] == "done", said)
+        # many separate edges; what cannot be picked is no choice in the view
+        obs = [root.create_cage(f"SMOKE_gxm{i}", (3, 3, c4, c4, 4, 4, [((9000 + (i % 15) * 60 + a * 15) * k, ((i // 15) * 60 + b * 15) * k, 3 * math.sin(a + b + i) * k)
+                                                                      for a in range(4) for b in range(4)], None), [ctx.collection]) for i in range(150)]
+        for o in obs:
+            root.rebuild_display(o)
+        t = time.time()
+        made = gx.plan({o.name: root.surface_tuple(o, world=True) for o in obs}, [{"o": o.name, "e": "U1", "t": 0.5} for o in obs], 5 * k, 0.0)
+        t = time.time() - t
+        check(f"GExtrap on 150 separate edges at once ({t:.1f} s)", len(made["new"]) == 150 and len(made["moves"]) == 150 and t < 8, t)
+        pk.set_template(obs[0], True)
+        lay = bpy.data.collections.new("SMOKE_gxref")
+        ctx.scene.collection.children.link(lay)
+        lay.objects.link(obs[1])
+        lay.hide_select = True
+        names = set(gx.SURFCORE_OT_gextrap.outlines(SimpleNamespace(edges={}), ctx))
+        check("GExtrap offers no templates and nothing on a Reference layer", {obs[2].name, obs[3].name} <= names and not {obs[0].name, obs[1].name} & names, len(names))
+        bpy.data.collections.remove(lay)
+        # an object of a reference file
+        path = os.path.join(tempfile.mkdtemp(prefix="sc_smoke_"), "ref.blend")
+        bpy.data.libraries.write(path, {obs[2], *obs[2].children})
+        _drop_made(before)
+        with bpy.data.libraries.load(path, link=True) as (src, dst):
+            dst.objects = list(src.objects)
+        got = [x for x in dst.objects if x is not None]
+        for x in got:
+            ctx.scene.collection.objects.link(x)
+        ref = next(x for x in got if "sc_surface" in x)
+        was = list(ref["sc_cv"])
+        r = bpy.ops.surfcore.gextrap('EXEC_DEFAULT', picks=P0(ref.name, "U1"), amount=5 * k)
+        check("GExtrap on an object of a reference file: refused, unchanged", r == {'CANCELLED'} and list(ref["sc_cv"]) == was, r)
+        for x in got:
+            bpy.data.objects.remove(x)
+        for lib in [x for x in bpy.data.libraries if x.filepath == path]:
+            bpy.data.libraries.remove(lib)
+    finally:
+        _drop_made(before)
+
+
+def t_gextrap_connect():
+    """GExtrap, Connect Joints: panels fitted one by one (they only nearly meet) carried on: gaps, angles, corners and movement measured on the
+    results with the core's points."""
+    gx, se = sys.modules[M + ".gextrap"], sys.modules[M + ".surfedit"]
+    before = {o.name for o in bpy.data.objects}
+
+    def body(x, y):                                              # (a crowned panel)
+        return 8000 + x + 6 * math.sin(y / 400), y, 60 * math.exp(-((x - 300) / 420) ** 2) + 25 * math.cos(y / 330) + 0.00003 * x * y
+
+    def panel(y0, y1, du, dv, su, sv, x0=100.0, lift=0.0, f=body, x1=lambda y: 500 + 40 * math.cos(y / 300), n=31):
+        P = [f(x0 + (x1(y) - x0) * i / (n - 1), y) for i in range(n) for y in [y0 + (y1 - y0) * j / (n - 1) for j in range(n)]]
+        return sc.surface_fit_grid([(x * k, y * k, (z + lift) * k) for x, y, z in P], n, n, du, dv, su, sv)
+    panels = [panel(-450, -200, 3, 3, 2, 1), panel(-200, 100, 5, 5, 1, 1), panel(100, 380, 3, 3, 3, 2)]
+    obs = []
+
+    def put(Ss):
+        while len(obs) < len(Ss):
+            obs.append(root.create_cage(f"SMOKE_gxc{len(obs)}", Ss[len(obs)], [ctx.collection]))
+        for o, S in zip(obs, Ss):
+            se.replace_surface(o, S)
+        ctx.view_layer.update()
+    now = lambda n=3: [root.surface_tuple(o, world=True) for o in obs[:n]]
+
+    def go(edges, t=0.5, **kw):
+        return bpy.ops.surfcore.gextrap('EXEC_DEFAULT', picks=json.dumps([{"o": o.name, "e": e, "t": t} for o, e in zip(obs, edges)]), **kw)
+    built = lambda S: (S[0], S[1], len(set(S[2])) - 1, len(set(S[3])) - 1)
+    try:
+        # gap, angle, corner, how far the surfaces went, what stays
+        put(panels)
+        meet = lambda T: [_gx_meet(T[i], "U1", 1.0, T[i + 1], "U1", 0.0) for i in (0, 1)]
+        orig = meet(panels)
+        big = [sc.surface_extend(S, "U1", 150 * k) for S in panels]
+        res = {}
+        for what, d, t, kw in (("even", 30, 0.5, {}), ("far", 80, 0.5, {}), ("uneven", 30, 0.95, dict(spread='UNEVEN')), ("shorter", -30, 0.5, {}),
+                               ("uneven shorter", -30, 0.95, dict(spread='UNEVEN')), ("refined", 80, 0.95, dict(spread='UNEVEN', refine=1)),
+                               ("same length", 30, 0.5, dict(equal=True)), ("both", 30, 0.5, dict(both=True))):
+            shapes = []
+            for connect in (False, True):
+                put(panels)
+                r = go(["U1"] * 3, t, amount=d * k, connect=connect, **kw)
+                shapes.append(now())
+            loose, tight = map(meet, shapes)
+            A, B = shapes
+            moved = max(_gx_far(_gx_line(b, "U1", v, 60), _gx_line(a, "U1", v, 3001)) for a, b in zip(A, B) for v in (0, 0.25, 0.5, 0.75, 1)) / k
+            free = max(_gx_far(_gx_line(B[i], "U1", v, 60), _gx_line(A[i], "U1", v, 3001)) for i, v in ((0, 0.0), (2, 1.0))) / k
+            opp = max(np.linalg.norm(np.array(ef_edge(a, "U0")) - np.array(ef_edge(b, "U0")), axis=1)[2:-2].max() for a, b in zip(A, B)) / k
+            wide = max(g[0] for g in loose + orig)
+            ok = (r == {'FINISHED'} and all(g[0] < 1e-3 and g[2] < 1e-6 and g[1] < o[1] + 0.05 for g, o in zip(tight, orig)) and moved < wide + 0.01
+                  and free < 1e-3 and (what == "both" or opp < 0.5 * max(g[0] for g in orig) + 1e-3) and built(B[1])[2:] == built(A[1])[2:])
+            res[what] = (ok, f"gaps {[round(g[0], 4) for g in loose]} -> {[round(g[0], 5) for g in tight]}", f"angles {[round(g[1], 3) for g in loose]} -> "
+                         f"{[round(g[1], 3) for g in tight]}", f"moved {moved:.3f}, free sides {free:.1e}, opposite edges {opp:.1e}", [built(S) for S in B])
+        check("GExtrap, Connect Joints on panels that only nearly meet (0.04 mm): no gap over 0.001 mm, one corner, no angle opened, the free sides stay, "
+              "no surface moved by more than the gap", all(q[0] for q in res.values()), res)
+        # far out: the joints that were smooth stay so
+        small = [panel(y0, y1, *q, x0=10.0, f=lambda x, y: tuple(c / 4 + (6000 if i == 0 else 0) for i, c in enumerate(body(4 * x, 4 * y))),
+                       x1=lambda y: 100 + 10 * math.cos(y / 75)) for y0, y1, q in ((-20, 40, (3, 3, 2, 1)), (40, 105, (5, 5, 1, 1)), (105, 165, (3, 3, 3, 2)))]
+        put(small)
+        r = go(["U1"] * 3, amount=40 * k, connect=True)
+        a, b = meet(small), meet(now())
+        check("GExtrap, Connect Joints 40 mm on 90 mm panels: no gap, the angles as they were", r == {'FINISHED'} and max(g[0] for g in b) < 1e-3 and
+              all(y[1] < x[1] + 0.05 for x, y in zip(a, b)), (a, b))
+        # only when asked, and it is said
+        geo = {o.name: S for o, S in zip(obs, panels)}
+        P = [{"o": o.name, "e": "U1", "t": 0.5} for o in obs[:3]]
+        mm = 1 / k
+        loose = gx.plan(geo, P, 80 * k, 0, tol=0.5 * k)
+        tight = gx.plan(geo, P, 80 * k, 0, tol=0.5 * k, connect=(5e-4 * k, 5 * k))
+        back = gx.plan(geo, P, -30 * k, 0, tol=0.5 * k)
+        g = gx.grown_gap(loose, mm)
+        check("GExtrap: the grown gap in numbers (0.04 to 0.71 mm), none said where it stayed or after connecting",
+              0.03 < g[0] < 0.05 and 0.6 < g[1] < 0.8 and gx.grown_gap(tight, mm) is None and gx.grown_gap(back, mm) is None and "connected" in gx.said_of(tight, mm)
+              and "degree 3 x 3 ->" in gx.said_of(tight, mm), (g, gx.said_of(tight, mm)))
+        # directions mixed
+        mixed = [panels[0], se.reverse_v(se.swap_uv(panels[1])), se.swap_uv(se.reverse_v(panels[2]))]
+        put(mixed)
+        r = go(("U1", "V0", "V1"), amount=30 * k, connect=True)
+        T = now()
+        a, c = _gx_meet(T[0], "U1", 1.0, T[1], "V0", 0.0), _gx_meet(T[1], "V0", 1.0, T[2], "V1", 1.0)
+        check("GExtrap, Connect Joints with U and V mixed", r == {'FINISHED'} and max(a[0], c[0]) < 1e-3 and max(a[2], c[2]) < 1e-6, (r, a, c))
+        # a ring of four, fitted one by one
+        tube = lambda x, y: (8000 + x, (80 + 0.0008 * x * x) * math.cos(y), (80 + 0.0008 * x * x) * math.sin(y) * (1 + 0.001 * x))
+        ring = [panel(math.pi / 2 * i, math.pi / 2 * (i + 1), *q, x0=0.0, f=tube, x1=lambda y: 120.0) for i, q in enumerate(((3, 3, 1, 1), (3, 4, 2, 1), (4, 3, 1, 2), (3, 3, 2, 2)))]
+        out = []
+        for connect in (False, True):
+            put(ring)
+            r = go(["U1"] * 4, amount=25 * k, connect=connect)
+            T = now(4)
+            out.append([_gx_meet(T[i], "U1", 1.0, T[(i + 1) % 4], "U1", 0.0) for i in range(4)])
+        check("GExtrap, Connect Joints on a closed ring of four", r == {'FINISHED'} and max(q[0] for q in out[1]) < 1e-3 and max(q[2] for q in out[1]) < 1e-6
+              and all(b[1] < a[1] + 0.05 for a, b in zip(*out)), out)
+        # a neighbour that is shorter across: it goes to the longer one, which stays
+        pair = [panels[0], panel(-200, 100, 3, 3, 1, 1, x0=260)]
+        put(pair)
+        go(["U1"] * 2, amount=30 * k)
+        loose = now(2)
+        put(pair)
+        r = go(["U1"] * 2, amount=30 * k, connect=True)
+        T = now(2)
+        X, Y = _gx_line(T[0], "U1", 1.0), _gx_line(T[1], "U1", 0.0)
+        gap, was = _gx_far(Y[::60], X) / k, _gx_far(_gx_line(loose[1], "U1", 0.0)[::60], _gx_line(loose[0], "U1", 1.0)) / k
+        check("GExtrap, Connect Joints, one neighbour shorter across: it goes onto the longer one's side", r == {'FINISHED'} and gap < 1e-3 and was > 0.01
+              and np.linalg.norm(X[-1] - Y[-1]) / k < 1e-6 and np.abs(np.array(T[0][6]) - np.array(loose[0][6])).max() / k < 1e-9, (was, gap))
+        # joints that were good stay as they are; too wide ones and near misses are said
+        one, _s, parts = _gx_shapes()
+        put([S for S, _e in parts])
+        go([e for _S, e in parts], amount=20 * k)
+        a = now()
+        put([S for S, _e in parts])
+        go([e for _S, e in parts], amount=20 * k, connect=True)
+        b = now()
+        same = all(built(x) == built(y) and np.abs(np.array(x[6]) - np.array(y[6])).max() / k < 1e-4 for x, y in zip(a, b))
+        check("GExtrap, Connect Joints where the joints are good: nothing changes", same, [built(x) for x in b])
+        bent = lambda x, y: (*body(x, y)[:2], body(x, y)[2] + 9 * max(0.0, (430 - x) / 330) ** 2)
+        P2, names = P[:1] + [{"o": obs[1].name, "e": "U1", "t": 0.5}], [o.name for o in obs[:2]]
+        x1 = lambda y: 430.0
+        wide = {names[0]: panel(-450, -200, 3, 3, 1, 1, x1=x1), names[1]: panel(-200, 100, 3, 3, 1, 1, f=bent, x1=x1)}
+        a, b = (gx.plan(wide, P2, 20 * k, 0, tol=0.5 * k, connect=c) for c in (None, (5e-4 * k, 5 * k)))
+        same = all(np.abs(np.array(a["new"][n][6]) - np.array(b["new"][n][6])).max() == 0 for n in names)
+        off = {names[0]: panels[0], names[1]: panel(-200, 100, 5, 5, 1, 1, lift=1.2)}
+        c = gx.plan(off, P2, 20 * k, 0, tol=0.5 * k)
+        check("GExtrap, Connect Joints: sides 9 mm apart stay open and it is said; edges 1.2 mm apart are said to be taken one by one", same and "not connected: 8.9" in
+              gx.said_of(b, mm) and not c["joints"] and "mm apart: taken as separate edges" in gx.said_of(c, mm), (gx.said_of(b, mm), gx.said_of(c, mm)))
+        # trims and a curve on surface, copies
+        put(panels)
+        ob = obs[0]
+        hole = [(0.5, 0.3), (0.5, 0.95), (0.7, 0.95), (0.7, 0.3)]
+        (u0, u1), (v0, v1) = se.domain(panels[0])
+        own = lambda uv: [(u0 + (u1 - u0) * a, v0 + (v1 - v0) * b) for a, b in uv]
+        P3 = lambda S, uv: np.array(sc.surface_eval(S, [tuple(map(float, q)) for q in uv])[0])
+        cos = ce.new_curve(ctx, "SMOKE_gxc_c", sc.curve_from_cvs([tuple(p) for p in P3(panels[0], own([(0.2, 0.2), (0.3, 0.6), (0.5, 0.8), (0.8, 0.98)]))], 3, "uniform"))
+        cos["sc_cos"] = json.dumps({"surface": ob.name, "uv": own([(0.2 + 0.6 * x / 60, 0.2 + 0.78 * math.sin(math.pi / 2 * x / 60)) for x in range(61)])})
+        ob["sc_trim"] = json.dumps({"loops": [own([(0, 0), (1, 0), (1, 1), (0, 1)]), own(hole)]})
+        se.replace_surface(ob, panels[0])
+        keep = ob["sc_trim"], cos["sc_cos"]
+        res = []
+        for t, kw in ((0.5, {}), (0.95, dict(spread='UNEVEN'))):
+            put(panels)
+            ob["sc_trim"], cos["sc_cos"] = keep
+            r = go(["U1"] * 3, t, amount=30 * k, connect=True, **kw)
+            S = now()[0]
+            L = sorted((np.array(lp) for lp in json.loads(ob["sc_trim"])["loops"]), key=lambda q: -np.ptp(q[:, 0]) * np.ptp(q[:, 1]))
+            h = np.linalg.norm(P3(S, L[1])[:, None] - P3(panels[0], [np.array(a) + (np.array(b) - np.array(a)) * i / 200 for a, b in
+                               zip(own(hole), own(hole[1:] + hole[:1])) for i in range(200)])[None], axis=2).min(axis=1).max() / k
+            C = ce.world(cos)
+            c = max(sc.surface_closest(S, tuple(sc.curve_eval(C, float(C[1][C[0]] + (C[1][-C[0] - 1] - C[1][C[0]]) * x), 0)[0]))[2] for x in np.linspace(0, 1, 21)) / k
+            res.append((r == {'FINISHED'} and len(L) == 2 and h < 1.0 and c < 0.05, len(L), h, c, meet(now())))
+        check("GExtrap, Connect Joints on a trimmed surface: the hole stays in place, the curve on surface lies on the new surface", all(q[0] and
+              max(g[0] for g in q[4]) < 1e-3 for q in res), res)
+        put(panels)
+        ob["sc_trim"], cos["sc_cos"] = keep
+        cv, names = [list(o["sc_cv"]) for o in obs[:3]], {o.name for o in bpy.data.objects}
+        r = go(["U1"] * 3, amount=30 * k, connect=True, duplicate=True)
+        new = sorted((o for o in bpy.data.objects if o.name not in names and root.is_surface(o)), key=lambda o: o.name)
+        g = meet([root.surface_tuple(o, world=True) for o in new]) if len(new) == 3 else None
+        check("GExtrap, Connect Joints with Duplicate: the copies are connected, the originals stay", r == {'FINISHED'} and g and max(q[0] for q in g) < 1e-3
+              and all(list(o["sc_cv"]) == c for o, c in zip(obs, cv)), (r, len(new), g))
+    finally:
+        for o in [o for o in bpy.data.objects if o.name not in before]:
+            bpy.data.objects.remove(o)
 
 
 def t_extend_free_trim():
@@ -51246,6 +52186,9 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Geometry mapping", t_geometry_mapping),
     ("Intersect", t_intersect),
     ("Place", t_place),
+    ("2 Planes", t_two_planes),
+    ("Adjust", t_adjust),
+    ("FDesign", t_fdesign),
     ("Mesh tools", t_mesh_tools),
     ("Bevel", t_bevel),
     ("Variable fillet", t_variable_fillet),
@@ -51698,6 +52641,11 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Extend Free", t_extend_free),
     ("Extend Free picking", t_extend_free_view),
     ("Extend Free trimmed", t_extend_free_trim),
+    ("GExtrap", t_gextrap),
+    ("GExtrap connected", t_gextrap_run),
+    ("GExtrap trimmed", t_gextrap_trim),
+    ("GExtrap Connect Joints", t_gextrap_connect),
+    ("GExtrap on hard inputs", t_gextrap_hard),
     ("Detach trimmed", t_detach_trimmed),
     ("Close trimmed", t_close_trimmed),
     ("Mesh cut", t_mesh_cut),

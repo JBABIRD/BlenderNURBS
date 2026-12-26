@@ -1,13 +1,13 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 311 in all, as of **v0.470.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 315 in all, as of **v0.471.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
 | 🟢 | Built and checked | 301 |
-| 🟩 | Prototype, smoke-tested | 10 |
+| 🟩 | Prototype, smoke-tested | 14 |
 | 🟨 | Built, not in the catalogue | 0 |
 | 🟧 | Partly built | 0 |
 | 🟥 | Not built | 0 |
@@ -112,6 +112,8 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Array | 0.445.0 | [ARRAY_2027.md](../alias_check/ARRAY_2027.md) | Array, Path Array, Surface Array (v0.164.0, arrays.py; Transform palette after Place, Alias ids ArrayTool / PathArray / SurfaceArray): option names, layout and defaults from Alias 2027.1's option boxes (alias_check/ARRAY_2027.md; the lengths in tool_option_defaults.json are ... |
 | 🟢 | Path Array | 0.445.0 | [ARRAY_2027.md](../alias_check/ARRAY_2027.md) | Array, Path Array, Surface Array (v0.164.0, arrays.py; Transform palette after Place, Alias ids ArrayTool / PathArray / SurfaceArray): option names, layout and defaults from Alias 2027.1's option boxes (alias_check/ARRAY_2027.md; the lengths in tool_option_defaults.json are ... |
 | 🟢 | Surface Array | 0.445.0 | [ARRAY_2027.md](../alias_check/ARRAY_2027.md) | Array, Path Array, Surface Array (v0.164.0, arrays.py; Transform palette after Place, Alias ids ArrayTool / PathArray / SurfaceArray): option names, layout and defaults from Alias 2027.1's option boxes (alias_check/ARRAY_2027.md; the lengths in tool_option_defaults.json are ... |
+| 🟩 | 2 Planes | 0.471.0 |  | 2 Planes (v0.471.0, Surfcore's own, no Alias tool; refmove.py; Transform palette): the picked objects move so that a plane on them comes to lie in a target plane. A plane is a click on a surface or mesh (tangent there), a planar curve (its plane), another curve (square to ... |
+| 🟩 | Adjust | 0.471.0 |  | Adjust (v0.471.0, Surfcore's own, no Alias tool; refmove.py; Transform palette): the picked objects moved by pairs of points, a point on them and where it should go, clicked in turn: one pair moves, more also turn (Rotate, default) and scale (Scale: one factor for all ... |
 
 </details>
 
@@ -237,6 +239,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Insert | 0.423.0 | [INSERT_2027.md](../alias_check/INSERT_2027.md) | Insert: curves and surfaces as Alias 2027.1 (alias_check/INSERT_2027.md): plain knot insertion, knots and range kept, closed curves stay closed, Type Curve on surface, trimmed surfaces with curves on surface (v0.423.0). Surfcore's At is a fraction of the range, Alias' the ... |
 | 🟢 | Extend | 0.445.0 | [EXTEND_2027.md](../alias_check/EXTEND_2027.md) | Extend for curves (v0.31.0, alias_check/EXTEND_2027.md): Alias' options (Extend Type Linear / Extrapolate, Merge, Measurement Distance / Percentage), the end nearer the pick; Extrapolate identical to Alias on the test (1 span stays 1 span). v0.200.0: Measurement Percentage is ... |
 | 🟢 | Extend Free | 0.398.0 |  | Extend Free (v0.149.0, extendfree.py, palette Object Edit after Extend; not an Alias tool, user request 2026-12-06): a modal tool: press near a curve's end or a surface's edge and drag: out along the end tangent / across the edge makes it longer (the core's Extend, the last ... |
+| 🟩 | GExtrap | 0.471.0 |  | GExtrap (v0.471.0, Surfcore's own, no Alias tool, user request 2026-12-25; gextrap.py, maths gextrapmath.py; palette Object Edit after Extend Free): curves and surfaces longer or shorter at a clicked end or edge. Press an edge and drag, or click edges (each click adds, ... |
 | 🟢 | Symmetric Modeling | 0.450.0 | [SYMMETRY_2027.md](../alias_check/SYMMETRY_2027.md) | Symmetric Modeling: v0.427.0 as Alias 2027.1 (alias_check/SYMMETRY_2027.md): the clicked curve or surface made symmetric in itself, Flip Master Side, Show Plane; 7 objects, 6 of them flipped, every CV as Alias (0.0002 mm), knots too (after a flip Alias leaves them ... |
 | 🟢 | Align | 0.450.0 | [ALIGN_FACE_2027.md](../alias_check/ALIGN_FACE_2027.md) | Align (G0–G3, live history). v0.97.0: boundaries that differ in degree, knots or CV count along the shared edge are made compatible as Alias does (the lower degree raised exactly, each side's knots inserted into the other; only the slave changes and keeps its u range); ... |
 | 🟢 | Symmetry Plane Align | 0.427.0 | [SYMMETRY_2027.md](../alias_check/SYMMETRY_2027.md) | Symmetry Plane Align: v0.427.0 as Alias 2027.1 (alias_check/SYMMETRY_2027.md): curves and surfaces; the clicked edge onto the layer's symmetry plane (default Y = 0; or X / Y / Z = 0, or a picked construction plane) and the next CV row straight above it at its own height; ... |
@@ -247,6 +250,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Smooth | 0.422.0 | [SMOOTH_2027.md](../alias_check/SMOOTH_2027.md) | Smooth: curves and surfaces as Alias 2027.1 (alias_check/SMOOTH_2027.md, v0.422.0): 29 runs, every CV within 5e-7 mm (Fixed edges, Edge influence, Undo, two presses). Not compared: rational and trimmed surfaces, a picked CV row. |
 | 🟢 | Patch Precision | 0.408.0 | [ISOPARMS_2027.md](../alias_check/ISOPARMS_2027.md) | Isoparm display and Patch Precision (v0.147.0, isoparms.py; palette Settings > Show Isoparms, Object Edit > Patch Precision; Alias' tool clip: "Increases or decreases the number of descriptive isoparametric curves drawn on the picked surface"): with Show Isoparms on, every ... |
 | 🟢 | Feature Modifier | 0.460.0 | [FEATURE_MODIFIER_2027.md](../alias_check/FEATURE_MODIFIER_2027.md) | Feature Modifier (v0.445.0, 2026-12-21, featuremod.py; palette Object Edit after Patch Precision, short name ftmod as Alias): from Alias 2027's help page ... |
+| 🟩 | FDesign | 0.471.0 |  | FDesign (v0.471.0, Surfcore's own, no Alias tool; fdesign.py, maths fdesignmath.py; palette Object Edit after Feature Modifier): curves and surfaces on or near a reference surface change the way the reference was changed, e.g. a whole grille to another planshape in one run. ... |
 | 🟢 | Transformer Rig | 0.469.0 | [TRANSFORMER_RIG_2027.md](../alias_check/TRANSFORMER_RIG_2027.md) | Transformer Rig, Add Flexible Targets, Add Free Modifiers and Add Constraints, compared with Alias 2027.1 (v0.464.0, 2026-12-24, transformerrig.py, alias_check/TRANSFORMER_RIG_2027.md): new rigs deform as Alias (setting of the rig, key rule "ALIAS2027"; rigs made before keep ... |
 | 🟢 | Add Flexible Targets | 0.469.0 | [TRANSFORMER_RIG_2027.md](../alias_check/TRANSFORMER_RIG_2027.md) | Transformer Rig, Add Flexible Targets, Add Free Modifiers and Add Constraints, compared with Alias 2027.1 (v0.464.0, 2026-12-24, transformerrig.py, alias_check/TRANSFORMER_RIG_2027.md): new rigs deform as Alias (setting of the rig, key rule "ALIAS2027"; rigs made before keep ... |
 | 🟢 | Add Rigid Targets | 0.460.0 | [TRANSFORMER_RIG_2027.md](../alias_check/TRANSFORMER_RIG_2027.md) | Add Rigid Targets, Add Predefined Modifiers, Add Clampers, Remove From Rig, Revert Transformer Rig, Commit Transformer Rig, compared with Alias 2027.1 (2026-12-24, next version, alias_check/TRANSFORMER_RIG_2027.md, rigs 7 to 10): new rigs: one Add Rigid Targets is one body ... |

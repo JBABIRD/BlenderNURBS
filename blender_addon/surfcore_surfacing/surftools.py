@@ -1782,6 +1782,10 @@ def _compute(spec):
         if r[3] is not None:                              # Shrink to Trim: the trims in the shrunk surface's (u, v)
             return r[1], r[2], r[3]
         return r[1], r[2], json.loads(o[TRIM_KEY])["loops"] if o is not None and TRIM_KEY in o else UNTRIM
+    if tool == "FDESIGN":                                 # Object Edit > FDesign (trims at the same (u, v))
+        from .fdesign import compute
+        r = compute(spec)
+        return r[0], r[1], r[2] or UNTRIM
     if tool == "OBJOFFSET":                               # Object Edit > Offset
         from .objoffset import crease_piece, crease_places, offset_surface, offset_surface_nuv
         from .importing import TRIM_KEY                   # (trims at the same (u, v), as Alias; Surface Offset: the foot)

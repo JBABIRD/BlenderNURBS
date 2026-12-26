@@ -78,6 +78,9 @@ TRANSFORM = [
     ("Array", "surfcore.array_tool", {}),
     ("Path Array", "surfcore.path_array", {}),
     ("Surface Array", "surfcore.surface_array", {}),
+    ("-",),                                                        # (these two are Surfcore's own)
+    ("2 Planes", "surfcore.two_planes", {}),
+    ("Adjust", "surfcore.adjust", {}),
 ]
 
 CURVES = [
@@ -163,6 +166,7 @@ OBJECT_EDIT = [
     ("Insert", {"CURVE": ("surfcore.curve_insert", {}), "SURFACE": ("surfcore.surface_insert", {})}),
     ("Extend", {"CURVE": ("surfcore.curve_extend", {}), "SURFACE": ("surfcore.surface_extend", {})}),
     ("Extend Free", "surfcore.extend_free", {}),
+    ("GExtrap", "surfcore.gextrap", {}),                           # (Surfcore's own)
     ("Symmetric Modeling", "surfcore.symmetric_modeling", {}),
     ("-",),
     ("Align", "surfcore.align", {}),
@@ -175,6 +179,7 @@ OBJECT_EDIT = [
     ("Smooth", {"CURVE": ("surfcore.curve_smooth", {}), "SURFACE": ("surfcore.smooth_hull", {})}),
     ("Patch Precision", "surfcore.patch_precision", {}),
     ("Feature Modifier", "surfcore.feature_modifier", {}),
+    ("FDesign", "surfcore.fdesign", {}),                             # (Surfcore's own)
     ("-",),
     ("Transformer Rig", "surfcore.transformer_rig", {}),
     ("Add Flexible Targets", "surfcore.transformer_rig_flexible", {}),

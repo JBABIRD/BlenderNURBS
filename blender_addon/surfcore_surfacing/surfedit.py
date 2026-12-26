@@ -3116,15 +3116,26 @@ def map_uv_data(o, fn):
 
 # --------------------------------------------------------------------------- trims after an edge moved
 
-def _across_param(S, along_u, w, p, lo, hi):
-    """The parameter across the edge (u if along_u) where S's isoparm at the other parameter w comes nearest p."""
+def _across_param(S, along_u, w, p, lo, hi, miss=None):
+    """The parameter across the edge (u if along_u) where S's isoparm at the other parameter w comes nearest p. Where it passes p more than
+    once (closed surfaces: the seam) the place with the smallest miss(parameter)."""
     sc = _sc()
 
     def at(t):
         return (float(t), w) if along_u else (w, float(t))
     ts = np.linspace(lo, hi, 201)
     P = np.array(sc.surface_eval(S, [at(t) for t in ts])[0], dtype=np.float64)
-    i = int(np.argmin(np.linalg.norm(P - p, axis=1)))
+    D = np.linalg.norm(P - p, axis=1)
+    if miss is not None:
+        step = np.linalg.norm(np.diff(P, axis=0), axis=1)
+        there = np.flatnonzero((D <= np.concatenate([[np.inf], D[:-1]])) & (D <= np.concatenate([D[1:], [np.inf]]))
+                               & (D <= np.maximum(np.concatenate([[0.0], step]), np.concatenate([step, [0.0]]))))
+        if len(there) > 1:
+            found = [_across_param(S, along_u, w, p, float(ts[max(i - 1, 0)]), float(ts[min(i + 1, len(ts) - 1)])) for i in there]
+            off = [float(np.linalg.norm(np.array(sc.surface_eval(S, [at(t)])[0][0]) - p)) for t in found]
+            near = [t for t, d in zip(found, off) if d <= min(off) + 1e-3 * float(step.max())]
+            return min(near, key=miss)
+    i = int(np.argmin(D))
     a, b = float(ts[max(i - 1, 0)]), float(ts[min(i + 1, len(ts) - 1)])
 
     def f(t):
@@ -3156,17 +3167,24 @@ def edge_reparam(S_old, S_new, edge, longer=True):
     (o_lo, o_hi), (n_lo, n_hi) = (ou, nu) if along_u else (ov, nv)
     (w0, w1), (x0, x1) = (ov, nv) if along_u else (ou, nu)
     w_old, w_new = 0.5 * (w0 + w1), 0.5 * (x0 + x1)
+    far_old, far_new = (o_lo, n_lo) if at_end else (o_hi, n_hi)
+
+    def miss(t):
+        """How far apart the two surfaces are between the far edge and the place t for the moved one."""
+        a, b = (o_hi if at_end else o_lo, t) if longer else (t, n_hi if at_end else n_lo)
+        A, B = (np.array(sc.surface_eval(S, [(lo + (hi - lo) * x, w) if along_u else (w, lo + (hi - lo) * x) for x in (0.3, 0.6)])[0])
+                for S, lo, hi, w in ((S_old, far_old, a, w_old), (S_new, far_new, b, w_new)))
+        return float(np.linalg.norm(A - B))
     if longer:
         e_old = o_hi if at_end else o_lo
         p = np.array(sc.surface_eval(S_old, [(e_old, w_old) if along_u else (w_old, e_old)])[0][0], dtype=np.float64)
-        t_e = _across_param(S_new, along_u, w_new, p, n_lo, n_hi)
+        t_e = _across_param(S_new, along_u, w_new, p, n_lo, n_hi, miss)
         a_old, a_new = e_old, t_e
     else:
         e_new = n_hi if at_end else n_lo
         p = np.array(sc.surface_eval(S_new, [(e_new, w_new) if along_u else (w_new, e_new)])[0][0], dtype=np.float64)
-        t_e = _across_param(S_old, along_u, w_old, p, o_lo, o_hi)
+        t_e = _across_param(S_old, along_u, w_old, p, o_lo, o_hi, miss)
         a_old, a_new = t_e, e_new
-    far_old, far_new = (o_lo, n_lo) if at_end else (o_hi, n_hi)
     s = (a_new - far_new) / (a_old - far_old)
     r = (x1 - x0) / (w1 - w0)
 

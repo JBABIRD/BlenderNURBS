@@ -1,8 +1,8 @@
 <svg xmlns='http://www.w3.org/2000/svg' width='1216' height='230' viewBox='0 0 1216 230'>
 <rect width='1216' height='230' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Transform</text>
-<text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>18 tools</text>
-<g transform='translate(904,12)'><rect x='0.0' y='0' width='300.0' height='12' fill='#1a9850'><title>Built and checked: 18</title></rect></g>
+<text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>20 tools</text>
+<g transform='translate(904,12)'><rect x='0.0' y='0' width='270.0' height='12' fill='#1a9850'><title>Built and checked: 18</title></rect><rect x='270.0' y='0' width='30.0' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 2</title></rect></g>
 <g><title>Move: Built and checked, v0.432.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Move</text>
 <text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.432.0 · Alias</text></g>
@@ -57,4 +57,10 @@
 <g><title>Surface Array: Built and checked, v0.445.0</title><rect x='492' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='502' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Surface Array</text>
 <text x='502' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.445.0 · Alias</text></g>
+<g><title>2 Planes: Prototype, smoke-tested, v0.471.0</title><rect x='732' y='178' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='742' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>2 Planes</text>
+<text x='742' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.471.0</text></g>
+<g><title>Adjust: Prototype, smoke-tested, v0.471.0</title><rect x='972' y='178' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='982' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>Adjust</text>
+<text x='982' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.471.0</text></g>
 </svg>

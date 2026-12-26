@@ -703,8 +703,8 @@ def view_under_mouse(context, event):
     vp = _viewport_at(context, event)
     if vp is None:
         return None
-    _win, area, region = vp
-    return (region, area.spaces.active.region_3d), (event.mouse_x - region.x, event.mouse_y - region.y)
+    _win, _area, region = vp
+    return (region, region.data), (event.mouse_x - region.x, event.mouse_y - region.y)      # (Four Panes: each has its own view)
 
 def _keep_extra_drop(name):
     from .surftools import _keep_extra

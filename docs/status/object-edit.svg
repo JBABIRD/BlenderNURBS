@@ -1,8 +1,8 @@
 <svg xmlns='http://www.w3.org/2000/svg' width='1216' height='470' viewBox='0 0 1216 470'>
 <rect width='1216' height='470' rx='10' fill='#f6f8fa' stroke='#d0d7de'/>
 <text x='12' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='15' font-weight='600' fill='#1f2328'>Object Edit</text>
-<text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>42 tools</text>
-<g transform='translate(904,12)'><rect x='0.0' y='0' width='300.0' height='12' fill='#1a9850'><title>Built and checked: 42</title></rect></g>
+<text x='202' y='22' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='12' fill='#59636e'>44 tools</text>
+<g transform='translate(904,12)'><rect x='0.0' y='0' width='286.4' height='12' fill='#1a9850'><title>Built and checked: 42</title></rect><rect x='286.4' y='0' width='13.6' height='12' fill='#91cf60'><title>Prototype, smoke-tested: 2</title></rect></g>
 <g><title>Attach: Built and checked, v0.449.0</title><rect x='12' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Attach</text>
 <text x='22' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.449.0 · Alias</text></g>
@@ -18,115 +18,121 @@
 <g><title>Extend Free: Built and checked, v0.398.0</title><rect x='972' y='34' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='982' y='51' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Extend Free</text>
 <text x='982' y='66' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.398.0</text></g>
-<g><title>Symmetric Modeling: Built and checked, v0.450.0</title><rect x='12' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='22' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Symmetric Modeling</text>
-<text x='22' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.450.0 · Alias</text></g>
-<g><title>Align: Built and checked, v0.450.0</title><rect x='252' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='262' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Align</text>
+<g><title>GExtrap: Prototype, smoke-tested, v0.471.0</title><rect x='12' y='82' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='22' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>GExtrap</text>
+<text x='22' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.471.0</text></g>
+<g><title>Symmetric Modeling: Built and checked, v0.450.0</title><rect x='252' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='262' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Symmetric Modeling</text>
 <text x='262' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.450.0 · Alias</text></g>
-<g><title>Symmetry Plane Align: Built and checked, v0.427.0</title><rect x='492' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='502' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Symmetry Plane Align</text>
-<text x='502' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.427.0 · Alias</text></g>
-<g><title>Offset: Built and checked, v0.450.0</title><rect x='732' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='742' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Offset</text>
-<text x='742' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.450.0 · Alias</text></g>
-<g><title>Close: Built and checked, v0.450.0</title><rect x='972' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='982' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Close</text>
+<g><title>Align: Built and checked, v0.450.0</title><rect x='492' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='502' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Align</text>
+<text x='502' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.450.0 · Alias</text></g>
+<g><title>Symmetry Plane Align: Built and checked, v0.427.0</title><rect x='732' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='742' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Symmetry Plane Align</text>
+<text x='742' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.427.0 · Alias</text></g>
+<g><title>Offset: Built and checked, v0.450.0</title><rect x='972' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='982' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Offset</text>
 <text x='982' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.450.0 · Alias</text></g>
-<g><title>Edit Comment: Built and checked, v0.460.0</title><rect x='12' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='22' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Edit Comment</text>
-<text x='22' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.460.0</text></g>
-<g><title>Query Edit: Built and checked, v0.444.0</title><rect x='252' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='262' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Query Edit</text>
-<text x='262' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.444.0</text></g>
-<g><title>Smooth: Built and checked, v0.422.0</title><rect x='492' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='502' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Smooth</text>
-<text x='502' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.422.0 · Alias</text></g>
-<g><title>Patch Precision: Built and checked, v0.408.0</title><rect x='732' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='742' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Patch Precision</text>
-<text x='742' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.408.0 · Alias</text></g>
-<g><title>Feature Modifier: Built and checked, v0.460.0</title><rect x='972' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='982' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Feature Modifier</text>
-<text x='982' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.460.0 · Alias</text></g>
-<g><title>Transformer Rig: Built and checked, v0.469.0</title><rect x='12' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='22' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Transformer Rig</text>
-<text x='22' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.469.0 · Alias</text></g>
-<g><title>Add Flexible Targets: Built and checked, v0.469.0</title><rect x='252' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='262' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Add Flexible Targets</text>
-<text x='262' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.469.0 · Alias</text></g>
-<g><title>Add Rigid Targets: Built and checked, v0.460.0</title><rect x='492' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='502' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Add Rigid Targets</text>
-<text x='502' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.460.0 · Alias</text></g>
-<g><title>Add Free Modifiers: Built and checked, v0.469.0</title><rect x='732' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='742' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Add Free Modifiers</text>
+<g><title>Close: Built and checked, v0.450.0</title><rect x='12' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='22' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Close</text>
+<text x='22' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.450.0 · Alias</text></g>
+<g><title>Edit Comment: Built and checked, v0.460.0</title><rect x='252' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='262' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Edit Comment</text>
+<text x='262' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.460.0</text></g>
+<g><title>Query Edit: Built and checked, v0.444.0</title><rect x='492' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='502' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Query Edit</text>
+<text x='502' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.444.0</text></g>
+<g><title>Smooth: Built and checked, v0.422.0</title><rect x='732' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='742' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Smooth</text>
+<text x='742' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.422.0 · Alias</text></g>
+<g><title>Patch Precision: Built and checked, v0.408.0</title><rect x='972' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='982' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Patch Precision</text>
+<text x='982' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.408.0 · Alias</text></g>
+<g><title>Feature Modifier: Built and checked, v0.460.0</title><rect x='12' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='22' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Feature Modifier</text>
+<text x='22' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.460.0 · Alias</text></g>
+<g><title>FDesign: Prototype, smoke-tested, v0.471.0</title><rect x='252' y='178' width='232' height='40' rx='6' fill='#91cf60'/>
+<text x='262' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#10240a'>FDesign</text>
+<text x='262' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#10240a' opacity='0.85'>Prototype, smoke-tested · v0.471.0</text></g>
+<g><title>Transformer Rig: Built and checked, v0.469.0</title><rect x='492' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='502' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Transformer Rig</text>
+<text x='502' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.469.0 · Alias</text></g>
+<g><title>Add Flexible Targets: Built and checked, v0.469.0</title><rect x='732' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='742' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Add Flexible Targets</text>
 <text x='742' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.469.0 · Alias</text></g>
-<g><title>Add Predefined Modifiers: Built and checked, v0.460.0</title><rect x='972' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='982' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Add Predefined Modifiers</text>
+<g><title>Add Rigid Targets: Built and checked, v0.460.0</title><rect x='972' y='178' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='982' y='195' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Add Rigid Targets</text>
 <text x='982' y='210' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.460.0 · Alias</text></g>
-<g><title>Add Constraints: Built and checked, v0.469.0</title><rect x='12' y='226' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='22' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Add Constraints</text>
+<g><title>Add Free Modifiers: Built and checked, v0.469.0</title><rect x='12' y='226' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='22' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Add Free Modifiers</text>
 <text x='22' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.469.0 · Alias</text></g>
-<g><title>Add Clampers: Built and checked, v0.460.0</title><rect x='252' y='226' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='262' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Add Clampers</text>
+<g><title>Add Predefined Modifiers: Built and checked, v0.460.0</title><rect x='252' y='226' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='262' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Add Predefined Modifiers</text>
 <text x='262' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.460.0 · Alias</text></g>
-<g><title>Remove From Rig: Built and checked, v0.460.0</title><rect x='492' y='226' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='502' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Remove From Rig</text>
-<text x='502' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.460.0 · Alias</text></g>
-<g><title>Revert Transformer Rig: Built and checked, v0.460.0</title><rect x='732' y='226' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='742' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Revert Transformer Rig</text>
+<g><title>Add Constraints: Built and checked, v0.469.0</title><rect x='492' y='226' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='502' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Add Constraints</text>
+<text x='502' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.469.0 · Alias</text></g>
+<g><title>Add Clampers: Built and checked, v0.460.0</title><rect x='732' y='226' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='742' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Add Clampers</text>
 <text x='742' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.460.0 · Alias</text></g>
-<g><title>Commit Transformer Rig: Built and checked, v0.460.0</title><rect x='972' y='226' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='982' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Commit Transformer Rig</text>
+<g><title>Remove From Rig: Built and checked, v0.460.0</title><rect x='972' y='226' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='982' y='243' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Remove From Rig</text>
 <text x='982' y='258' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.460.0 · Alias</text></g>
-<g><title>Show Pick Mask: Built and checked, v0.469.0</title><rect x='12' y='274' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='22' y='291' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Show Pick Mask</text>
-<text x='22' y='306' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.469.0 · Alias</text></g>
-<g><title>Lattice Rig: Built and checked, v0.444.0</title><rect x='252' y='274' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='262' y='291' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Lattice Rig</text>
-<text x='262' y='306' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.444.0 · Alias</text></g>
-<g><title>Toggle Lattice Engage State: Built and checked, v0.444.0</title><rect x='492' y='274' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='502' y='291' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Toggle Lattice Engage State</text>
-<text x='502' y='306' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.444.0 · Alias</text></g>
-<g><title>Split Lattice Edge: Built and checked, v0.444.0</title><rect x='732' y='274' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='742' y='291' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Split Lattice Edge</text>
+<g><title>Revert Transformer Rig: Built and checked, v0.460.0</title><rect x='12' y='274' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='22' y='291' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Revert Transformer Rig</text>
+<text x='22' y='306' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.460.0 · Alias</text></g>
+<g><title>Commit Transformer Rig: Built and checked, v0.460.0</title><rect x='252' y='274' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='262' y='291' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Commit Transformer Rig</text>
+<text x='262' y='306' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.460.0 · Alias</text></g>
+<g><title>Show Pick Mask: Built and checked, v0.469.0</title><rect x='492' y='274' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='502' y='291' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Show Pick Mask</text>
+<text x='502' y='306' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.469.0 · Alias</text></g>
+<g><title>Lattice Rig: Built and checked, v0.444.0</title><rect x='732' y='274' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='742' y='291' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Lattice Rig</text>
 <text x='742' y='306' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.444.0 · Alias</text></g>
-<g><title>Delete Lattice Edge: Built and checked, v0.445.0</title><rect x='972' y='274' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='982' y='291' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Delete Lattice Edge</text>
-<text x='982' y='306' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.445.0 · Alias</text></g>
-<g><title>Center Lattice Pivot: Built and checked, v0.445.0</title><rect x='12' y='322' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='22' y='339' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Center Lattice Pivot</text>
-<text x='22' y='354' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.445.0 · Alias</text></g>
-<g><title>Lattice Clear Selection: Built and checked, v0.445.0</title><rect x='252' y='322' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='262' y='339' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Lattice Clear Selection</text>
+<g><title>Toggle Lattice Engage State: Built and checked, v0.444.0</title><rect x='972' y='274' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='982' y='291' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Toggle Lattice Engage State</text>
+<text x='982' y='306' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.444.0 · Alias</text></g>
+<g><title>Split Lattice Edge: Built and checked, v0.444.0</title><rect x='12' y='322' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='22' y='339' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Split Lattice Edge</text>
+<text x='22' y='354' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.444.0 · Alias</text></g>
+<g><title>Delete Lattice Edge: Built and checked, v0.445.0</title><rect x='252' y='322' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='262' y='339' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Delete Lattice Edge</text>
 <text x='262' y='354' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.445.0 · Alias</text></g>
-<g><title>Revert Lattice Rig: Built and checked, v0.445.0</title><rect x='492' y='322' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='502' y='339' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Revert Lattice Rig</text>
+<g><title>Center Lattice Pivot: Built and checked, v0.445.0</title><rect x='492' y='322' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='502' y='339' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Center Lattice Pivot</text>
 <text x='502' y='354' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.445.0 · Alias</text></g>
-<g><title>Commit Lattice Rig: Built and checked, v0.445.0</title><rect x='732' y='322' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='742' y='339' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Commit Lattice Rig</text>
+<g><title>Lattice Clear Selection: Built and checked, v0.445.0</title><rect x='732' y='322' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='742' y='339' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Lattice Clear Selection</text>
 <text x='742' y='354' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.445.0 · Alias</text></g>
-<g><title>Twist Rig: Built and checked, v0.431.0</title><rect x='972' y='322' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='982' y='339' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Twist Rig</text>
-<text x='982' y='354' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.431.0 · Alias</text></g>
-<g><title>Bend Rig: Built and checked, v0.443.0</title><rect x='12' y='370' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='22' y='387' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Bend Rig</text>
-<text x='22' y='402' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.443.0 · Alias</text></g>
-<g><title>Conform Rig: Built and checked, v0.445.0</title><rect x='252' y='370' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='262' y='387' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Conform Rig</text>
-<text x='262' y='402' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.445.0 · Alias</text></g>
-<g><title>Object Editor: Built and checked, v0.457.0</title><rect x='492' y='370' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='502' y='387' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Object Editor</text>
-<text x='502' y='402' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.457.0 · Alias</text></g>
-<g><title>Mirror Display: Built and checked, v0.434.0</title><rect x='732' y='370' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='742' y='387' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Mirror Display</text>
-<text x='742' y='402' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.434.0</text></g>
-<g><title>Wheel Instances: Built and checked, v0.434.0</title><rect x='972' y='370' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='982' y='387' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Wheel Instances</text>
-<text x='982' y='402' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.434.0</text></g>
-<g><title>Make Real Surfaces: Built and checked, v0.434.0</title><rect x='12' y='418' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='22' y='435' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Make Real Surfaces</text>
+<g><title>Revert Lattice Rig: Built and checked, v0.445.0</title><rect x='972' y='322' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='982' y='339' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Revert Lattice Rig</text>
+<text x='982' y='354' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.445.0 · Alias</text></g>
+<g><title>Commit Lattice Rig: Built and checked, v0.445.0</title><rect x='12' y='370' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='22' y='387' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Commit Lattice Rig</text>
+<text x='22' y='402' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.445.0 · Alias</text></g>
+<g><title>Twist Rig: Built and checked, v0.431.0</title><rect x='252' y='370' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='262' y='387' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Twist Rig</text>
+<text x='262' y='402' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.431.0 · Alias</text></g>
+<g><title>Bend Rig: Built and checked, v0.443.0</title><rect x='492' y='370' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='502' y='387' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Bend Rig</text>
+<text x='502' y='402' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.443.0 · Alias</text></g>
+<g><title>Conform Rig: Built and checked, v0.445.0</title><rect x='732' y='370' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='742' y='387' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Conform Rig</text>
+<text x='742' y='402' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.445.0 · Alias</text></g>
+<g><title>Object Editor: Built and checked, v0.457.0</title><rect x='972' y='370' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='982' y='387' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Object Editor</text>
+<text x='982' y='402' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.457.0 · Alias</text></g>
+<g><title>Mirror Display: Built and checked, v0.434.0</title><rect x='12' y='418' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='22' y='435' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Mirror Display</text>
 <text x='22' y='450' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.434.0</text></g>
-<g><title>Mirrored Copy: Built and checked, v0.434.0</title><rect x='252' y='418' width='232' height='40' rx='6' fill='#1a9850'/>
-<text x='262' y='435' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Mirrored Copy</text>
+<g><title>Wheel Instances: Built and checked, v0.434.0</title><rect x='252' y='418' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='262' y='435' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Wheel Instances</text>
 <text x='262' y='450' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.434.0</text></g>
+<g><title>Make Real Surfaces: Built and checked, v0.434.0</title><rect x='492' y='418' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='502' y='435' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Make Real Surfaces</text>
+<text x='502' y='450' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.434.0</text></g>
+<g><title>Mirrored Copy: Built and checked, v0.434.0</title><rect x='732' y='418' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='742' y='435' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Mirrored Copy</text>
+<text x='742' y='450' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.434.0</text></g>
 </svg>

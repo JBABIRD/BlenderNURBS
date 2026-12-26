@@ -62,8 +62,8 @@ from . import mmedit
 from . import extendfree
 from . import navigate
 from . import zebra as zebra_shade
-from . import accelsurf, angdev, ballcorner, bendman, blendedit, cornerblend, cos, curveedit, diagnose, edges, editpoints, evaluate, fflange, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, shellbool, sketch, srfsubdiv, stitchseam, subdalign, subdsettle, subdsurf, filletradius, profileman, varoffman, twistman, latticerig, transformerrig, rigmask, conformrig, surfedit, symfillet, transformcv, trimtool, tuboffset, units
-from . import featuremod, featman, objoffset, trimedge, objeditor, objeditman
+from . import accelsurf, angdev, ballcorner, bendman, blendedit, cornerblend, cos, curveedit, diagnose, edges, editpoints, evaluate, fflange, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, refmove, shellbool, sketch, srfsubdiv, stitchseam, subdalign, subdsettle, subdsurf, filletradius, profileman, varoffman, twistman, latticerig, transformerrig, rigmask, conformrig, surfedit, symfillet, transformcv, trimtool, tuboffset, units
+from . import fdesign, featuremod, featman, gextrap, objoffset, trimedge, objeditor, objeditman
 from . import softmod, symmodel, wrapcv, conformman, rigrecord, tubeman, draftman
 from . import planeman
 from . import vecman
@@ -2893,6 +2893,7 @@ def register():
     transformcv.register()
     softmod.register()
     place.register()
+    refmove.register()
     arrays.register()
     meshtools.register()
     degree_ui.register()
@@ -2903,6 +2904,7 @@ def register():
     surfedit.register()
     objoffset.register()
     featuremod.register()
+    fdesign.register()
     featman.register()
     objeditor.register()
     objeditman.register()
@@ -2934,6 +2936,7 @@ def register():
     mmedit.register()
     mmalias.register()
     extendfree.register()
+    gextrap.register()
     layers.register()
     subdivpick.register()
     isocurves.register()
@@ -2999,6 +3002,7 @@ def unregister():
     isocurves.unregister()
     subdivpick.unregister()
     layers.unregister()
+    gextrap.unregister()
     extendfree.unregister()
     mmalias.unregister()
     mmedit.unregister()
@@ -3032,6 +3036,7 @@ def unregister():
     objeditman.unregister()
     objeditor.unregister()
     featman.unregister()
+    fdesign.unregister()
     featuremod.unregister()
     objoffset.unregister()
     surfedit.unregister()
@@ -3042,6 +3047,7 @@ def unregister():
     degree_ui.unregister()
     meshtools.unregister()
     arrays.unregister()
+    refmove.unregister()
     place.unregister()
     softmod.unregister()
     transformcv.unregister()
