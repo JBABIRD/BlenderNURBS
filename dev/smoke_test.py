@@ -8307,6 +8307,401 @@ def t_hand_edit_kept():
             bpy.data.objects.remove(o)
 
 
+def t_plane_arrows_perspective():
+    """The arrows of Dynamic Section and of the construction plane in a perspective view (2026-12-26): the arrow stays under the mouse, also where
+    the axis runs away from the viewer (it lagged: the mouse's way was measured at the arrow's own depth, not where the plane goes)."""
+    D, PM = sys.modules[M + ".dynsection"], sys.modules[M + ".planeman"]
+    ds = ctx.scene.surfcore_dynsec
+    keep = {p: getattr(ds, p) for p in ("surfaces", "tx", "ty", "tz", "vclip", "vclip_flip", "vclip_use_offset", "vclip_offset")}
+    keep["rotate"] = tuple(ds.rotate)
+    try:
+        view = _manip_view((160, -170, 150), (0, 0, 0), up=(0, 0, 1), half=100.0, persp=True)
+        far, gone = {}, {}
+        for key in (("arrow", 0), ("arrow", 1), ("arrow", 2), ("offset", 2)):
+            for px in (-150.0, 60.0, 150.0):
+                ds.tx = ds.ty = ds.tz = 0.0
+                ds.rotate = (0.0, 0.0, 0.0)
+                ds.vclip = ds.vclip_use_offset = key[0] == "offset"
+                ds.vclip_flip, ds.vclip_offset = False, 60 * k
+                L = D.layout(ds, *view)
+                a, c = np.array(L[key]), np.array(L[("center", None)])
+                way = (a - c) / np.linalg.norm(a - c)
+                D.drag(ds, key, D.state_of(ds), *view, tuple(a), tuple(a + px * way))
+                far[key, px] = abs(float((np.array(D.layout(ds, *view)[key]) - a) @ way) - px)
+                gone[key, px] = ds.vclip_offset / k - 60 if key[0] == "offset" else np.array((ds.tx, ds.ty, ds.tz))[key[1]] / k
+        check("Dynamic Section: a dragged arrow stays under the mouse in perspective", max(far.values()) < 0.1, {a: round(b, 2) for a, b in far.items()})
+        ob, bad = bpy.data.objects.new("SMOKE_plane_arrow", None), {}
+        for i in range(3):
+            for px in (-150.0, 150.0):
+                M0 = mathutils.Matrix.Identity(4)
+                ob.matrix_world = M0
+                L = PM.layout(ob, *view)
+                tip, c = np.array(L[("arrow", i)]), np.array(L[("center", None)])
+                way = (tip - c) / np.linalg.norm(tip - c)
+                ob.matrix_world = PM.dragged(M0, 0.1, ("arrow", i), *view, tuple(tip), tuple(tip + px * way))
+                bad[i, px] = float(np.linalg.norm(np.array(PM.layout(ob, *view)[("arrow", i)]) - tip - px * way))
+        bpy.data.objects.remove(ob)
+        check("   and the construction plane's", max(bad.values()) < 0.1, bad)
+        import importlib
+        vm, cm = (importlib.import_module(M + "." + n) for n in ("vecman", "conformman"))
+        v, bad = bpy.data.objects.new("SMOKE_plane_vector", None), {}
+        ctx.collection.objects.link(v)
+        was = {n: cm._state.get(n) for n in ("base", "values", "mode")}
+        for i in range(3):
+            for px in (-150.0, 150.0):
+                vm.set_ends(v, (0, 0, 0), (20 * k, 10 * k, 15 * k))
+                ctx.view_layer.update()
+                L = vm.layout(v, "adjust", *view)
+                tip, c = np.array(L[("arrow", i)]), np.array(L[("center", None)])
+                way = (tip - c) / np.linalg.norm(tip - c)
+                vm.drag(ctx, v, v.matrix_world.copy(), vm.length(v), {}, ("arrow", i), "adjust", *view, tuple(tip), tuple(tip + px * way))
+                ctx.view_layer.update()
+                bad["vector", i, px] = float(np.linalg.norm(np.array(vm.layout(v, "adjust", *view)[("arrow", i)]) - tip - px * way))
+                cm._state.update(base=np.zeros(3), mode="CONTACT", values={"contact_point": [0.0] * 3, "contact_turn": [0.0] * 3})
+                H = cm.contact_handles(*view)
+                tip = H[("ARROW", i)]
+                way = (tip - H[("CENTER", None)]) / np.linalg.norm(tip - H[("CENTER", None)])
+                d = {"button": 'LEFTMOUSE', "start": tip, "values": cm._copy(cm._state["values"]), "moved": False, "handle": ("ARROW", i), "frame": cm.contact()}
+                cm._state["values"] = cm.dragged(d, tip + px * way, *view)
+                bad["contact point", i, px] = float(np.linalg.norm(cm.contact_handles(*view)[("ARROW", i)] - tip - px * way))
+        cm._state.update(was)
+        bpy.data.objects.remove(v)
+        check("   and those of a construction vector's end and of Conform Rig's contact point", max(bad.values()) < 0.1, bad)
+    finally:
+        for p, v in keep.items():
+            setattr(ds, p, v)
+
+
+def t_fdesign_turned():
+    """FDesign with Alignment on (2026-12-26): a modified reference turned by 180 degrees was taken for one that runs the other way, the part stayed
+    unturned. Now the two are told apart by their shape, or by the turn of the object; where neither shows it, it is said."""
+    fd, fm, se = (sys.modules[M + "." + n] for n in ("fdesign", "fdesignmath", "surfedit"))
+    before = {o.name for o in bpy.data.objects}
+    kn, at = [0.0] * 4 + [1.0] * 4, 9000.0
+    Rz, Rx = np.diag([-1.0, -1.0, 1.0]), np.diag([1.0, -1.0, -1.0])
+    mid = np.array([50.0, 40.0, 0.0])
+    try:
+        def made(name, P):
+            P = [tuple(float(c) * k for c in p + (at, 0, 0)) for p in P]
+            n = int(round(len(P) ** 0.5))
+            kk = kn if n == 4 else [0.0, 0.0, 1.0, 1.0]
+            ob = root.create_cage("SMOKE_ft_" + name, (n - 1, n - 1, kk, kk, n, n, P, None), [ctx.collection])
+            root.rebuild_display(ob)
+            return ob
+
+        def sheet(bump):                       # 100 x 80 mm; bump: higher at one corner
+            return np.array([(100 * i / 3, 80 * j / 3, bump * (i / 3) ** 2 * (j / 3)) for i in range(4) for j in range(4)])
+        turn = lambda P, R, up=0.0: (np.asarray(P) - mid) @ R.T + mid + (0, 0, up)
+        small = np.array([(x, y, 6.0) for x in (20.0, 45.0) for y in (15.0, 30.0)])
+        out, said = {}, {}
+
+        def go(name, S0, T0, want, obj_turn=None, **kw):
+            for o in [o for o in bpy.data.objects if o.name.startswith("SMOKE_ft_")]:
+                bpy.data.objects.remove(o)
+            a, b, p = made("ref", S0), made("mod", T0), made("part", small)
+            if obj_turn is not None:           # as Rotate does: the object is turned about the sheet's middle
+                c = mathutils.Vector([float(x) * k for x in mid + (at, 0, 0)])
+                b.matrix_world = mathutils.Matrix.Translation(c) @ mathutils.Matrix([tuple(r) for r in obj_turn.tolist()]).to_4x4() @ mathutils.Matrix.Translation(-c)
+            ctx.view_layer.update()
+            said[name] = fd.field_of({"pairs": [[a.name, b.name]], "feature": [p.name], "rotation": True, "factor": 1.0, "tangent": False, "fade": 0.0,
+                                      "alignment": kw.get("alignment", True)})[1]
+            r = bpy.ops.surfcore.fdesign('EXEC_DEFAULT', objects=json.dumps([p.name]), pairs=json.dumps([[a.name, b.name]]), **kw)
+            G = np.array(se.sworld(bpy.data.objects[p.name])[6]) / k - (at, 0, 0)
+            corner = G.reshape(-1, 3)[[0, -1]]
+            out[name] = float(np.abs(corner - want[[0, -1]]).max()) if r == {'FINISHED'} else 1e9
+        A = sheet(12.0)
+        back = lambda P: np.asarray(P).reshape(4, 4, 3)[::-1, ::-1].reshape(-1, 3)
+        for nm, R in (("about Z", Rz), ("about X", Rx)):
+            go("turned " + nm, A, turn(A, R), turn(small, R))
+        tilt = np.array(mathutils.Matrix.Rotation(math.radians(140), 3, 'Z'))
+        go("turned by 140", A, turn(A, tilt), turn(small, tilt))
+        go("runs the other way", A, back(A) + (0, 0, 9), small + (0, 0, 9))
+        F = sheet(0.0)
+        go("flat, its object turned", F, F, turn(small, Rz), obj_turn=Rz)
+        go("flat, runs the other way", F, back(F) + (0, 0, 9), small + (0, 0, 9))
+        go("flat, turned, Alignment off", F, turn(F, Rz), turn(small, Rz), alignment=False)
+        check("FDesign: a reference turned round and one that runs the other way are told apart", max(out.values()) < 0.01, {a: round(b, 4) for a, b in out.items()})
+        check("   said where only the user can know (a flat one), and only there", {n for n, s in said.items() if any("turned or mirrored" in x for x in s)}
+              == {"flat, runs the other way", "flat, turned, Alignment off"}, said)
+    finally:
+        for o in [o for o in bpy.data.objects if o.name not in before]:
+            bpy.data.objects.remove(o)
+
+
+def t_history_follows():
+    """Changes of a source that left what is built from it as it was in v0.473.0 (2026-12-26): one of Blender's own curves edited (no key of it
+    changes); a curve moved away while nothing was built from it, then used again and put back to where an older, deleted surface had been built;
+    CVs moved in Edit Mode and back. What is built is compared with the same tool run anew. dev/events_history.py: undo, redo, Esc."""
+    import bmesh
+    ce = sys.modules[M + ".curveedit"]
+    before = {o.name for o in bpy.data.objects}
+
+    def extruded(c):
+        have = {o.name for o in bpy.data.objects}
+        pick([c])
+        bpy.ops.surfcore.extrude(direction='Z', distance=30 * k)
+        return next(o for o in bpy.data.objects if o.name not in have and "sc_surface" in o)
+    W = lambda o: np.array(root.surface_tuple(o, world=True)[6]) / k
+
+    def follows(what, c, s):
+        ctx.view_layer.update()
+        n = extruded(c)
+        far = float(np.abs(W(s) - W(n)).max()) if W(s).shape == W(n).shape else "other CVs"
+        for x in (*n.children, n):
+            bpy.data.objects.remove(x)
+        ctx.view_layer.update()
+        check(what, far != "other CVs" and far < 1e-3, far)
+    try:
+        for kind in ('NURBS', 'BEZIER'):
+            cu_ = bpy.data.curves.new("SMOKE_hf_own", 'CURVE')
+            cu_.dimensions = '3D'
+            sp = cu_.splines.new(kind)
+            pts = sp.bezier_points if kind == 'BEZIER' else sp.points
+            pts.add(1 if kind == 'BEZIER' else 3)
+            for i, p in enumerate(pts):
+                if kind == 'BEZIER':
+                    x = 9000 + 60 * i
+                    p.co, p.handle_left, p.handle_right = [(x * k, 0, 0), ((x - 20) * k, 0, 5 * k), ((x + 20) * k, 0, 5 * k)]
+                else:
+                    p.co = ((9000 + 30 * i) * k, 0, 5 * (i % 2) * k, 1)
+            if kind == 'NURBS':
+                sp.use_endpoint_u, sp.order_u = True, 4
+            c = bpy.data.objects.new("SMOKE_hf_own", cu_)
+            ctx.collection.objects.link(c)
+            ctx.view_layer.update()
+            s = extruded(c)
+            ctx.view_layer.update()
+            for d in (10, 4):
+                if kind == 'BEZIER':
+                    pts[0].handle_right[1] += d * k
+                else:
+                    pts[1].co[1] += d * k
+                cu_.update_tag()
+                follows(f"History: a point of one of Blender's own {kind} curves moved by {d} mm: its surface follows", c, s)
+        c = ce.new_curve(ctx, "SMOKE_hf_line", (3, [0.0] * 4 + [1.0] * 4, [((9000 + 30 * i) * k, 0.0, 0.0) for i in range(4)], None))
+        ctx.view_layer.update()
+        s = extruded(c)
+        ctx.view_layer.update()
+        for x in (*s.children, s):
+            bpy.data.objects.remove(x)
+        ctx.view_layer.update()
+        c.location.y += 20 * k
+        ctx.view_layer.update()
+        s = extruded(c)
+        ctx.view_layer.update()
+        c.location.y -= 20 * k
+        follows("History: a curve put back to where a surface deleted meanwhile was built from it: the new one follows", c, s)
+        root.set_controls(c, True)
+        ctx.view_layer.update()
+        ctx.view_layer.objects.active = c
+        bpy.ops.object.mode_set(mode='EDIT')
+        y = [W(s)[:, 1].mean()]
+        for d in (6, -6):
+            bm = bmesh.from_edit_mesh(c.data)
+            for v in bm.verts:
+                v.co.y += d * k
+            bmesh.update_edit_mesh(c.data)
+            ctx.view_layer.update()
+            y.append(W(s)[:, 1].mean())
+        bpy.ops.object.mode_set(mode='OBJECT')
+        check("History: CVs moved in Edit Mode and back: the surface went with them both ways", abs(y[1] - y[0] - 6) < 1e-3 and abs(y[2] - y[0]) < 1e-3, y)
+    finally:
+        if ctx.mode != 'OBJECT':
+            bpy.ops.object.mode_set(mode='OBJECT')
+        for o in [o for o in bpy.data.objects if o.name not in before]:
+            bpy.data.objects.remove(o)
+
+
+def t_join_tiny():
+    """Join Curves on a curve shorter than its Tolerance (0.1 mm; v0.473.0 took the line at its other end for one at the clicked end and joined
+    them there: a curve 0.004 mm off the picked one)."""
+    ce = sys.modules[M + ".curveedit"]
+    for what, size in (("0.01 mm", 0.01), ("100 mm", 100.0)):
+        P = [(8000 + x * size, y * size, 0.0) for x, y in ((0, 0), (0.3, 0.2), (0.7, -0.1), (1, 0))]
+        a, b = mk("jt_a", P, 3), mk("jt_b", [P[-1], (P[-1][0], 0.0, size)], 1)
+        c, name = ce.world(a), a.name
+        L = ce._length(c) + ce._length(ce.world(b))
+        sys.modules[M + ".surftools"]._pick_where[name] = tuple(x * k for x in P[0])
+        pick([a, b])
+        r = bpy.ops.surfcore.curve_join_keypoint('EXEC_DEFAULT')
+        j = ce.world(bpy.data.objects[name])
+        u0, u1 = c[1][0], c[1][-1]
+        off = max(float(np.linalg.norm(np.array(sc.curve_closest(j, sc.curve_eval(c, u0 + (u1 - u0) * i / 40, 0)[0])[1])
+                                       - np.array(sc.curve_eval(c, u0 + (u1 - u0) * i / 40, 0)[0]))) for i in range(41)) / k
+        check(f"Join Curves: a curve of {what} picked at its free end and a line at the other end: one curve over both",
+              r == {'FINISHED'} and off < 1e-4 * size and abs(ce._length(j) - L) < 1e-4 * L, (r, off, ce._length(j) / k, L / k))
+
+
+def t_history_middle():
+    """What is built from a changed surface and has something built from it in turn, reported as changed together with it (both picked and scaled
+    about their own pivots, or both back after an undo): it is built again as well. v0.473.0 left it as it was then."""
+    X = 9500.0
+    a, b = (mk("hm_line", [(X + 40 * i, y, z) for i in range(3)], 2) for y, z in ((0.0, 0.0), (50.0, 10.0)))
+    have = {o.name for o in bpy.data.objects}
+
+    def made():
+        o = next(o for o in bpy.data.objects if o.name not in have and "sc_surface" in o)
+        have.add(o.name)
+        return o
+    pick([a, b])
+    bpy.ops.surfcore.skin()
+    base = made()
+    del base["sc_build"]                                # (a surface of its own from here on)
+    out = [base]
+    for _ in range(2):
+        pick([out[-1]])
+        bpy.ops.surfcore.surface_offset(distance=5 * k)
+        out.append(made())
+    first, second = out[1:]
+
+    def right(what):
+        ctx.view_layer.update()
+        far = []
+        for o, src in ((first, base), (second, first)):
+            S = root.surface_tuple(src, world=True)
+            far += [sc.surface_closest(S, tuple(p))[2] / k for p in np.array(root.surface_tuple(o, world=True)[6])]
+        check(what, max(abs(f - 5) for f in far) < 0.02, (min(far), max(far)))
+    right("History: an offset of an offset: each 5 mm from its surface")
+    base.location.z += 8 * k
+    first.location.z += 3 * k
+    right("   the surface and the first offset moved by different ways at once: the same")
+    for o in (base, first):
+        o.scale = (1.3, 1.3, 1.3)
+    right("   both scaled about their own pivots: the same")
+    for o in out:
+        o.location.y += 6 * k
+    right("   all moved together: the same")
+
+
+def t_bevel_straight():
+    """Bevel on a straight line or a straight surface edge: refused with that reason, nothing made (v0.473.0: a traceback and a half made object)."""
+    edges = sys.modules[M + ".edges"]
+    P = [(9000.0, 0, 0), (9040.0, 30.0, 0), (9100.0, 75.0, 0)]
+    have = {o.name for o in bpy.data.objects}
+    srf = root.create_cage("SMOKE_bvs", (1, 1, [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 1.0, 1.0], 2, 2,
+                                         [tuple(c * k for c in p) for p in ((9200, 0, 0), (9240, 60, 0), (9260, 0, 0), (9300, 90, 0))], None), [ctx.collection])
+    root.rebuild_display(srf)
+    out = {}
+    for what in ("line", "polyline", "cubic", "edge"):
+        c = None
+        if what == "edge":
+            edges.set_picked(ctx.scene, [(srf.name, "U0")])
+            pick([])
+        else:
+            c = mk("bv_line", P[::2] if what == "line" else P if what == "polyline" else [P[0], (9020, 15, 0), (9060, 45, 0), P[2]], 3 if what == "cubic" else 1)
+            pick([c])
+        seen = {o.name for o in bpy.data.objects}
+        try:
+            r = bpy.ops.surfcore.bevel('EXEC_DEFAULT', width=1 * k, depth=1 * k, result_depth=10 * k)
+        except RuntimeError as e:
+            r = str(e).strip().splitlines()[-1][:80]
+        new = [o.name for o in bpy.data.objects if o.name not in seen]
+        if r != {'CANCELLED'} or new:
+            out[what] = (r, new)
+        edges.set_picked(ctx.scene, [])
+    for o in [o for o in bpy.data.objects if o.name not in have]:
+        bpy.data.objects.remove(o)
+    check("Bevel on a straight line, polyline, cubic and surface edge: refused, nothing made", not out, out)
+
+
+def t_told_in_mm():
+    """What Set Planar and Surface Offset say of a result that is off: Set Planar names a boundary that is not flat (v0.473.0 said nothing), Surface Offset
+    gives its deviation in mm where the surface bends tighter than the offset (before: in scene units, 0.0005 in a metre scene)."""
+    import re
+    have = {o.name for o in bpy.data.objects}
+    said = {}
+    for up in (0.0, 0.004, 3.0):
+        c = mk("tm_loop", [(9000, 0, 0), (9040, 0, up), (9040, 30, 0), (9000, 30, up), (9000, 0, 0)], 1)
+        pick([c])
+        bpy.ops.surfcore.set_planar('EXEC_DEFAULT')
+        said[up] = str(ctx.view_layer.objects.active.get("sc_report", ""))
+    m = re.search(r"([0-9.]+) mm off", said[3.0])
+    check("Set Planar: a boundary 1.5 mm off its plane is told, one within 0.01 mm is not", not said[0.0] and not said[0.004] and m and abs(float(m[1]) - 1.5) < 0.05, said)
+    line = [(9100, 0, 0), (9101, 0, 6), (9102, 0, -6), (9103, 0, 0)]              # (a wave with radii far below 3 mm)
+    s = root.create_cage("SMOKE_tm", (3, 3, [0.0] * 4 + [1.0] * 4, [0.0] * 4 + [1.0] * 4, 4, 4,
+                                      [(x * k, (y + 10 * j) * k, z * k) for x, y, z in line for j in range(4)], None), [ctx.collection])
+    root.rebuild_display(s)
+    pick([s])
+    bpy.ops.surfcore.surface_offset('EXEC_DEFAULT', distance=3 * k)
+    text = str(ctx.view_layer.objects.active.get("sc_report", ""))
+    m = re.search(r"deviation ([0-9.]+) mm", text)
+    check("Surface Offset past the radius: its deviation told in mm", m and 0.1 < float(m[1]) < 20, text)
+    for o in [o for o in bpy.data.objects if o.name not in have]:
+        bpy.data.objects.remove(o)
+
+
+def t_accelerated_round_edge():
+    """Accelerated Surface from the round edge of a rational cylinder R 40 mm, whole and trimmed: it leaves the cylinder on it and ends 1 mm above it all
+    along (v0.473.0: up to 1.46 mm off, the arc's weights were left out); the history builds the same again."""
+    edges, te = sys.modules[M + ".edges"], sys.modules[M + ".trimedge"]
+    w2 = math.sqrt(0.5)
+    ring = [(1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0), (-1, -1), (0, -1), (1, -1), (1, 0)]
+    S = (2, 1, [0.0] * 3 + [0.25] * 2 + [0.5] * 2 + [0.75] * 2 + [1.0] * 3, [0.0, 0.0, 1.0, 1.0], 9, 2,
+         [((9000 + 40 * x) * k, 40 * y * k, z * k) for x, y in ring for z in (0, 100)], [a for a in [1, w2] * 4 + [1] for _ in (0, 1)])
+    have = {o.name for o in bpy.data.objects}
+    out = {}
+    try:
+        for what in ("whole", "trimmed"):
+            cyl = root.create_cage("SMOKE_are", S, [ctx.collection])
+            if what == "trimmed":
+                cyl["sc_trim"] = json.dumps({"loops": [[(0.1, 0.2), (0.6, 0.2), (0.6, 0.8), (0.1, 0.8)]]})
+            root.rebuild_display(cyl)
+            ctx.view_layer.update()
+            e = "V0" if what == "whole" else next(n for n, uv in te.stretches(cyl) if max(abs(q[1] - 0.2) for q in uv) < 1e-6)
+            edges.set_picked(ctx.scene, [(cyl.name, e)])
+            pick([])
+            seen = {o.name for o in bpy.data.objects}
+            bpy.ops.surfcore.accelerated_surface('EXEC_DEFAULT', length=4 * k, normal_distance=1 * k)
+            o = next(o for o in bpy.data.objects if o.name not in seen and "sc_surface" in o)
+            for again in (False, True):
+                if again:                      # by its history, moved with the cylinder and back
+                    for d in (5, -5):
+                        cyl.location.z += d * k
+                        ctx.view_layer.update()
+                F = root.surface_tuple(o, world=True)
+                a, b = F[2][F[0]], F[2][-F[0] - 1]
+                P = np.array(sc.surface_eval(F, [(a + (b - a) * i / 48, v) for v in (0.0, 1.0) for i in range(49)])[0]) / k
+                r = np.hypot(P[:, 0] - 9000, P[:, 1]) - 40
+                out[what, again] = (float(np.abs(r[:49]).max()), float(np.abs(r[49:] - 1).max()))
+        check("Accelerated Surface from a cylinder's round edge: on the cylinder where it leaves, 1 mm above it at its end",
+              max(max(v) for v in out.values()) < 0.01, out)
+    finally:
+        edges.set_picked(ctx.scene, [])
+        for o in [o for o in bpy.data.objects if o.name not in have]:
+            bpy.data.objects.remove(o)
+
+
+def t_bevel_arc_edge():
+    """Bevel from an open arc edge of a rational surface (R 40 mm, 90 degrees; v0.473.0: "Bevel of an open rational curve is not built"): the bevel starts on
+    the arc, the band lies 1 mm outside it all along."""
+    edges = sys.modules[M + ".edges"]
+    w2 = math.sqrt(0.5)
+    S = (2, 1, [0.0] * 3 + [1.0] * 3, [0.0, 0.0, 1.0, 1.0], 3, 2,
+         [((9000 + 40 * x) * k, 40 * y * k, z * k) for x, y in ((1, 0), (1, 1), (0, 1)) for z in (0, 100)], [1, 1, w2, w2, 1, 1])
+    have = {o.name for o in bpy.data.objects}
+    try:
+        ob = root.create_cage("SMOKE_bae", S, [ctx.collection])
+        root.rebuild_display(ob)
+        ctx.view_layer.update()
+        pick([])
+        edges.set_picked(ctx.scene, [(ob.name, "V0")])
+        r = bpy.ops.surfcore.bevel('EXEC_DEFAULT', width=1 * k, depth=1 * k, result_depth=10 * k)
+        out = {}
+        for o in [o for o in bpy.data.objects if o.name not in have and o is not ob and "sc_surface" in o and "Cap" not in o.name]:
+            F = root.surface_tuple(o, world=True)
+            (a, b), (c, d) = (F[2][F[0]], F[2][-F[0] - 1]), (F[3][F[1]], F[3][-F[1] - 1])
+            P = np.array(sc.surface_eval(F, [(a + (b - a) * i / 200, v) for v in (c, d) for i in range(201)])[0]) / k
+            on = np.array([p for p in P if math.radians(10) < math.atan2(p[1], p[0] - 9000) < math.radians(80)])
+            off = np.hypot(on[:, 0] - 9000, on[:, 1]) - 40 if len(on) else np.array([9.0])
+            off = off[off > -2]                                  # (the closing line lies 5 mm and more further in)
+            out[o.name] = round(float(np.minimum(np.abs(off), np.abs(off - 1)).max()), 4)
+        check("Bevel from an open arc edge: built, its borders on the arc or 1 mm outside it", r == {'FINISHED'} and len(out) == 3 and max(out.values()) < 0.01, (r, out))
+    finally:
+        edges.set_picked(ctx.scene, [])
+        for o in [o for o in bpy.data.objects if o.name not in have]:
+            bpy.data.objects.remove(o)
+
+
 def t_hand_moved_cvs():
     """What is built from an object follows whenever that one really changes (surftools.news, 2026-12-26: CVs moved with the controls on are only
     in the mesh, so a first version of it took them for no change): curve -> extruded surface -> its offset."""
@@ -30919,8 +31314,14 @@ def t_blend_rebuild_same():
     a.update_tag()
     ctx.view_layer.update()
     kept, at = list(o["sc_cv"]) == cv, a.location.x
-    for d in (10 * k, 0.0):
+    for d in (10 * k, 0.0):                                    # (moved and put back while no tool ends, as with Esc: nothing has moved)
         a.location.x = at + d
+        ctx.view_layer.update()
+        kept = kept and (list(o["sc_cv"]) == cv) == (d == 0.0)
+    for d in (10 * k, 0.0):                                    # two moves, a tool finished after each
+        a.location.x = at + d
+        ctx.view_layer.update()
+        bpy.ops.object.select_all('EXEC_DEFAULT', True, action='INVERT')
         ctx.view_layer.update()
     new = same(was, state(o))
     flat, was = next((x[0], w) for x, w in zip(blends, first) if x[1].get("plane"))
@@ -54407,6 +54808,15 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Contact Analysis", t_contact_analysis),
     ("Contact Analysis as Alias", t_contact_analysis_alias),
     ("Contact Analysis mesh radius", t_contact_mesh_radius),
+    ("Plane arrows in perspective", t_plane_arrows_perspective),
+    ("FDesign turned reference", t_fdesign_turned),
+    ("History follows", t_history_follows),
+    ("Join tiny curves", t_join_tiny),
+    ("History middle", t_history_middle),
+    ("Bevel straight", t_bevel_straight),
+    ("Told in mm", t_told_in_mm),
+    ("Accelerated round edge", t_accelerated_round_edge),
+    ("Bevel arc edge", t_bevel_arc_edge),
     ("Shade views", t_shade_views),
     ("Shade views, workspaces", t_shade_workspaces),
     ("Shades on meshes", t_shade_meshes),

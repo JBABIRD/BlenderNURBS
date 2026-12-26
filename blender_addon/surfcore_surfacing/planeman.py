@@ -267,6 +267,34 @@ def _axis_param(region, rv3d, mouse, c, a):
     return (r.dot(a) - b * r.dot(d)) / den
 
 
+def axis_drag(region, rv3d, m0, m1, c, a, px=0.0):
+    """How far c goes along the axis a when the mouse takes its handle, drawn `px` pixels' worth from c, from m0 to m1. In perspective the handle
+    itself is followed on the screen: a pixel is worth more the further away it gets (2026-12-26: the arrow lagged behind the mouse)."""
+    if not rv3d.is_perspective:
+        return _axis_param(region, rv3d, m1, c, a) - _axis_param(region, rv3d, m0, c, a)
+    from .extendfree import drag_length
+
+    def shown(d):
+        q = c + a * d
+        w = _units_per_px(region, rv3d, q) if px else 0.0
+        return None if w is None else _px(region, rv3d, q + a * (px * w))
+    d, way = drag_length(m0, m1, c, a, None, (region, rv3d)), shown(0.0)
+    step = 1e-3 * abs(d)
+    if way is None or not step:
+        return d
+    want, best = way + Vector(m1) - Vector(m0), d
+    for _ in range(12):                              # (the tip's own distance on the screen changes with its place as well)
+        p, q = shown(d), shown(d + step)
+        if p is None or q is None or (q - p).length < 1e-9:
+            return best
+        best, t = d, (q - p) / step
+        more = (want - p).dot(t) / t.length_squared
+        if abs(more) < 1e-3 * step:
+            break
+        d += max(-0.5 * abs(d) - step, min(0.5 * abs(d) + step, more))
+    return best
+
+
 def make_normal(M, axis):
     """M with the axis (0: X, 1: Y) as the normal, the axes changing places in a circle (Alias' icons)."""
     x, y, z = _axes(M)
@@ -301,10 +329,10 @@ def dragged(M0, size, key, region, rv3d, m0, m1, button='LEFTMOUSE'):
         R = Matrix.Rotation(ang, 3, R.col[i]) @ R
     elif kind in ("square", "arrow"):
         a = R.col[i].copy()
-        d = _axis_param(region, rv3d, m1, c, a) - _axis_param(region, rv3d, m0, c, a)
         if kind == "arrow":
-            c = c + a * d
+            c = c + a * axis_drag(region, rv3d, m0, m1, c, a, ARROW_PX)
         else:
+            d = _axis_param(region, rv3d, m1, c, a) - _axis_param(region, rv3d, m0, c, a)
             s[i] = max(abs(size / 2 * s[i] + d), size * 1e-3) / (size / 2)
     elif kind in ("center", "edge"):
         c = c + _move(c, region, rv3d, m0, m1, button)

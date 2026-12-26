@@ -20,8 +20,8 @@ import bpy
 from bpy.app.handlers import persistent
 from mathutils import Matrix, Vector
 
-from .planeman import (ARROW_PX, CIRCLE_PX, COLORS, HIDE_PX, LINE_RGBA, _axis_param, _move, _px, _redraw, _seg_dist,
-                       _units_per_px, dragged)
+from .planeman import (ARROW_PX, CIRCLE_PX, COLORS, HIDE_PX, LINE_RGBA, _move, _px, _redraw, _seg_dist,
+                       _units_per_px, axis_drag, dragged)
 
 MODIFY = "sc_vector_modify"            # scene key: JSON {"name", "stage": "end" | "adjust"} (undo takes it along)
 BOUND = "sc_on_surface"                # object key: JSON {"origin" | "end": [surface, u, v], "at": [matrix rows]}
@@ -346,7 +346,7 @@ def drag(context, ob, M0, size, B0, key, stage, region, rv3d, m0, m1, button='LE
         d = dict(_end_axes(ob)).get(key[1])
         if d is None:
             return
-        p = b + d * (_axis_param(region, rv3d, m1, b, d) - _axis_param(region, rv3d, m0, b, d))
+        p = b + d * axis_drag(region, rv3d, m0, m1, b, d, ARROW_PX)
     elif hit:
         h = under_mouse(context, region, rv3d, m1)
         p = surface_point(h) if h and h[0] == hit[0] else None

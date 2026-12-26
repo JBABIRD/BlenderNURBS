@@ -9,6 +9,7 @@ import json
 import sys
 
 import bpy
+import numpy as np
 
 from . import rigrecord
 
@@ -65,10 +66,11 @@ class Built:
     but a CV moved by hand on one of those was lost by that (2026-12-26). The tool takes it before its first change and puts it back at Esc."""
 
     def __init__(self):
-        self.was, self.waiting = {}, None
+        self.was, self.marks, self.waiting = {}, {}, None
 
     def take(self, names):
         from .renames import LINKS, _words
+        from .surftools import BUILT_FROM
         if self.waiting is None:
             self.waiting = pending()
         words = {o.name: _words(o) for o in bpy.data.objects if any(k in o for k in (*LINKS, "sc_cos"))}
@@ -81,14 +83,19 @@ class Built:
         for n in own - set(names) - self.was.keys():
             ob = bpy.data.objects.get(n)
             if ob is not None:
-                self.was[n] = keys_of(ob)
+                self.was[n], self.marks[n] = keys_of(ob), ob.get(BUILT_FROM)
 
     def back(self):
-        from .surftools import note_built
+        from .surftools import BUILT_FROM, note_built
         for n, keys in self.was.items():
             ob = bpy.data.objects.get(n)
             if ob is not None:
                 put_keys(ob, keys)
+                if ob.library is None and ob.get(BUILT_FROM) != self.marks[n]:         # (what it was built from: asked after an undo)
+                    if self.marks[n] is None:
+                        del ob[BUILT_FROM]
+                    else:
+                        ob[BUILT_FROM] = self.marks[n]
         note_built(self.was)
         scene = bpy.context.scene
         if self.waiting is not None and pending() != self.waiting:           # (Suspend Rebuilds: nothing changed, nothing waits)
@@ -97,6 +104,91 @@ class Built:
     def renamed(self, names):
         from .renames import stored
         self.was = {names.get(n, n): stored(keys, names) for n, keys in self.was.items()}
+        self.marks = {names.get(n, n): mark for n, mark in self.marks.items()}
+
+
+_live = None            # what the running tool has changed so far: {"shapes": {session id: the shape before}, "built": Built, "objects", "places", "left"}
+_last_op = None         # the last finished operator at the depsgraph update before
+handling = False        # the depsgraph handler runs: it calls `changes` and `gone_back` itself, around everything that follows
+
+
+def tool_ended():
+    """Every depsgraph update asks first: has a tool finished since the one before? What it changed is no preview any more."""
+    global _live, _last_op
+    ops = bpy.context.window_manager.operators
+    op = (ops[-1].as_pointer(), ops[-1].bl_idname, len(ops)) if len(ops) else None        # (not its options: they never read the same twice)
+    ended, _last_op = op != _last_op, op
+    if ended:
+        _live = None
+    return ended
+
+
+def _stored(names):
+    """The stored values of built objects as they are, to see whether something else changes them."""
+    out = {}
+    for n in names:
+        ob = bpy.data.objects.get(n)
+        if ob is not None:
+            out[n] = {k: ob[k] if isinstance(ob[k], (str, int, float)) else np.asarray(ob[k]).tobytes() if hasattr(ob[k], "to_list") else None
+                      for k in ob.keys() if k.startswith("sc_") and k not in ("sc_report", "sc_fillet_check", "sc_controls", "sc_own_name")}
+    return out
+
+
+def changes(names, reported=()):
+    """Objects that others are built from have changed while no tool has finished: one that shows its changes while it runs, or a value typed in
+    (before what is built from them is built again; `reported`: all objects Blender reports). What is built from them is kept as it was, until
+    a tool has finished. See `gone_back`."""
+    global _live
+    from . import names_in_use
+    from .surftools import _sources, built_at
+    if _live is not None and _live["left"] != _stored(_live["left"]):
+        _live = None                                     # (what is built was changed itself meanwhile: that must not be put back)
+    new = {ob.session_uid: ob for ob in map(bpy.data.objects.get, names) if ob is not None and not (_live and ob.session_uid in _live["shapes"])
+           and not ("sc_build" in ob and set(_sources(ob)) & set(names))}        # (moved together with what it is built from: that one counts)
+    if any(built_at(uid) is None for uid in new):        # (a tool tells of every object it writes, also when nothing is built from that)
+        used = names_in_use()
+        new = {uid: ob for uid, ob in new.items() if ob.name in used}
+    if new:
+        built = Built()
+        built.take([ob.name for ob in new.values()])
+        if _live is None or any(ob is not None and ob.session_uid in _live["shapes"] for ob in map(bpy.data.objects.get, built.was)):
+            # (nothing yet, or one that was changed before is built from these: it goes with them now)
+            _live = {"shapes": {}, "built": built, "objects": {o.session_uid for o in bpy.data.objects}, "places": {}, "left": {}}
+        else:
+            _live["built"].take([ob.name for ob in new.values()])
+        for uid in new:
+            _live["shapes"][uid] = built_at(uid)
+        moved = {ob.name for ob in reported}             # (their places before are not known: whoever moved them puts them back)
+        for n in _live["built"].was:
+            _live["places"].setdefault(n, None if n in moved else bpy.data.objects[n].matrix_world.copy())
+
+
+def gone_back():
+    """After what follows the changed objects was built: have they all got the shape again they had before (Esc in Blender's own Move, in Edit Mode
+    or in any tool that shows its changes while it runs)? Then what was changed by hand on the built ones is put back too (2026-12-26). Not
+    when objects came or went meanwhile."""
+    global _live
+    from .surftools import _shape, note_built
+    if _live is None or not _live["shapes"]:
+        return False
+    now = {o.session_uid: o for o in bpy.data.objects if o.session_uid in _live["shapes"]}
+    if len(now) != len(_live["shapes"]) or any(s is None or _shape(now[u]) != s for u, s in _live["shapes"].items()):
+        _live["left"] = _stored(_live["built"].was)
+        return False
+    live, _live = _live, None
+    # (the objects themselves, not how many: a fillet that gave up a surface and made another has as many)
+    if {o.session_uid for o in bpy.data.objects} != live["objects"] or any(
+            n not in bpy.data.objects or m is not None and bpy.data.objects[n].matrix_world != m for n, m in live["places"].items()):
+        return False
+    live["built"].back()
+    note_built([o.name for o in now.values()])
+    return True
+
+
+def forget_changes():
+    """Undo, redo, another file: nothing to go back to."""
+    global _live
+    _live = None
 
 
 def pending(scene=None):

@@ -1074,7 +1074,10 @@ def update_copy(cp, spec):
     elif not same:
         write_curve(cp, S)
         curve_display(cp)
-    if np.abs(np.array(cp.matrix_world, dtype=np.float64) - want).max() > 1e-12 * max(1.0, np.abs(want).max()):
+    size = max(1.0, np.abs(want).max())
+    # (after an undo the world matrix can be another one than the object's own values give)
+    if np.abs(np.array(cp.matrix_world, dtype=np.float64) - want).max() > 1e-12 * size \
+            or cp.parent is None and np.abs(np.array(cp.matrix_basis, dtype=np.float64) - want).max() > 1e-5 * size:
         cp.matrix_world = Matrix(want.tolist())
     if REPORT_KEY in cp:
         cp[REPORT_KEY] = ""

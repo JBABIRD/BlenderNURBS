@@ -1,6 +1,6 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 315 in all, as of **v0.474.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 315 in all, as of **v0.475.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
@@ -367,7 +367,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 |---|---|---|---|---|
 | 🟢 | Subdiv Align Curve | 0.464.0 | [SUBDIV_ALIGN_2027.md](../alias_check/SUBDIV_ALIGN_2027.md) | Subdiv Align Curve (v0.464.0, SubdivAlignCurve; subdalign.py, subdseam.py; palette tab Subdivision, 2026-12-24; alias_check/SUBDIV_ALIGN_2027.md, notes/a5_subdiv_align.md): the border or other picked points of a subdivision mesh follow a curve. Compared with Alias 2027.1: ... |
 | 🟢 | Subdiv Align Surface | 0.464.0 | [SUBDIV_ALIGN_2027.md](../alias_check/SUBDIV_ALIGN_2027.md) | Subdiv Align Surface (v0.464.0, SubdivAlignSrf; subdalign.py, subdseam.py; palette tab Subdivision; third step of docs/hybrid_subd_nurbs_plan.md, 2026-12-24; notes/a5_subdiv_align.md): Align > Control Cage (default) and Limit Surface as Alias 2027.1, three recorded results ... |
-| 🟩 | NURBS to Subdiv | 0.464.0 |  | NURBS to Subdiv (v0.464.0, SurfaceToSubdiv; srfsubdiv.py, nurbssubd.py; palette tab Subdivision; fourth step of docs/hybrid_subd_nurbs_plan.md, 2026-12-24; notes/b5_nurbs_to_subdiv.md; cannot be compared: Alias 2027.1 Learning Edition has no such command, only the menu ... |
+| 🟩 | NURBS to Subdiv | 0.473.0 |  | NURBS to Subdiv (v0.464.0, SurfaceToSubdiv; srfsubdiv.py, nurbssubd.py; palette tab Subdivision; fourth step of docs/hybrid_subd_nurbs_plan.md, 2026-12-24; notes/b5_nurbs_to_subdiv.md; cannot be compared: Alias 2027.1 Learning Edition has no such command, only the menu ... |
 
 </details>
 

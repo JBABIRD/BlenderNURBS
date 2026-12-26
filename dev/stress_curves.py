@@ -153,14 +153,28 @@ def single_tools():
                 r, new = run(ops.curve_rebuild, [ob], rebuild_type="UNIFORM", change_cvs=True, spans=n, change_degree=True, degree=deg)
                 got = [(o.name, ce.world(o)[0], spans_of(ce.world(o))) for o in new]
                 ok = r == {'FINISHED'} and len(new) == 1 and got[0][1] == deg and got[0][2] == n
-                if ok and name not in ("deg1", "coincident"):
-                    pass
+                if name == "periodic" and n < deg:      # a closed curve's CVs would repeat inside one span: refused with that reason
+                    ok = r == {'CANCELLED'} and not new
                 case(f"Rebuild Uniform {name} -> degree {deg}, {n} spans", ok, (r, got))
                 remove(new)
             for rt in ("REDUCE", "CURVATURE", "DEL_MULTI"):
                 r, new = run(ops.curve_rebuild, [ob], rebuild_type=rt)
                 dev = dist_to(ce.world(new[0]), P0) / k if len(new) == 1 else None
                 tol = 1.0 if rt != "DEL_MULTI" else 1e9
+                if rt == "CURVATURE" and name == "huge":      # 1 mm on 10 m needs more than 5 x its spans: Alias refuses ("Curvature rebuild
+                    case("Rebuild CURVATURE huge: refused at Max Spans Factor 5, within 1 mm at 1000", r == {'CANCELLED'} and not new)     # failed")
+                    r, new = run(ops.curve_rebuild, [ob], rebuild_type=rt, max_spans_factor=1000.0)
+                    dev = dist_to(ce.world(new[0]), P0) / k if len(new) == 1 else None
+                if rt == "REDUCE" and name == "rational":
+                    # Alias' rule (REBUILD_2027.md, exact) holds the tolerance against each single removal, so many of them add up: what must
+                    # hold is that no knot is left whose own removal stays within it
+                    c1 = ce.world(new[0])
+                    P1 = [np.asarray(p, dtype=float) for p in c1[2]]
+                    left = [ce.alias_remove_knot(c1[0], list(c1[1]), P1, i)[2] / k for i in range(c1[0] + 1, len(c1[1]) - c1[0] - 1)
+                            if c1[1][i + 1] != c1[1][i]]
+                    case("Rebuild REDUCE rational: no knot left that could go (1 mm)", c1[3] is None and left and min(left) > 1.0, min(left))
+                    remove(new)
+                    continue
                 case(f"Rebuild {rt} {name}: one curve within the tolerance (1 mm)", r == {'FINISHED'} and len(new) == 1 and dev is not None
                      and dev < tol * 1.01 + 1e-6 * s / k, (r, len(new), dev))
                 remove(new)
@@ -325,7 +339,8 @@ def pick_cases():
                 except Exception as e:
                     r = f"{type(e).__name__}: {e}"
                 new = made_since(seen)
-                if r != {'CANCELLED'} or new:
+                refused = r == {'CANCELLED'} or str(r).startswith("RuntimeError: Error: Select")     # (Blender raises a refusal told as an error)
+                if not refused or new:
                     bad[f"{nm} / {what}"] = (r, [o.name for o in new])
                 remove(new)
         case("Curve tools with nothing or a surface picked: cancelled, nothing made", not bad, bad)
@@ -337,7 +352,7 @@ def pick_cases():
         bad = {}
         for nm, kw, want in (("curve_rebuild", dict(rebuild_type="UNIFORM", change_cvs=True, spans=4), 2),
                              ("curve_offset", dict(distance=3 * k, sc_view=(0.0, 0.0, 1.0)), 2),
-                             ("curve_planarize", {}, 2), ("curve_fit", {}, 1), ("curve_duplicate", {}, 2)):
+                             ("curve_planarize", {}, 2), ("curve_fit", {}, 2), ("curve_fit", {"join": True}, 1), ("curve_duplicate", {}, 2)):
             pick([])
             seen = {o.name for o in bpy.data.objects}
             try:
@@ -516,6 +531,15 @@ def combine_section_cases():
                 dxy = max(float(np.linalg.norm(np.array(sc.curve_closest(c, (q[0], q[1], 0.0))[1])[:2] - q[:2])) for q in Q) / k / s
             else:
                 dz = dxy = None
+            if name == "straight":          # two straight lines lie in many planes: refused with that reason, built with the axes given
+                case("Combine Curves of two straight lines: refused while the axes are automatic", r == {'CANCELLED'} and not new, r)
+                r, new = run(ops.combine_curves, [a, b], automatic_direction=False, direction_1='Z', direction_2='Y')
+                res = [o for o in new if "sc_curve" in o]
+                if res:
+                    Q = samples(ce.world(res[0]), 60) / k
+                    dz, dxy = float(np.abs(Q[:, 2] - 10 * s / 100).max()) / (s / 100), float(np.abs(Q[:, 1]).max()) / s
+            if name == "tiny" and dxy is not None:      # (0.01 mm long, as Alias' construction tolerance: the plan is followed within that)
+                dxy = 0.0 if dxy * s < 0.01 else dxy
             case(f"Combine Curves {name} with a flat elevation: the plan at its height", r == {'FINISHED'} and res and dz < 0.01
                  and dxy < 0.01, (r, len(res), dz, dxy))
             remove(new)

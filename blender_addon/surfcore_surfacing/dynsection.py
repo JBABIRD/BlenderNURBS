@@ -606,7 +606,7 @@ def drag(ds, key, start, region, rv3d, m0, m1, turn=False, to=None):
     kind, i = key
     if kind == "offset":
         n = R.col[2] * (-1.0 if ds.vclip_flip else 1.0)
-        ds.vclip_offset = max(0.0, off + planeman._axis_param(region, rv3d, m1, o, n) - planeman._axis_param(region, rv3d, m0, o, n))
+        ds.vclip_offset = max(0.0, off + planeman.axis_drag(region, rv3d, m0, m1, o + n * off, n))
     elif kind == "center" and turn:                   # as a ball under the mouse: about the view's own axes
         V = rv3d.view_matrix.to_3x3().normalized()
         a = math.radians(planeman.DEG_PER_PX)

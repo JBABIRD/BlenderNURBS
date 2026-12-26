@@ -204,11 +204,11 @@ def dragged(d, mouse, region, rv3d):
         v["elevate"] += dy * d["per_px"]
     else:
         from mathutils import Matrix, Vector
-        from .planeman import _axis_param
+        from .planeman import axis_drag
         (kind, i), (c, R) = d["handle"], d["frame"]
         if kind == "ARROW":
             p, a = Vector(c), Vector(R[:, i])
-            s = _axis_param(region, rv3d, tuple(mouse), p, a) - _axis_param(region, rv3d, tuple(d["start"]), p, a)
+            s = axis_drag(region, rv3d, tuple(d["start"]), tuple(mouse), p, a, ARROW_PX)
             v["contact_point"] = (np.array(v["contact_point"]) + R[:, i] * s).tolist()
         else:
             ang = math.radians(TURN_PER_PX * (dx if abs(dx) >= abs(dy) else dy))

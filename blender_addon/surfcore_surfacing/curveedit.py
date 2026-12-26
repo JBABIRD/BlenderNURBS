@@ -2370,7 +2370,8 @@ class SURFCORE_OT_curve_join_keypoint(_Edit, bpy.types.Operator):
         for i in order:
             for ob in others:
                 oc = world(ob)
-                if min(np.linalg.norm(np.array(oc[2][0]) - ends[i]), np.linalg.norm(np.array(oc[2][-1]) - ends[i])) <= tol:
+                near = min(tol, max(0.25 * min(_length(c), _length(oc)), 1e-9))      # (a curve shorter than the tolerance: not its other end)
+                if min(np.linalg.norm(np.array(oc[2][0]) - ends[i]), np.linalg.norm(np.array(oc[2][-1]) - ends[i])) <= near:
                     partner, joint = ob, ends[i]          # (the end where the other curve is, not always the clicked one)
                     break
             if partner is not None:

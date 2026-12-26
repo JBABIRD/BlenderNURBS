@@ -398,6 +398,7 @@ def _clear_display_cache(_dummy=None):
     """A loaded file can reuse names and addresses: forget the cages of the file before."""
     _no_display_yet.clear()
     _no_display_ptr.clear()
+    history.forget_changes()
     selsync.forget()
     borders.invalidate()
     borders.reset_warm()
@@ -412,10 +413,13 @@ def _clear_display_cache(_dummy=None):
     if used:                                    # what is built in the file goes with its sources as they are
         bpy.context.view_layer.update()
         surftools.note_built(used)
+        surftools.first_marks(bpy.data.objects)
 
 
 @persistent
 def _after_undo(*_args):
+    history.forget_changes()
+    surftools.undone()
     selsync.forget()
     borders.invalidate()                    # undo and redo can put meshes back at the same addresses
     xsections.invalidate()
@@ -1755,6 +1759,14 @@ def before_depsgraph_update(scene, *_args):
 
 @persistent
 def on_depsgraph_update(scene, depsgraph):
+    was, history.handling = history.handling, True
+    try:
+        _on_depsgraph_update(scene, depsgraph)
+    finally:
+        history.handling = was
+
+
+def _on_depsgraph_update(scene, depsgraph):
     global _busy, _fix_pending
     moved, refill, uids = [], [], []         # their cached world borders (picking by the border) are out of date
     updated = []
@@ -1803,6 +1815,7 @@ def on_depsgraph_update(scene, depsgraph):
         pass
     finally:
         _busy = False
+    ended = history.tool_ended()
     changed, curves, others, lattices, planes = [], [], [], [], []
     for idb in updated:
         if is_surface(idb):
@@ -1818,6 +1831,8 @@ def on_depsgraph_update(scene, depsgraph):
                 lattices.append(idb.name)
             if idb.get("sc_construction") == "PLANE":
                 planes.append(idb.name)
+    for idb in surftools.after_undo(changed + curves):
+        (changed if is_surface(idb) else curves).append(idb)
     if changed or curves:
         surftools.first_met(changed + curves)
     if fresh_displays:
@@ -1854,7 +1869,11 @@ def on_depsgraph_update(scene, depsgraph):
         except Exception as e:
             print(f"surfcore: update of curve {c.name!r} failed: {e!r}")
     built = []
+    surftools.unused([o for o in changed + curves if o.name not in used and "sc_cos" not in o])
     lines = surftools.news([c.name for c in curves if c.name in used or "sc_cos" in c])     # (not those only reported: controls switched, put back at Esc)
+    moved = lines + surftools.news([o.name for o in changed if o.name in used])
+    if moved and not ended:
+        history.changes(moved, changed + curves)      # (with Esc in the running tool it all goes back)
     if curves:
         names = [c.name for c in curves]
         try:
@@ -1949,6 +1968,8 @@ def on_depsgraph_update(scene, depsgraph):
         # the curves' builds were made above: what follows those, and the blends
         quiet = refresh_quiet(changed, used)
         follow([c.name for c in curves if c.name in lines], [ob.name for ob in changed if ob.name not in quiet], used, built)
+        if moved:
+            history.gone_back()
     finally:
         _busy = False
 

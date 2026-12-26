@@ -210,6 +210,9 @@ def on_edge(sc, spec, S):
     from .fflange import OFF_PART, _tol
     from .trimedge import rolled
     crv, loops, _uv = rolled(spec["surfaces"][0], spec["edge"])
+    if crv[3] is not None and not spec.get("explicit"):      # an arc's own degree 2 and knots without its weights: 1.5 mm off at R 40 (2026-12-26)
+        from .curves import polynomial
+        crv = polynomial(crv, 3e-5)              # (as Rail and Multi-Surface Draft take an edge)
     F, uv, P = accelerated_surface(sc, S, crv, {**spec, "loops": loops}, _tol())
     off = bool(loops) and max(r[3] for r in sc.face_closest_many(S, loops, P)) > 10.0 * _tol()
     return F, uv, P, OFF_PART if off else ""

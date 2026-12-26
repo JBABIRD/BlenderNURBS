@@ -4503,6 +4503,10 @@ def bevel_pieces(crv, d, width, depth, extrude, double=True, corner="ARC", away=
     (Double) from the offset back to the curve; total depth 2 x depth + extrude (Alias: 1 + 10 + 1 mm)."""
     from .curveedit import _is_periodic
     d = np.asarray(d, dtype=np.float64)
+    flat = np.asarray(crv[2], dtype=np.float64)
+    wide = np.linalg.svd(flat - flat.mean(axis=0), compute_uv=False)
+    if wide[1] <= 1e-7 * max(wide[0], 1e-300):          # (its closing line lies on it)
+        raise ValueError("a straight line has no inside to bevel")
     closed = _is_periodic(crv) or np.linalg.norm(np.subtract(crv[2][0], crv[2][-1])) < 1e-9
     if not closed and crv[0] == 1:          # Alias closes an open curve with the line back to its start
         n = len(crv[2])
@@ -4568,6 +4572,7 @@ class SURFCORE_OT_bevel(bpy.types.Operator):
     def execute(self, context):
         from . import create_cage, rebuild_display, sc
         from .curveedit import _plane_normal, picked_curves, world
+        from .curves import polynomial
         from .importing import TRIM_KEY
         from .surftools import _planar
         from .trimedge import curve, picked_with
@@ -4577,6 +4582,9 @@ class SURFCORE_OT_bevel(bpy.types.Operator):
             self.report({'INFO'}, "Bevel: pick planar curves or surface edges (an open one is closed by a line, as Alias)")
             return {'CANCELLED'}
         crvs = [world(o) for o in cs] + [curve(n, e) for n, e in edges]
+        for i, c in enumerate(crvs):                            # an open arc (an edge of an imported part): as a cubic, as other tools take it
+            if c[3] is not None and np.linalg.norm(np.subtract(c[2][0], c[2][-1])) > 1e-6 * float(np.ptp(np.array(c[2]), axis=0).max()):
+                crvs[i] = polynomial(c, 3e-5)
         cs += [bpy.data.objects[n] for n, _e in edges]          # (for the names and collections)
         allp = np.vstack([np.array(sc.curve_polyline(c, 8)) for c in crvs])
         n = np.array(_plane_normal((3, [], [tuple(p) for p in allp[:: max(1, len(allp) // 300)]], None), context, self),

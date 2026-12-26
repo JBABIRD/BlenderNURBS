@@ -73,6 +73,14 @@ def _host(ob):
         return None
 
 
+def _turned_back(A, B, T):
+    """The modified reference (its world tuple T) without the turn of its object against the reference's; None when there is none (some degrees)."""
+    turn = B.matrix_world.to_3x3().normalized() @ A.matrix_world.to_3x3().normalized().inverted()
+    if turn.determinant() < 0 or turn.to_quaternion().angle % (2 * np.pi) < 0.1:
+        return None
+    return (*T[:6], [tuple(p) for p in (np.asarray(T[6], dtype=np.float64) @ np.array(turn, dtype=np.float64)).tolist()], T[7])
+
+
 def field_of(spec):
     """(the field of a run, what Alignment and the patches have to say)"""
     pairs, said = [], []
@@ -84,12 +92,13 @@ def field_of(spec):
             if _kind(o) != "S":
                 raise ValueError(f"{n} is no surface: a reference must be one")
         S, T = _world(A), _world(B)
-        T1, how = fm.aligned(S, T)
+        T1, how, doubt = fm.aligned(S, T, _turned_back(A, B, T))
         if how and spec["alignment"]:
             T = T1
-            said.append(f"{b}: {how}")
+            said.append(f"{b}: {how}" + (" (turned or mirrored instead? then switch Alignment off)" if doubt else ""))
         elif how:
-            said.append(f"{b} runs another way than {a} ({how}); Alignment would set it right")
+            said.append(f"{b} runs another way than {a} ({how})" + (" or was turned or mirrored: Alignment on in the first case, off in the second" if doubt
+                                                                     else "; Alignment would set it right"))
         pairs.append((S, T))
     if not pairs:
         raise ValueError("click the reference and the modified reference")

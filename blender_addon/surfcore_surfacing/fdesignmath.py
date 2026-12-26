@@ -288,9 +288,21 @@ def _turned(S, how):
     return (du, dv, list(ku), list(kv), nu, nv, [tuple(x) for x in P.reshape(-1, 3).tolist()], None if W is None else W.ravel().tolist())
 
 
-def aligned(S, T):
+def _after_turn(P, A):
+    """What is left of the difference between two centred rows of points when P is turned onto A as well as it goes (sum of the squares)."""
+    U, s, V = np.linalg.svd(P.T @ A)
+    s = s * (1.0, 1.0, np.sign(np.linalg.det(U @ V)) or 1.0)          # (a turn, no mirroring)
+    return max(0.0, float((P * P).sum() + (A * A).sum() - 2.0 * s.sum()))
+
+
+CLEAR = 0.1             # one reading of the modified reference counts as the right one when what it leaves over is so much less
+
+
+def aligned(S, T, own=None):
     """T with its U and V the way they run on S (and so its normal): of the eight ways the one with the least difference between the two
-    surfaces at the same (s, t), wherever T has been moved to. (T, what was done in words)"""
+    surfaces at the same (s, t), wherever T has been moved to. A reference that was turned round looks much the same as one that runs the other
+    way: it stays as it is when it fits S clearly better turned back than the other way round, or when its object was turned (own: T as it is
+    without that turn). (T, what was done in words, is it in doubt?)"""
     g = np.linspace(0.0, 1.0, 9)
     s, t = (x.ravel() for x in np.meshgrid(g, g, indexing="ij"))
 
@@ -298,14 +310,21 @@ def aligned(S, T):
         X = Sheet(R).at(s, t)[0, 0]
         return X - X.mean(axis=0)
     A, best = points(S), None
+    size = float((A * A).sum())
     for how in [(x, a, b) for x in (0, 1) for a in (0, 1) for b in (0, 1)]:
         R = _turned(T, how) if any(how) else T
-        e = float(((points(R) - A) ** 2).sum())
-        if best is None or e < best[0] * (1.0 - 1e-6) - 1e-18 * float((A * A).sum()):
-            best = (e, how, R)
+        P = points(R)
+        e = float(((P - A) ** 2).sum())
+        if best is None or e < best[0] * (1.0 - 1e-6) - 1e-18 * size:
+            best = (e, how, R, P)
     x, a, b = best[1]
+    if not any(best[1]):
+        return T, "", False
+    as_is, other = (_after_turn(p, A) + 1e-14 * size for p in (points(T), best[3]))
+    if as_is < CLEAR * other or own is not None and float(((points(own) - A) ** 2).sum()) < 1.5 * best[0] + 1e-10 * size:
+        return T, "", False
     said = (["U and V exchanged"] if x else []) + ([f"{' and '.join(n for n, on in (('U', a), ('V', b)) if on)} reversed"] if a or b else [])
-    return best[2], ", ".join(said)
+    return best[2], ", ".join(said), not other < CLEAR * as_is
 
 
 # --------------------------------------------------------------------------- Fixed Edges

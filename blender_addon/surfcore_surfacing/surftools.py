@@ -8,8 +8,10 @@ Alias' construction history. Options can be changed afterwards in the redo panel
 Alias defaults (read in Alias 2027): Revolve Freeform, not periodic, 360 degrees, degree 5,
 1 span, axis X through the curve's pivot; Square degree 3 x 3; Skin from two or more curves.
 """
+import hashlib
 import json
 import math
+import re
 
 import bpy
 from . import filletcheck
@@ -1868,7 +1870,7 @@ def _compute(spec):
         return _tube_flange(sc, curves[0], surfs[0], spec), ""
     if tool == "VAROFFSET":
         s, (su, sv), dev = surface_offset_fit(surfs[0], tuple(spec["corners"]), spec["tolerance"], old=spec.get("rule") != "ALIAS2027B")
-        notes = [f"{su} x {sv} spans, deviation {dev:.3g}"] if dev > spec["tolerance"] else []
+        notes = [f"{su} x {sv} spans, deviation {dev * 1000 * _unit_m():.3g} mm"] if dev > spec["tolerance"] else []
         if creased(surfs[0]):
             notes.append(CREASED_LATER)
         return s, "; ".join(notes), offset_trim(spec, surfs[0], s)
@@ -1912,7 +1914,7 @@ def _compute(spec):
                                               edge_accuracy=spec.get("edge_accuracy", False),
                                               mode=spec.get("mode", "AUTOMATIC"), explicit=spec.get("explicit"),
                                               old=spec.get("rule") != "ALIAS2027B", rational=not spec.get("keep"))
-        notes = [f"{su} x {sv} spans, deviation {dev:.3g}"] if dev > spec["tolerance"] else []
+        notes = [f"{su} x {sv} spans, deviation {dev * 1000 * _unit_m():.3g} mm"] if dev > spec["tolerance"] else []
         if creased(surfs[0]):
             notes.append(CREASED_LATER)
         for nb, ea, eb, rev in spec.get("keep", []):      # Keep Continuity with the neighbours' offsets
@@ -3986,7 +3988,8 @@ def _planar(sc, curves, rule=None):
     loops.sort(key=area, reverse=True)
     if len(curves) > 1 and area(loops[-1]) < 1e-9:
         raise ValueError("the curves do not form closed loops (their ends must meet)")
-    return surf, "", loops
+    off = float(np.abs((allp - centre) @ nrm).max()) * 1000 * _unit_m()          # (what Alias does then is not recorded: it is only told)
+    return surf, f"the boundary is up to {off:.3g} mm off its plane" if off > PLANAR_TOL_MM else "", loops
 
 
 UNTRIM = "UNTRIM"      # a computed result says: no trim (an earlier one is removed)
@@ -4173,6 +4176,10 @@ _running = None                 # the history being rebuilt: {"plan": names, "cu
 
 
 _built_from = {}        # session id of an object -> its shape when what is built from it was built last
+_in_edit = {}           # the same for what was built while Edit Mode was on; built once more when that is left
+_first = {}             # session id of a built object without BUILT_FROM -> what that would be: it was not built again since it was met first
+BUILT_FROM = "surfcore_built_from"      # on a built object: the shapes of what it was built from last
+_undone = False         # an undo or redo has just run: the next depsgraph update looks at everything that something is built from
 
 
 def _shape(ob):
@@ -4182,17 +4189,129 @@ def _shape(ob):
     from .history import keys_of
     # (CVs moved by hand are only in the mesh as long as the controls are on, not in sc_cv yet: cage_array has both)
     cvs = cage_array(ob).tobytes() if ob.type == 'MESH' and (is_surface(ob) or is_sc_curve(ob)) else b""
-    return hash((tuple(x for r in ob.matrix_world for x in r), cvs,
-                 *(f"{k}={v!r}" for k, v in sorted(keys_of(ob).items())
-                   if k not in ("sc_controls", "sc_report", "sc_own_name") and not (cvs and k == CV_KEY))))
+    if ob.type == 'CURVE':                    # Blender's own curves: their points are in no key
+        return _number((tuple(x for r in ob.matrix_world for x in r), _own_curve(ob.data), repr(sorted(keys_of(ob).items(), key=str))))
+    return _number((tuple(x for r in ob.matrix_world for x in r), cvs,
+                    *(f"{k}={v!r}" for k, v in sorted(keys_of(ob).items())
+                      if k not in ("sc_controls", "sc_report", "sc_own_name", "sc_comment") and not (cvs and k == CV_KEY))))
+
+
+def _number(parts):
+    """The same text for the same parts, also in another session."""
+    h = hashlib.sha256()
+    for p in parts:
+        h.update(p if isinstance(p, bytes) else repr(p).encode("utf-8", "surrogatepass"))
+        h.update(b"|")
+    return h.hexdigest()[:24]
+
+
+def _own_curve(cu):
+    """The numbers of a Blender curve's splines."""
+    def nums(some, *what):
+        out = []
+        for name, size in what:
+            a = np.empty(size * len(some), dtype=np.float32)
+            some.foreach_get(name, a)
+            out.append(a.tobytes())
+        return out
+    return repr([(s.type, s.use_cyclic_u, s.use_endpoint_u, s.use_bezier_u, s.order_u, s.resolution_u, len(s.points), len(s.bezier_points),
+                  nums(s.points, ("co", 4)), nums(s.bezier_points, ("co", 3), ("handle_left", 3), ("handle_right", 3))) for s in cu.splines])
 
 
 def note_built(names):
     """What is built from these objects goes with their shapes as they are now."""
-    if bpy.context.mode != 'OBJECT':          # (not everything can be built in Edit Mode: it comes when that is left)
-        return
+    edit = bpy.context.mode != 'OBJECT'       # (not everything can be built in Edit Mode: it comes when that is left)
     for ob in filter(None, map(bpy.data.objects.get, names)):
-        _built_from[ob.session_uid] = _shape(ob)
+        if edit:
+            _in_edit[ob.session_uid] = _shape(ob)
+        else:
+            _in_edit.pop(ob.session_uid, None)
+            _built_from[ob.session_uid] = _shape(ob)
+
+
+def unused(obs):
+    """Objects that nothing is built from have changed: what was once built from them says nothing about what will be (2026-12-26: a surface made
+    from a curve that was then put back to where an older, deleted surface had been built from did not follow)."""
+    for ob in obs:
+        _built_from.pop(ob.session_uid, None)
+        _in_edit.pop(ob.session_uid, None)
+
+
+_QUOTED_NAMES = re.compile(r'"(?:[^"\\]|\\.)*"')       # the strings of a JSON text, with their quotes
+
+
+def _sources(ob):
+    """The objects one with history is built from, those that are there (names, sorted)."""
+    try:
+        spec = json.loads(ob[BUILD_KEY])
+    except ValueError:
+        return []
+    out = {n for k in ("curves", "surfaces") for n in (spec.get(k) or ()) if isinstance(n, str)} | ({spec["bound"]} if spec.get("bound") else set())
+    return sorted(n for n in out if n in bpy.data.objects)
+
+
+def _mark_of(ob, shapes):
+    """The shapes of everything `ob` is built from as one text (shapes: {name: _shape}, filled here)."""
+    names = _sources(ob)
+    for n in names:
+        if n not in shapes:
+            shapes[n] = _shape(bpy.data.objects[n])
+    return _number(sorted(shapes[n] for n in names))       # (not by name: a renamed input is the same)
+
+
+def mark_built(names):
+    """These objects were just built: the shapes they were built from are written on them (BUILT_FROM). An undo step is made when a tool ends,
+    before what is built from the changed objects follows, and Blender's undo leaves objects as they are that it takes for unchanged: only
+    the object itself can tell after an undo whether it goes with its inputs."""
+    shapes = {}
+    for ob in filter(None, map(bpy.data.objects.get, names)):
+        if BUILD_KEY in ob and ob.mode != 'EDIT' and ob.library is None:
+            mark = _mark_of(ob, shapes)
+            if ob.get(BUILT_FROM) != mark:
+                ob[BUILT_FROM] = mark
+            ob.update_tag()                   # (so that Blender's undo knows that it was changed after the step)
+
+
+def undone():
+    """An undo or redo has run."""
+    global _undone
+    _undone = True
+
+
+def after_undo(have):
+    """The first depsgraph update after an undo or redo: which objects count as changed (`news`) is found out anew. What was built from an object
+    and still goes with it by its mark stays (with what was changed on it by hand). Returns the changed ones that Blender does not
+    report (`have`: those it does)."""
+    global _undone
+    if not _undone:
+        return []
+    _undone = False
+    from . import BLEND_KEY, CORNER_KEY, LINK_KEY, SBLEND_KEY, is_curve, is_surface, names_in_use
+    have, shapes, good, links = {o.name for o in have}, {}, {}, []
+    for o in bpy.data.objects:
+        if BUILD_KEY in o:
+            fits = (o.get(BUILT_FROM) or _first.get(o.session_uid)) == _mark_of(o, shapes)
+            for n in _sources(o):
+                good[n] = good.get(n, True) and fits
+            if fits and o.library is None:
+                o.update_tag()                # (Blender put its values back, but does not always work out its place from them)
+        links += [o[key] for key in (LINK_KEY, SBLEND_KEY, CORNER_KEY, BLEND_KEY, "sc_trim_history", "sc_stitch", "sc_cos") if isinstance(o.get(key), str)]
+    links, edit = set(_QUOTED_NAMES.findall("\n".join(links))), bpy.context.mode != 'OBJECT'
+    _in_edit.clear()
+    out = []
+    for n in sorted(names_in_use()):
+        o = bpy.data.objects.get(n)
+        if o is None or not (is_surface(o) or is_curve(o)):
+            continue
+        if good.get(n) and json.dumps(n) not in links:
+            (_in_edit if edit else _built_from)[o.session_uid] = shapes[n]
+        elif n in good and not good[n] or n in have:       # (trims with history, blends ... have no mark: they come again when Blender reports it)
+            _built_from.pop(o.session_uid, None)
+            if n not in have:
+                out.append(o)
+        elif news([n]):
+            out.append(o)
+    return out
 
 
 _met = set()            # session ids of the built objects met by first_met
@@ -4213,13 +4332,35 @@ def first_met(obs):
             continue
         names.update(n for k in ("curves", "surfaces") for n in (spec.get(k) or ()) if isinstance(n, str))
     note_built([n for n in names - told if (s := bpy.data.objects.get(n)) is not None and s.session_uid not in _built_from])
+    first_marks([o for o in new if not told & set(_sources(o))])
+
+
+def first_marks(obs):
+    """Objects with a history as they are when they are met first, in a file just opened or just made by their tool."""
+    shapes = {}
+    for o in obs:
+        if BUILD_KEY in o and BUILT_FROM not in o:
+            _first[o.session_uid] = _mark_of(o, shapes)
+
+
+def built_at(uid):
+    """The shape of the object with this session id when what is built from it was built last, None when that is not known."""
+    return _in_edit.get(uid, _built_from.get(uid))
 
 
 def news(names):
     """The objects among `names` whose shape is another one than when their history ran last. Blender reports an object also when only its controls
-    were switched, or when a tool put it back at Esc: what is built from it must not be built again then (a CV moved by hand on it was lost)."""
-    obs = [(n, bpy.data.objects.get(n)) for n in names]
-    return [n for n, ob in obs if ob is None or _built_from.get(ob.session_uid) != _shape(ob)]
+    were switched, or when a tool put it back at Esc: what is built from it must not be built again then (a CV moved by hand on it was lost).
+    In Edit Mode what counts is the shape built from there last (moved and undone: the one from before Edit Mode is no news, but was not built)."""
+    obs, edit = [(n, bpy.data.objects.get(n)) for n in names], bpy.context.mode != 'OBJECT'
+
+    def new(ob):
+        uid = ob.session_uid
+        if uid in _in_edit:                   # (left with the shape it had before: nothing is out of date)
+            now = _shape(ob)
+            return _in_edit[uid] != now or not edit and _built_from.get(uid) != now
+        return _built_from.get(uid) != _shape(ob)
+    return [n for n, ob in obs if ob is None or new(ob)]
 
 
 def update_builds_using(names, force=False, build=(), cuts=None):
@@ -4229,17 +4370,23 @@ def update_builds_using(names, force=False, build=(), cuts=None):
     inputs (history_plan). Surfaces trimmed by several fillets or corners are cut again by the later ones too. Returns the
     names of what was built."""
     global _running
-    from .history import defer
+    from . import REPORT_KEY
+    from .history import HELD_KEY, defer
     from .surfedit import follow_cos
-    names = [names] if isinstance(names, str) else list(dict.fromkeys(names))
+    names, some = [names] if isinstance(names, str) else list(dict.fromkeys(names)), _Some()
     if _running is not None:                      # a rebuilt object reports its change: its builds are still to come
         names = [n for n in names if n not in _running["plan"]]
         if not names:
             return []
+    from . import history
+    live = _running is None and not frozen and not force and not build and not history.handling       # (a tool tells of its change itself)
+    if live and (fresh := news(names)):
+        history.changes(fresh)
     if not frozen:
         note_built(names)
     for n in names:
-        _quietly("curves on surface", n, follow_cos)  # a surface's curves on surface move with it (not history: always)
+        if some("sc_cos"):
+            _quietly("curves on surface", n, follow_cos)  # a surface's curves on surface move with it (not history: always)
     if not force:                                 # Suspend Rebuilds: remembered until Resume Rebuilds
         names = [n for n in names if not defer(n)]
     if not names and not build:
@@ -4254,29 +4401,53 @@ def update_builds_using(names, force=False, build=(), cuts=None):
                                  "cuts": _running["cuts"] if _running else {}, "sides": _running["sides"] if _running else {}}
     for t, (at, loops) in (cuts or {}).items():
         _running["cuts"].setdefault(t, []).append((at - 0.5, loops))
+    done = []
     try:
         for n in plan:
             o = bpy.data.objects.get(n)
             if o is not None and BUILD_KEY in o:
                 _rebuild(o)
+                o = bpy.data.objects.get(n)       # (a set fillet with fewer surfaces may be gone)
+                if o is not None and not (n in frozen or HELD_KEY in o or str(o.get(REPORT_KEY, "")).startswith("History: ")):
+                    done.append(n)
                 if not frozen:
                     note_built([n])
-                _quietly("curves on surface", n, follow_cos)
+                if some("sc_cos"):
+                    _quietly("curves on surface", n, follow_cos)
     finally:
         cut, _running = [t for t in _running["cuts"] if t not in (cuts or {})], outer
-    from .stitchseam import update_history
+    from .stitchseam import STITCH_KEY, update_history
     from .trimedge import follow_trims
-    from .trimtool import update_trim_history
+    from .trimtool import HISTORY_KEY, update_trim_history
     for n in names + plan:
-        _quietly("trim history", n, update_trim_history)      # Trim Surface with Create History
-        _quietly("stitch and seam history", n, update_history)
+        if some(HISTORY_KEY):
+            _quietly("trim history", n, update_trim_history)      # Trim Surface with Create History
+        if some(STITCH_KEY):
+            _quietly("stitch and seam history", n, update_history)
     if outer is None:
         filletcheck.settle()
         from .subdalign import lead
         _quietly("subdivision border", names + plan, lead)
     if cut and outer is None:                     # surfaces trimmed again: Freeform Blends on their trim edges
         _quietly("blends on trim edges", cut, lambda names: follow_trims(names, blends_only=True))
+    mark_built(done)                              # (last: a fillet's inputs have their trims now)
+    if live:
+        history.gone_back()
     return plan
+
+
+class _Some:
+    """Has any object of the file this key? (Each of the followers walks through the whole file for every changed object: 1500 moved curves took
+    6 s, 3 s of them for that; 2026-12-26.) Asked again when objects came or went."""
+
+    def __init__(self):
+        self.seen = {}
+
+    def __call__(self, key):
+        n = len(bpy.data.objects)
+        if self.seen.get(key, (None,))[0] != n:
+            self.seen[key] = (n, any(key in o for o in bpy.data.objects))
+        return self.seen[key][1]
 
 
 def _quietly(what, name, fn):
@@ -4462,7 +4633,7 @@ def history_plan(names, build=(), cuts=None):
             more += [m for t in specs[x].get("retrim") or {} if at is not None for at2, m in cutters.get(t, ()) if at2 > at]
             more += [m for t in specs[x]["retrim"] for m in users[t]] if x in trims else []
         for m in more:
-            if m not in plan and (m not in names or m in trims):     # (a fillet reported as changed still has to cut)
+            if m not in plan:                     # (also one that is among the changed ones: moved with one of its inputs, back after an undo)
                 plan.add(m)
                 todo.append(m)
     out, rank = [], {n: i for i, n in enumerate(specs)}
