@@ -70,6 +70,16 @@ where it cuts the master's edge, the aligned edge passes. Then the rows across a
 - The rule was worked out on these eight pairs and four flat ones; the recordings of 2026-12-18 ("even", "uneven", the trimmed edge) were not used for it and score it (table above).
 - Open: both edges curved in the same plane (the last two rows). Alias' points lie there 0.2 to 1.0 mm further along the edge than the plane says, nearly the same amount at all points
   of one edge; turning the slave about the chord does not explain it. Two more pairs were prepared for it (no result: Alias had stopped with a software error).
+  In all three recordings one of the two edges also ends in a side closed to a point, and no pair without one and with both edges curved in the same plane was recorded: which of the two causes it is
+  not known. The number of the slave's CVs matters too (4 and 6 CVs on the same two edges: 0.24 and 0.25 mm against 0.40, 0.29, 0.22, 0.27 mm). Further tried without success: the plane moved, turned
+  or scaled, closest points, few Newton steps, least squares at many places, the master's direction across, a mean of the two edges' tangents, arc length in part.
+  Recordings that would decide it: `notes/fin11_alias_wanted.md`.
+- Observation, not built (at most 0.015 mm): with 4 CVs along and a curved master the aligned edge lies on the master's edge at the parameters 0.33 and 0.67, not at 1/3 and 2/3 (0.33003 / 0.66998,
+  0.33001 / 0.66999, 0.3301 / 0.6699 on three pairs; "uneven", not used for it: 0.00003 mm off the master at 0.33, 0.0028 mm at 1/3). The plane across the slave still belongs to 1/3 and 2/3.
+- **Several spans** (2026-12-27, calculated outside Surfcore, not built): the degree 2 slave with the knot 0.4, Explicit Control off, comes back with degree 3 and the knots 0.2, 0.4, 0.7. Its slave is
+  refitted first: a cubic with the one simple knot 0.4 (its edge CVs at y 5, 15.3489, 39.50708, 71.46988, 95). From that curve the plane rule, the kept end tangents and least squares between give Alias'
+  edge row within 0.0013 mm; the plane rule was not made from this recording. Not found: how Alias refits the slave (interpolation at the Greville parameters, uniform least squares and a few more are
+  0.01 to 0.3 mm off), and the fit that keeps degree 2 with two spans (best try 0.025 and 0.14 mm on its two free CVs, against 0.20 now; two numbers are too few to choose a rule by).
 - A slave's edge that bulges far (height 80 mm on 90 mm): the planes' cuts change their order and Alias folds the surface (edge CVs at x 0, 243, -153, 90). Surfcore takes the arc
   length there on purpose.
 - **A side closed to a point as the end of the aligned edge**: Alias refuses G1 and G2 ("Align failed with error 2 (Math failure)") when the master's or the slave's edge ends in the

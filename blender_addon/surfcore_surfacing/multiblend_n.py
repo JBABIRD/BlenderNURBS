@@ -28,8 +28,8 @@ class Side:
     """One side of the hole: its curve and the surfaces it lies on (none: a free curve, only met). edge: "U0" ... when
     the side is one whole surface edge."""
 
-    def __init__(self, curve, on=(), edge=None):
-        self.curve, self.on, self.edge = curve, list(on), edge
+    def __init__(self, curve, on=(), edge=None, narrow=1e-6):
+        self.curve, self.on, self.edge, self.narrow, self._tip = curve, list(on), edge, narrow, None
 
     @staticmethod
     def of(x):
@@ -40,6 +40,17 @@ class Side:
             return Side(None, [x[0]])
         from .edges import edge_curve
         return Side(edge_curve(*x), [x[0]], x[1].upper())
+
+    def tip(self, sc):
+        """Does the surface of this edge close to a point at one of the edge's ends: is it there less than `narrow` times as wide, in its own
+        parameter, as in the middle (its own direction across the edge says nothing there: Alias' rule made of it gave surfaces that fold)?"""
+        if self._tip is None:
+            S, e = self.on[0], self.edge
+            (a, b), (c, d) = ((float(k[q]), float(k[-q - 1])) for k, q in ((S[2], S[0]), (S[3], S[1])))
+            at = lambda t: ({"U0": a, "U1": b}[e], c + (d - c) * t) if e[0] == "U" else (a + (b - a) * t, {"V0": c, "V1": d}[e])
+            across = [float(np.linalg.norm(sc.surface_derivs(S, *at(t), 1)[e[0] == "U"][e[0] == "V"])) for t in (0.0, 0.5, 1.0)]
+            self._tip = min(across[0], across[2]) < self.narrow * across[1]
+        return self._tip
 
     def foot(self, sc, p):
         """(surface, u, v) of the surface nearest to p, or None."""
@@ -137,14 +148,20 @@ def chained(sc, sides, angle=CHAIN_ANGLE):
     return out
 
 
-def sides_of(sc, items, curves, surfs, chain=False):
+def narrow_for(sides):
+    """Side.tip's `narrow` for a new blend. Measured on holes of 2 to 4 sides, a neighbour getting narrower and narrower: by the surface's own direction
+    the patches turned back on themselves from 0.4 (two sides) or 0.2 (three) of the width in the middle down; without it all were smooth."""
+    return 0.45 if len(sides) == 2 else 0.3
+
+
+def sides_of(sc, items, curves, surfs, chain=False, narrow=1e-6):
     """The sides from what was picked: ["E", surface index, edge] a surface's edge, ["C", curve index, surface index or
-    -1] a curve (on that surface, else free). chain: Chain Select."""
+    -1] a curve (on that surface, else free). chain: Chain Select. narrow: Side.tip (histories since 2026-12-27: narrow_for)."""
     from .edges import edge_curve
     out = []
     for kind, i, x in items:
         if kind == "E":
-            out.append(Side(edge_curve(surfs[i], x), [surfs[i]], x.upper()))
+            out.append(Side(edge_curve(surfs[i], x), [surfs[i]], x.upper(), narrow))
         else:
             out.append(Side(curves[i], [surfs[x]] if x >= 0 else []))
     return chained(sc, out) if chain else out
@@ -231,11 +248,11 @@ def side_frame(sc, side, p, plane):
     """At a point p of a side the two directions (columns) its neighbours' tangents are written in: the surrounding
     surface's own, across the side and along it. plane: the hole's normal (for a free curve)."""
     at = side.foot(sc, p)
-    if at and side.edge:
+    if at and side.edge and not side.tip(sc):
         D = sc.surface_derivs(*at, 1)
         across, along = (D[1][0], D[0][1]) if side.edge.startswith("U") else (D[0][1], D[1][0])
         return np.array([across, along], dtype=np.float64).T
-    # several surfaces, a curve on a surface or a free curve: along the side, and square to it in the surface
+    # several surfaces, a curve on a surface, a free curve or an edge that ends in the surface's tip: along the side, and square to it in the surface
     # (a free curve: in the hole's plane)
     along = np.array(sc.curve_eval(side.curve, sc.curve_closest(side.curve, tuple(map(float, p)))[0], 1)[1])
     along = along / (np.linalg.norm(along) or 1.0)
@@ -314,7 +331,7 @@ _last = {}                       # the last solved hole: the history asks for it
 
 def patches_of(sc, masters, **options):
     """multi_blend_n, the last result kept."""
-    key = repr(([(x.curve, x.on, x.edge) if isinstance(x, Side) else x for x in masters], sorted(options.items())))
+    key = repr(([(x.curve, x.on, x.edge, x.narrow) if isinstance(x, Side) else x for x in masters], sorted(options.items())))
     if _last.get("key") != key:
         _last.update(key=key, value=multi_blend_n(sc, masters, **options))
     return _last["value"]

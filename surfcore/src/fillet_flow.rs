@@ -28,6 +28,9 @@ const MAX_GAP: f64 = 1.2;
 const MAX_BEYOND: f64 = 3.0;
 /// Alias' middle CVs of Edge Align lie at 0.30035 / 0.69965 of the way where the cubic raised to degree 5 has 0.3 / 0.7.
 const BLEND_SHIFT: f64 = 0.00035;
+/// How far an end line may be off the ball's surface between the contacts, in chords of the section, when the fillet's sections follow it: above
+/// that the surface soon folds.
+const MAX_OFF: f64 = 0.025;
 
 /// Alias' Flow Control values. (Free, Ignore Junctions and User Defined gave Extend's results in Alias.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +54,19 @@ pub struct Flows {
     pub range: (f64, f64),
     /// The start is where the surface begins (a variable radius counts from there); else see [`runs_back`].
     pub own_start: bool,
+    /// An end line that the sections cannot follow ([`Track::held`]) is laid square, [`take_note`] tells (off: histories from before
+    /// 2026-12-27, whose fillets folded there).
+    pub held: bool,
+}
+
+/// What the last fillets did with explicit end lines: bit 0 / 1: the start / the end laid square instead; and how far a line kept is off the
+/// ball's surface between the contacts.
+static NOTE: std::sync::Mutex<(u8, f64)> = std::sync::Mutex::new((0, 0.0));
+
+/// (start laid square, end laid square, the largest distance from the ball's surface of an end line kept) since it was last asked.
+pub fn take_note() -> (bool, bool, f64) {
+    let (bits, off) = std::mem::replace(&mut *NOTE.lock().unwrap_or_else(|e| e.into_inner()), (0, 0.0));
+    (bits & 1 != 0, bits & 2 != 0, off)
 }
 
 impl Flow {
@@ -61,7 +77,7 @@ impl Flow {
 
 impl Flows {
     pub fn all(f: Flow) -> Flows {
-        Flows { start: f, interior: f, end: f, range: (0.0, 1.0), own_start: false }
+        Flows { start: f, interior: f, end: f, range: (0.0, 1.0), own_start: false, held: false }
     }
 }
 
@@ -450,6 +466,41 @@ impl<'a> Track<'a> {
         }
     }
 
+    /// [`Track::beyond`] where the fillet could not be built to the end of the longer surface (`lim`: a tip of the other one, nothing to carry on):
+    /// what is left of that surface counts too.
+    fn cut_short(&self, ys: [f64; 2], lim: f64, k: usize) -> bool {
+        let s = match (ys[0] == lim, ys[1] == lim) {
+            (true, false) => 0,
+            (false, true) => 1,
+            _ => return false,
+        };
+        let near = ys[1 - s];
+        let side = s as f64;
+        let p = |k: usize| self.point(side, near + (lim - near) * k as f64 / 32.0);
+        let length: f64 = (1..=32).map(|k| p(k).distance(p(k - 1))).sum();
+        let out = self.frame(side, lim).2 * (lim - near).signum();
+        let left = out.normalized(1e-300).map_or(0.0, |d| self.face(k, s).beyond(p(32), d));
+        length + left > MAX_BEYOND * self.point(0.0, near).distance(self.point(1.0, near))
+    }
+
+    /// The end `line` from `ys.0` to `ys.1` where the fillet can follow it: inside what was built of it (beyond a side closed to a point there is
+    /// nothing; else the plane through both ends) and near enough to a curve of the sections' own degree. Returns it with its distance from
+    /// that curve; None: neither.
+    fn held(&self, line: Vec<f64>, ys: [f64; 2]) -> Option<(Vec<f64>, f64)> {
+        let (lo, hi) = self.limits();
+        let eps = 1e-6 * self.starts[self.parts.len()];
+        let inside = |l: &[f64]| l.iter().all(|&y| y >= lo - eps && y <= hi + eps);
+        let line = if inside(&line) { line } else { Some(self.connect(ys[0], ys[1])).filter(|l| inside(l))? };
+        let f = self.parts[0].f;
+        if f.degree_u < 3 {
+            return Some((line, 0.0));
+        }
+        let pts: Vec<Vec3> = rows().zip(&line).map(|(s, &y)| self.point(s, y)).collect();
+        let c = crate::ops::fit_curve(&pts, f.degree_u, f.knots_u.len() - 2 * f.degree_u - 1, Some(&rows().collect::<Vec<_>>())).ok()?;
+        let off = rows().zip(&pts).fold(0.0f64, |m, (s, p)| m.max(c.point(s).distance(*p)));
+        (off <= MAX_OFF * self.point(0.0, ys[0]).distance(self.point(1.0, ys[0]))).then_some((line, off))
+    }
+
     /// The lines at the joints (where the surface changes on side A or B), in their order.
     fn joints(&self, flow: Flow, near: f64) -> Vec<Vec<f64>> {
         let n = self.parts.len();
@@ -531,7 +582,20 @@ impl<'a> Track<'a> {
             let k = if upper { self.parts.len() - 1 } else { 0 };
             // (a contact still on its surface where the fillet stops has no edge there)
             let edges = [0, 1].map(|s: usize| if ys[s] == if upper { hi } else { lo } { None } else { self.face(k, s).edge(self.point(s as f64, ys[s]), near) });
-            self.end(flow, upper, ys, edges)
+            let short = flows.held && flow == Flow::AutoNear && self.cut_short(ys, if upper { hi } else { lo }, k);
+            let line = self.end(if short { Flow::Default } else { flow }, upper, ys, edges);
+            if !flows.held || line.iter().all(|&y| y == line[0]) {
+                return line;
+            }
+            let kept = self.held(line, ys);
+            if !flow.is_auto() {
+                let mut note = NOTE.lock().unwrap_or_else(|e| e.into_inner());
+                match &kept {
+                    Some((_, off)) => note.1 = note.1.max(*off),
+                    None => note.0 |= if upper == back { 1 } else { 2 },
+                }
+            }
+            kept.map_or_else(|| self.end(Flow::Extend, upper, ys, edges), |k| k.0)
         };
         let (mut start, mut stop) = (end(false, first), end(true, last));
         // Modify Range: fractions of the Default run, counted from the fillet's own start

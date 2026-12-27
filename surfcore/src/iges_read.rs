@@ -1892,26 +1892,45 @@ pub fn project_uv(s: &NurbsSurface, q: Vec3, guess: Option<(f64, f64)>) -> (f64,
     best
 }
 
+thread_local! {
+    /// The 25 x 25 points of the surfaces [`nearest_start`] was asked about last, the latest first.
+    static STARTS: std::cell::RefCell<Vec<(NurbsSurface, Vec<(f64, f64, Vec3)>)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The nearest of 25 x 25 points of the surface. They are kept: a fillet asks for hundreds of places on the same four surfaces, and working the
+/// points out was nearly all of the time.
+fn nearest_start(s: &NurbsSurface, q: Vec3) -> (f64, f64) {
+    STARTS.with_borrow_mut(|kept| {
+        match kept.iter().position(|(k, _)| k == s) {
+            Some(k) => kept[..=k].rotate_right(1),
+            None => {
+                let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
+                let grid = (0..=24)
+                    .flat_map(|i| (0..=24).map(move |j| (u0 + (u1 - u0) * i as f64 / 24.0, v0 + (v1 - v0) * j as f64 / 24.0)))
+                    .map(|(u, v)| (u, v, s.point(u, v)))
+                    .collect();
+                kept.truncate(7);
+                kept.insert(0, (s.clone(), grid));
+            }
+        }
+        let mut best = (s.domain_u().0, s.domain_v().0, f64::MAX);
+        for &(u, v, p) in &kept[0].1 {
+            let d = p.distance(q);
+            if d < best.2 {
+                best = (u, v, d);
+            }
+        }
+        (best.0, best.1)
+    })
+}
+
 /// The start and the end of project_uv's search from one place.
 fn project_from(s: &NurbsSurface, q: Vec3, guess: Option<(f64, f64)>) -> ((f64, f64), (f64, f64)) {
     let (u0, u1) = s.domain_u();
     let (v0, v1) = s.domain_v();
     let (mut u, mut v) = match guess {
         Some(g) => g,
-        None => {
-            let mut best = (u0, v0, f64::MAX);
-            for i in 0..=24 {
-                for j in 0..=24 {
-                    let uu = u0 + (u1 - u0) * i as f64 / 24.0;
-                    let vv = v0 + (v1 - v0) * j as f64 / 24.0;
-                    let d = s.point(uu, vv).distance(q);
-                    if d < best.2 {
-                        best = (uu, vv, d);
-                    }
-                }
-            }
-            (best.0, best.1)
-        }
+        None => nearest_start(s, q),
     };
     let start = (u, v);
     let (mut first, mut last, mut converged) = (None, f64::MAX, false);

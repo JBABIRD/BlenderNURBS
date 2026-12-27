@@ -2,7 +2,7 @@
 //! Surface Fillet on three-sided patches: quarter domes and sphere eighths (one side closed to a point, the tip at a corner of the patch), also with the tip
 //! cut off (2026-12-26: half of such fillets were 1 to 90 degrees off, with gaps up to 146 mm). Lengths in mm.
 use surfcore::build::{fillet_flow, within};
-use surfcore::fillet_flow::{Flow, Flows};
+use surfcore::fillet_flow::{take_note, Flow, Flows};
 use surfcore::ops::{surface_carry_on, surface_closest, surface_split};
 use surfcore::{NurbsSurface, Vec3};
 
@@ -137,4 +137,78 @@ fn a_patch_is_carried_on_evenly() {
     // an ordinary patch as Extend makes it
     let s = surface_split(&dome(3, 60.0), true, 0.5).unwrap().1;
     assert_eq!(surface_carry_on(&s, "U1", 8.0).unwrap(), surfcore::ops::surface_extend(&s, "U1", 8.0).unwrap());
+}
+
+/// The largest turn of the normal between neighbours on a grid (rows across, many along), degrees.
+fn turn(f: &NurbsSurface) -> f64 {
+    let ((u0, u1), (v0, v1)) = (f.domain_u(), f.domain_v());
+    let n: Vec<Vec<Vec3>> = (0..=12).map(|i| (0..=120).map(|j| f.point_normal(u0 + (u1 - u0) * i as f64 / 12.0, v0 + (v1 - v0) * (1e-6 + (1.0 - 2e-6) * j as f64 / 120.0)).1).collect()).collect();
+    let mut worst = 0.0f64;
+    for i in 0..=12 {
+        for j in 0..=120 {
+            worst = worst.max(if i > 0 { n[i][j].angle_deg(n[i - 1][j]) } else { 0.0 }).max(if j > 0 { n[i][j].angle_deg(n[i][j - 1]) } else { 0.0 });
+        }
+    }
+    worst
+}
+
+#[test]
+fn oblique_ends_do_not_fold() {
+    // (Edge Align and Connect Ends where one surface ends in its tip: normals turned over at the end, nothing said)
+    let fan = plane([0.0, 0.0, 0.0], [150.0, -70.0, 0.0], [0.0, 0.0, 0.0]);
+    let mut fan = fan;
+    fan.points[3] = Vec3::new(150.0, 70.0, 0.0);
+    let upright = |x: f64, y: f64| plane([x, y, -40.0], [260.0, 0.0, 0.0], [0.0, 0.0, 100.0]);
+    let none = Vec::new();
+    let mut cases = vec![("fan, wall over the tip".to_string(), fan.clone(), upright(-60.0, 0.0)), ("fan, wall near the tip".to_string(), fan, upright(-60.0, 3.0))];
+    for (what, b) in walls().into_iter().skip(1).take(3) {
+        cases.push((format!("dome, {what}"), dome(3, 60.0), b));
+    }
+    let (mut folded, mut square) = (0, 0);
+    for (who, a, b) in &cases {
+        for flow in [Flow::EdgeAlign, Flow::Connect] {
+            let made = |held: bool| within(Some(0.01), || fillet_flow(a, b, 5.0, 1.0, 1.0, [&none, &none], &Flows { held, ..Flows::all(flow) }));
+            folded += made(false).is_ok_and(|f| turn(&f.0) > 90.0) as usize;
+            take_note();
+            let Ok((f, _, _)) = made(true) else { continue };
+            let (start, end, off) = take_note();
+            square += (start || end) as usize;
+            assert!(turn(&f) < 60.0, "{who}, {flow:?}: the normal turns by {:.0} degrees", turn(&f));
+            assert!(off < 0.025 * 5.0 * 2.0, "{who}, {flow:?}: {off} mm off the ball");
+        }
+    }
+    assert!(folded > 2 && square > 2, "{folded} folded before, {square} laid square");
+    // ends that the sections can follow stay as they were
+    let (a, b) = (plane([0.0, 0.0, 0.0], [0.0, 100.0, 0.0], [60.0, 0.0, 0.0]), plane([0.0, 0.0, 0.0], [0.0, 104.0, 0.0], [0.0, 0.0, 60.0]));
+    for flow in [Flow::EdgeAlign, Flow::Connect] {
+        let made = |held: bool| fillet_flow(&a, &b, 10.0, -1.0, 1.0, [&none, &none], &Flows { held, ..Flows::all(flow) }).unwrap().0;
+        assert_eq!(made(true), made(false), "{flow:?}");
+    }
+}
+
+#[test]
+fn a_bridge_fillet_ends_at_the_tip() {
+    // (the bridge surface a quarter dome, walls 4 mm to the left and right of its tip: "no ball touches all three surfaces")
+    let (c, s) = (0.5f64.sqrt(), 0.5f64.sqrt());
+    let mut top = dome(3, 60.0);
+    for p in &mut top.points {
+        *p = Vec3::new(c * p.x - s * p.y, s * p.x + c * p.y, p.z);
+    }
+    let wall = |x: f64, y: f64| plane([x, y, -60.0], [0.0, 60.0 - y, 0.0], [0.0, 0.0, 160.0]);
+    for from in [-20.0, 0.0, 5.0, 10.0] {
+        for side in [1.0, -1.0] {
+            let (a, b) = (wall(-4.0, from), wall(4.0, from));
+            let (f, _, _, r0, r1) = within(Some(0.01), || surfcore::build::fillet_bridge(&a, &top, &b, 1.0, side, -1.0, 0.01)).unwrap_or_else(|e| panic!("walls from {from}, side {side}: {e:?}"));
+            assert!((r0 - 4.0).abs() < 1e-6 && (r1 - 4.0).abs() < 1e-6, "radius {r0} .. {r1}");
+            let ((u0, u1), (v0, v1)) = (f.domain_u(), f.domain_v());
+            let mut ends = [f64::MAX, f64::MIN];
+            for k in 0..=40 {
+                let p = f.point(0.5 * (u0 + u1), v0 + (v1 - v0) * k as f64 / 40.0);
+                ends = [ends[0].min(p.y), ends[1].max(p.y)];
+                assert!(surface_closest(&top, p).2 < 0.01, "walls from {from}, side {side}: {} mm off the dome at y {:.2}", surface_closest(&top, p).2, p.y);
+            }
+            assert!((ends[0] - from.max(0.0)).abs() < 0.05 && ends[1] > 59.0, "walls from {from}, side {side}: y {ends:?}");
+            assert!(miss(&f, false, &a).0.max(miss(&f, true, &b).0) < 0.01 && turn(&f) < 60.0);
+        }
+    }
 }

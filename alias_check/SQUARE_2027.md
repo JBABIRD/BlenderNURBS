@@ -76,6 +76,11 @@ Alias sometimes puts one more span right at a corner (0.002 to 0.004 of the edge
 - **G2 Curvature**: when Alias adds a span for the curvature (10. above). The relative difference has no limit where the curvature across the boundary changes its sign, and there Alias added spans on set A
   (0.125 and 0.1875 for a sign change at 0.134) and none on set C (at 0.126), nor on B. Tried without success: 2 to 32 places a span, limits of 5, 10 and 20 %, an absolute limit, a floor under the
   curvature, mean, Gaussian and principal curvatures. The rule for the CVs was found on SQ6 13, SQ7 0, SQ4 29, SQ7 14 and the ends of SQ6 19; SQ6 20, SQ7 15, SQ6 30 and the inside of SQ6 19 (Alias' knots put in) score it.
+  Searched again on 2026-12-27, not found. 232 ways to place the samples (even with and without the ends, Gauss, Chebyshev, 3 to 32 a span; 15 to 65 over the whole edge), three measures (second
+  derivative across as in 10., normal curvature square to the edge, mean curvature) and limits of 5, 10 and 20 %, chosen on SQ6 15 alone, the other seven recordings held back. Normal curvature square to
+  the edge, 10 %: 46 of 232 fit SQ6 15, 37 the other seven, 2 all eight (by chance 7 would). 20 %: 11, 110 and 8 (by chance 5). The other measures: none fits all eight. So those that fit all eight
+  (9 Gauss points a span at 10 %; 0/11 to 11/11 of a span at 15 to 30 %; others) are what so many tries give by chance, not a rule; only two of the eight recordings have a span that was added for
+  the curvature. The code keeps its 20 places a span. Fifteen to twenty small recordings would decide it: `notes/fin11_alias_wanted.md`.
   Not recorded, so Surfcore keeps its own construction: G2 with Blend Type Cubic, with Colinear, beside a boundary at G0 Position, Explicit Control below degree 5. Mixed G1 and G2 was only recorded without inner CVs.
 - **Implied Tangent / Curvature**: recorded on set C (SQ7 3, 4, 5), whose edges are not planar; not evaluated. Surfcore needs a planar edge there.
 - **Explicit Control on edges that do not fit the given knots** (SQ7 20): Alias' refitted edges are up to 2.0 mm from the ones by interpolation at the sites; Surfcore's own refit stays.

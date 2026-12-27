@@ -10,6 +10,7 @@ the reference was changed. Pick them, the reference and the modified reference (
 The objects themselves are changed, without history (their old shape is gone, so nothing could be built again from it); with Duplicate copies
 are made, which follow the originals and the references (history "FDESIGN" / "FDESIGN_CURVE"). The step in the view shows the exact shape as
 lines; Done runs the operator's `execute`, which the options window runs again. Not the same as Feature Modifier (featuremod.py), Alias' tool."""
+import copy
 import json
 
 import bpy
@@ -73,10 +74,16 @@ def _host(ob):
         return None
 
 
+def _turn(A, B):
+    """How the modified reference's object is turned against the reference's; None when it is not (some degrees)."""
+    turn = B.matrix_world.to_3x3().normalized() @ A.matrix_world.to_3x3().normalized().inverted()
+    return None if turn.determinant() < 0 or turn.to_quaternion().angle % (2 * np.pi) < 0.1 else turn
+
+
 def _turned_back(A, B, T):
     """The modified reference (its world tuple T) without the turn of its object against the reference's; None when there is none (some degrees)."""
-    turn = B.matrix_world.to_3x3().normalized() @ A.matrix_world.to_3x3().normalized().inverted()
-    if turn.determinant() < 0 or turn.to_quaternion().angle % (2 * np.pi) < 0.1:
+    turn = _turn(A, B)
+    if turn is None:
         return None
     return (*T[:6], [tuple(p) for p in (np.asarray(T[6], dtype=np.float64) @ np.array(turn, dtype=np.float64)).tolist()], T[7])
 
@@ -143,25 +150,69 @@ def _open_seams(pairs):
         ([f"the reference patches meet at an angle ({bent:.2g} degrees): surfaces that run across that edge get a kink and may not stay together"] if bent > 0.5 else [])
 
 
-_kept = {"key": None, "value": None}
+_kept = {"key": None}      # the last run: what went in (all but the points), the points, the objects' names, Parts, the joints' numbers, notes
+AS_ONE = 0.25              # moved together: within this part of the tolerance (Blender keeps places in single precision: 0.00003 mm at 0.5 m)
 
 
-def carried(spec):
-    """({object name: Part}, the joints' numbers, notes) of a run (kept for the copies of one run, which are built one after the other)."""
+def _together(P, Q, most):
+    """(R, d) with Q = P R^T + d for all points within `most`: a move or a turn of the whole; else None."""
+    if P.shape != Q.shape:
+        return None
+    D = Q - P
+    d = (D.min(axis=0) + D.max(axis=0)) / 2
+    if np.linalg.norm(D - d, axis=1).max() <= most:
+        return np.eye(3), d
+    p, q = P.mean(axis=0), Q.mean(axis=0)
+    U, _s, Vt = np.linalg.svd((P - p).T @ (Q - q))
+    R = Vt.T @ np.diag([1.0, 1.0, np.sign(np.linalg.det(Vt.T @ U.T))]) @ U.T
+    d = q - R @ p
+    return (R, d) if np.linalg.norm(P @ R.T + d - Q, axis=1).max() <= most else None
+
+
+def _went(part, name, place):
+    """A Part of the run kept, for the object `name`, its result taken along by `place` (R, d; None: as it is)."""
+    out = copy.copy(part)
+    out.name = name
+    if place is not None:
+        i, g, (R, d) = 2 if part.kind == "C" else 6, list(part.result), place
+        P = np.asarray(g[i], dtype=np.float64)
+        g[i] = [tuple(p) for p in ((P @ R.T if (R != np.eye(3)).any() else P) + d).tolist()]
+        out.result = tuple(g)
+    return out
+
+
+def carried(spec, own=None):
+    """({object name: Part}, the joints' numbers, notes) of a run (own: of this object alone, for its history). The last run is kept: the copies
+    of one run are built one after the other, and objects copied by Blender have the same geometry under other names. In history what is moved or
+    turned as one (a drag of a grille with its copies and references) takes the kept shapes along (2026-12-27: until then every step of the mouse
+    was a run of 3 s)."""
     obs = [bpy.data.objects.get(n) for n in spec["feature"]]
     for n, o in zip(spec["feature"], obs):
         if o is None:
             raise ValueError(f"{n} is missing")
     refs = [bpy.data.objects.get(n) for p in spec["pairs"] for n in p]
-    key = json.dumps([[spec.get(k) for k in ("feature", "pairs", "edges", *OPTIONS)], bpy.context.scene.unit_settings.scale_length,
-                      [[_world(o) if _kind(o) else None, _loops(o)] for o in [*obs, *refs] if o is not None]])
-    if key != _kept["key"]:
-        from .units import mm_per_unit
-        field, said = field_of(spec)
-        parts = [fm.Part(_kind(o), _world(o), _loops(o), o.name) for o in obs]
-        numbers = fm.carry(parts, field, max(spec["tolerance"], 1e-9 * field.size), spec["max_degree"], spec["keep_structure"], 0.02 / mm_per_unit())
-        _kept.update(key=key, value=({p.name: p for p in parts}, numbers, said))
-    return _kept["value"]
+    names, geo = [*spec["feature"], *(n for p in spec["pairs"] for n in p)], [_world(o) if o is not None and _kind(o) else None for o in [*obs, *refs]]
+    at = [i for i, g in enumerate(geo) if g is not None]
+    points = lambda g: 2 if len(g) == 4 else 6              # (a curve's or a surface's tuple)
+    P = np.concatenate([np.asarray(geo[i][points(geo[i])], dtype=np.float64).reshape(-1, 3) for i in at]) if at else np.zeros((0, 3))
+    key = json.dumps([[spec.get(k) for k in OPTIONS], len(obs), [[names.index(n), e] for n, e in spec.get("edges") or () if n in spec["feature"]],
+                      bpy.context.scene.unit_settings.scale_length,
+                      [np.round(t, 4).tolist() if a is not None and b is not None and (t := _turn(a, b)) is not None else None for a, b in zip(refs[::2], refs[1::2])],
+                      [[g and [x for j, x in enumerate(g) if j != points(g)], o is not None and _loops(o)] for g, o in zip(geo, [*obs, *refs])]])
+    if key == _kept["key"] and (names == _kept["names"] or not _kept["value"][2]):          # (the notes name objects)
+        parts, numbers, said = _kept["value"]
+        place = None
+        if not np.array_equal(P, _kept["points"]):
+            place = _together(_kept["points"], P, AS_ONE * spec["tolerance"]) if own else None
+            parts = parts if place is not None else None
+        if parts is not None:
+            return {n: _went(p, n, place) for n, p in zip(spec["feature"], parts) if own in (None, n)}, numbers, said
+    from .units import mm_per_unit
+    field, said = field_of(spec)
+    parts = [fm.Part(_kind(o), _world(o), _loops(o), o.name) for o in obs]
+    numbers = fm.carry(parts, field, max(spec["tolerance"], 1e-9 * field.size), spec["max_degree"], spec["keep_structure"], 0.02 / mm_per_unit())
+    _kept.update(key=key, points=P, names=names, value=(parts, numbers, said))
+    return {p.name: p for p in parts}, numbers, said
 
 
 def _finite(part):
@@ -189,7 +240,7 @@ def report(part, mm):
 def compute(spec):
     """The copy of spec["own"] built again (history): (tuple, note, trim loops or None)."""
     from .units import mm_per_unit
-    part = carried(spec)[0][spec["own"]]
+    part = carried(spec, spec["own"])[0][spec["own"]]
     _finite(part)
     return part.result, report(part, mm_per_unit()), part.loops or None
 

@@ -8040,6 +8040,84 @@ def t_adjust():
             ctx.scene[rm.LAST] = had
 
 
+def t_fdesign_copies():
+    """FDesign's copies with history, the whole duplicated and moved: nothing is fitted again (one run of 3 s per step of the mouse until 2026-12-27), and all have the shapes of a run made
+    anew; bent afterwards they are fitted. Duplicate Object looks once for what follows, not once per copy."""
+    where = {"__name__": "fdesign_grille"}
+    path = os.path.join(os.environ.get("SC_TREE") or os.path.expanduser("~/Documents/surfcore"), "dev", "fdesign_grille.py")
+    exec(compile(open(path, encoding="utf-8").read(), path, "exec"), where)
+    se, fd = sys.modules[M + ".surfedit"], sys.modules[M + ".fdesign"]
+    before, carry, runs = {o.name for o in bpy.data.objects}, fd.fm.carry, []
+
+    def cage(name, S, loops=None, at=(0, 0, 0)):
+        ob = root.create_cage("SMOKE_fc_" + name, S, [ctx.collection])
+        if loops:
+            ob["sc_trim"] = json.dumps({"loops": loops})
+        root.rebuild_display(ob)
+        ob.location = at                                    # (each with a place of its own, which Blender keeps in single precision)
+        ctx.view_layer.update()
+        se.replace_surface(ob, S)
+        return ob
+
+    def anew():
+        """The copies against a run made anew: the largest difference of a CV."""
+        off = 0.0
+        for o in sorted((o for o in bpy.data.objects if o.name not in before and "sc_build" in o), key=lambda o: json.loads(o["sc_build"])["feature"]):
+            spec = json.loads(o["sc_build"])
+            if fd._kept.get("anew") != str(spec["feature"]):
+                fd._kept.update(key=None, anew=str(spec["feature"]))
+            a, b = se.sworld(o), fd.carried(spec)[0][spec["own"]].result
+            off = max(off, float(np.abs(np.array(a[6]) - np.array(b[6])).max())) if a[:2] == b[:2] and len(a[6]) == len(b[6]) else 9e9
+        fd._kept.update(key=None, anew=None)
+        return off / k
+    try:
+        fd.fm.carry = lambda *a, **kw: (runs.append(1), carry(*a, **kw))[1]
+        rng, S_T = np.random.default_rng(5), where["references"](k)
+        refs = [cage(n, g, at=tuple(rng.uniform(-0.3, 0.3, 3) * 1000 * k)) for n, g in zip(("ref", "mod"), S_T)]
+        obs = [cage(n, g, lp, tuple(rng.uniform(-0.3, 0.3, 3) * 1000 * k)) for n, g, lp in where["grille"](k)[::5]]
+        pick(obs)
+        r = bpy.ops.surfcore.fdesign('EXEC_DEFAULT', pairs=json.dumps([[refs[0].name, refs[1].name]]), duplicate=True, history=True)
+        made = [o for o in bpy.data.objects if o.name not in before and "sc_build" in o]
+        seen = [r == {'FINISHED'} and len(made) == len(obs) and len(runs) == 1]
+        runs.clear()
+        pick([*obs, *refs, *made])
+        bpy.ops.object.duplicate()
+        ctx.view_layer.update()
+        first = se.sworld(made[0])
+        steps = []
+        for d in ((0.4, 0.1, 0.05), (0.013, -0.37, 0.21)):
+            bpy.ops.transform.translate(value=tuple(x * 1000 * k for x in d))
+            ctx.view_layer.update()
+            steps.append(len(runs))
+        new = [o for o in bpy.data.objects if o.name not in before and "sc_build" in o and o not in made]
+        off = anew()
+        check("FDesign: copies duplicated with what they are built from and moved are not fitted again, and have the shapes of a new run", all(seen) and steps == [0, 0] and len(new) == len(made) and
+              off < 3e-4 and se.sworld(made[0]) == first, (seen, steps, len(new), off))
+        runs.clear()
+        mod = bpy.data.objects[json.loads(new[0]["sc_build"])["pairs"][0][1]]
+        g = se.sworld(mod)
+        P = np.array(g[6])
+        P[len(P) // 2] += np.array([0, 0, 25.0]) * k
+        se.replace_surface(mod, (*g[:6], [tuple(p) for p in P.tolist()], g[7]))
+        fitted, off = len(runs), anew()
+        check("FDesign: the moved copies follow their own modified reference, bent", fitted == 1 and off < 1e-9 and se.sworld(made[0]) == first, (fitted, off))
+        looks, plan = [], st.history_plan
+        pick([*obs, *refs, *made])
+        st.history_plan = lambda *a, **kw: (looks.append(1), plan(*a, **kw))[1]
+        try:
+            bpy.ops.surfcore.duplicate_object('EXEC_DEFAULT', number=2, translation=(700 * k, 0, 0))
+            looked = len(looks)
+        finally:
+            st.history_plan = plan
+        copies = [o for o in ctx.selected_objects if "sc_surface" in o]
+        far = max(min(float(np.abs(np.array(se.sworld(c)[6])[0] - np.array(se.sworld(o)[6])[0] - np.array([700.0 * i, 0, 0]) * k).max()) for o in (*obs, *refs, *made) for i in (1, 2)) for c in copies) / k
+        check("Duplicate Object: the copies in their places, no search through the file for each", len(copies) == 2 * len([*obs, *refs, *made]) and far < 1e-3 and looked <= 2, (len(copies), far, looked))
+    finally:
+        fd.fm.carry = carry
+        for o in [o for o in bpy.data.objects if o.name not in before]:
+            bpy.data.objects.remove(o, do_unlink=True)
+
+
 def t_fdesign():
     """FDesign (fdesign.py, Surfcore's own) on a whole grille of 52 surfaces, partly trimmed: where the points go against the definition worked
     out here, every joint before and after at the same (u, v), identity, rigid moves, options, copies with history, fixed edges."""
@@ -50084,6 +50162,282 @@ def t_fillet_dome_tip():
     check("Surface Fillet beside, near and over the tip of a quarter dome, whole and cut off: on its surfaces, within 0.12 degrees", not bad, bad or seen)
 
 
+def _tip_parts():
+    """For the checks beside a side closed to a point (mm): a quarter dome and one with its tip cut off, a flat fan with its tip at the origin, wall(point, direction), add(name,
+    surface), line(object, uv points) = a curve on surface, turn(object) = the largest turn of its normal between neighbours, in degrees, clear()."""
+    se, before = sys.modules[M + ".surfedit"], {o.name for o in bpy.data.objects}
+    kn, flat = [0.0] * 4 + [1.0] * 4, [0.0, 0.0, 1.0, 1.0]
+    a = [math.pi / 2 * i / 3 for i in range(4)]
+    mm = lambda pts: [tuple(float(c) * k for c in p) for p in pts]
+    dome = (3, 3, kn, kn, 4, 4, mm((100 * math.sin(t) * math.cos(f), 100 * math.sin(t) * math.sin(f), 60 if i < 2 else 60 * math.cos(t)) for i, t in enumerate(a) for f in a), None)
+    fan = (1, 1, flat, flat, 2, 2, mm([(0, 0, 0), (0, 0, 0), (150, -70, 0), (150, 70, 0)]), None)
+    wall = lambda o, d, z0=-60, z1=240: (1, 1, flat, flat, 2, 2, mm((o[0] + x * d[0], o[1] + x * d[1], z) for x in (0, 1) for z in (z0, z1)), None)
+
+    def add(name, s):
+        ob = root.create_cage("SMOKE_tip_" + name, s, [ctx.collection])
+        root.rebuild_display(ob)
+        return ob
+
+    def line(ob, uv):
+        old = {o.name for o in bpy.data.objects}
+        uv = [tuple(map(float, q)) for q in uv]
+        se._make_cos(ctx, "SMOKE_tip_line", sc.surface_eval(se.sworld(ob), uv)[0], uv, ob)
+        return next(o for o in bpy.data.objects if o.name not in old and "sc_cos" in o)
+
+    def turn(ob):
+        F = se.sworld(ob) if hasattr(ob, "name") else ob
+        n, m = (81, 13) if F[4] >= F[5] else (13, 81)
+        us, vs = ([kn_[0] + (kn_[-1] - kn_[0]) * min(max(i / (c - 1), 1e-5), 1 - 1e-5) for i in range(c)] for kn_, c in ((F[2], n), (F[3], m)))
+        N = np.array(sc.surface_eval(F, [(u, v) for u in us for v in vs])[1]).reshape(n, m, 3)
+        return max(float(np.degrees(np.arccos(np.clip((x * y).sum(-1), -1, 1))).max()) for x, y in ((N[1:], N[:-1]), (N[:, 1:], N[:, :-1])))
+
+    def clear():
+        for o in [o for o in bpy.data.objects if o.name not in before]:
+            bpy.data.objects.remove(o)
+    return dome, fan, wall, add, line, turn, clear
+
+
+def t_fillet_oblique_ends():
+    """Surface Fillet's Edge Align and Connect Ends, and Build Theoretical, where a surface ends in a point or the ends lie far apart: an end line the fillet's sections
+    cannot follow is laid square, the report says so, no surface folds (until 2026-12-27 normals turned over by up to 180 degrees, up to 8 mm off a ball of 5 mm,
+    mostly without a word); histories without the key "held" keep their shape; ends that can be followed are as before."""
+    dome, fan, wall, add, _line_, turn, clear = _tip_parts()
+    c, s = math.cos(math.radians(30)), math.sin(math.radians(30))
+    over = wall((-150 * c, -150 * s), (400 * c, 400 * s))
+    bad, seen, square, old = [], [], 0, 0
+    try:
+        cases = [("fan", fan, wall((-60, 0), (260, 0), -40, 60), {"flow_start": f, "flow_end": f}) for f in ("EDGE_ALIGN", "CONNECT")]
+        cases += [("dome", dome, wall((-100, -95), (300, 300)), {"flow_start": f, "flow_end": f}) for f in ("EDGE_ALIGN", "CONNECT")]
+        cases += [("theoretical", dome, over, {"construction": "BUILD_THEO", "chordal_type": "CHORD", "chord_distance": 10 * k})]
+        for name, A, B, kw in cases:
+            a, b = add("a", A), add("b", B)
+            r, new = _new_surface(bpy.ops.surfcore.surface_fillet, set_a=json.dumps([a.name]), set_b=json.dumps([b.name]), trim_type="OFF", radius=5 * k, **kw)
+            if r != {'FINISHED'} or not new:
+                bad.append((name, kw, "not built"))
+                clear()
+                continue
+            t, note = turn(new[0]), str(new[0].get("sc_report", ""))
+            spec = json.loads(new[0]["sc_build"])
+            square += "square instead" in note
+            before = {x: y for x, y in spec.items() if x != "held"}
+            res = st._compute(before)
+            old += turn(res[0]) > 90
+            seen.append((name, list(kw.values())[0], round(t, 1), note[:60]))
+            if t > 60 or not spec.get("held") or "folds" in note:
+                bad.append(seen[-1])
+            clear()
+    finally:
+        clear()
+    check("Surface Fillet with Edge Align, Connect Ends and Build Theoretical at a surface's tip: no folds, square ends are told", not bad and square and old, bad or (seen, square, old))
+
+
+def t_bridge_fillet_at_tip():
+    """Bridge Fillet with a quarter dome as the middle surface, the walls 4 mm to both sides of its tip: a ball of 4 mm from the tip on, on the dome all the way (until
+    2026-12-27 "no ball touches all three surfaces"); with the tip cut off the fillet runs on past the cut, and that is told; a rib as ever says nothing of it."""
+    dome, _fan, _wall, add, _line_, turn, clear = _tip_parts()
+    fc = importlib.import_module(M + ".filletcheck")
+    c, bad, seen = math.sqrt(0.5), [], []
+    turned = lambda s: (*s[:6], [(c * (x - y), c * (x + y), z) for x, y, z in s[6]], s[7])
+    flat = [0.0, 0.0, 1.0, 1.0]
+    side = lambda x: (1, 1, flat, flat, 2, 2, [(x * k, y * k, z * k) for y in (-20, 60) for z in (-60, 100)], None)
+    plate = (1, 1, flat, flat, 2, 2, [(x * k, y * k, 50 * k) for x in (-30, 30) for y in (-20, 60)], None)
+    try:
+        for name, top, start, told in (("whole", turned(dome), 0.0, False), ("cut", turned(sc.surface_split(dome, "u", 0.15)[1]), None, True), ("rib", plate, -20.0, False)):
+            a, t, b = add("a", side(-4)), add("top", top), add("b", side(4))
+            pick([a, t, b])
+            r, new = _new_surface(bpy.ops.surfcore.bridge_fillet, trim_type="OFF")
+            if r != {'FINISHED'} or not new:
+                bad.append((name, "not built"))
+                clear()
+                continue
+            F, own, note = st.surface_world(new[0].name), fc.numbers(new[0]), str(new[0].get("sc_report", ""))
+            mid = [sc.surface_eval(F, [(F[2][0] + (F[2][-1] - F[2][0]) * i / 20, 0.5 * (F[3][0] + F[3][-1]))])[0][0] for i in range(21)]
+            off, low = max(sc.surface_closest(top, tuple(p))[2] for p in mid) / k, min(p[1] for p in mid) / k
+            seen.append((name, round(off, 4), round(low, 3), round(own["gap"] / k, 5), round(own["angle"], 4), round(turn(new[0]), 1), note[:80]))
+            if own["gap"] > 0.005 * k or own["angle"] > 0.05 or turn(new[0]) > 60 or ("run past" in note) != told or (start is not None and (off > 0.01 or abs(low - start) > 0.05)):
+                bad.append(seen[-1])
+            clear()
+    finally:
+        clear()
+    check("Bridge Fillet over a dome's tip: from the tip on; what runs past the middle surface is told", not bad, bad or seen)
+
+
+def t_multi_blend_at_tip():
+    """Multi Blend with surfaces around the hole that close to a point (or nearly, 2 to 25% of their far side's width) at one of its corners: 2, 3, 4 and 5 sides, G1 and G2, Single Surface: tangent
+    to all of them, no folds, no larger than the hole (until 2026-12-27 patches of 1e15 mm at a tip, folded ones beside a nearly closed end, without a word). A history from
+    before keeps the shape it had with the nearly closed one."""
+    fc = importlib.import_module(M + ".filletcheck")
+    _dome, _fan, _wall, add, _line_, turn, clear = _tip_parts()
+    look = lambda F: np.array(sc.surface_eval(F, [(a, b) for a in np.linspace(0.002, 0.998, 41) for b in np.linspace(0.002, 0.998, 41)])[1])
+    from_side, kn = np.linalg.inv(np.array([[math.comb(3, j) * (i / 3) ** j * (1 - i / 3) ** (3 - j) for j in range(4)] for i in range(4)])), [0.0] * 4 + [1.0] * 4
+    z = lambda x, y: 40 - 0.0012 * (x * x + y * y) + 0.0005 * x * y
+
+    def hole(T, tips, end):
+        T, obs = np.array(T, dtype=float), []
+        for q in range(len(T)):
+            a, b = T[q], T[(q + 1) % len(T)]
+            out = (a + b) / 2 - T.mean(0) if len(T) > 2 else np.array([0.0, 1.0 if q else -1.0])
+            out, V = out / np.linalg.norm(out), np.zeros((4, 4, 3))
+            for i in range(4):
+                for j in range(4):
+                    s, t = i / 3, j / 3
+                    p = a * (1 - t) + b * t + out * ((80 * t if len(T) == 2 else 0) * (1 - t) + 80 * s * (end + (1 - end) * t if q in tips else 1.0))
+                    V[i, j] = (*p, z(*p))
+            obs.append(add(f"h{q}", (3, 3, kn, kn, 4, 4, [tuple(map(float, p)) for p in (np.einsum("ia,jb,abc->ijc", from_side, from_side, V) * k).reshape(-1, 3)], None)))
+        return obs
+    holes = {2: [(-50, 0), (50, 0)], 3: [(0, 60), (-55, -30), (50, -35)], 4: [(-50, -50), (50, -45), (48, 50), (-50, 48)],
+             5: [(60 * math.cos(i * 0.4 * math.pi + 0.3), 60 * math.sin(i * 0.4 * math.pi + 0.3)) for i in range(5)]}
+    g2 = {"seam_continuity": "G2", "edge_continuity": "G2"}
+    bad, seen, old = [], [], 0
+    set_picked = sys.modules[M + ".edges"].set_picked
+    try:
+        for n, tips, end, kw in ((2, (0,), 0.0, {}), (2, (0,), 0.25, {}), (3, (0,), 0.0, {}), (3, (0,), 0.11, g2), (3, (0, 1, 2), 0.0, g2), (3, (0,), 0.02, {}), (4, (0, 2), 0.0, {}), (4, (0,), 0.02, g2), (4, (0,), 0.0, {"single_surface": True}),
+                                 (4, (0,), 0.02, {"single_surface": True}), (5, (0, 1, 2, 3, 4), 0.0, {}), (5, (0,), 0.02, {})):
+            obs = hole(holes[n], tips, end)
+            pick([])
+            st._pick_order[:] = []
+            set_picked(ctx.scene, [(o.name, "U0") for o in obs])
+            r, new = _new_surface(bpy.ops.surfcore.multi_blend, **kw)
+            around, angle, size = [st.surface_world(o.name) for o in obs], 0.0, 0.0
+            for o in new:
+                F = st.surface_world(o.name)
+                size = max(size, float(np.ptp(np.array(F[6]), axis=0).max()) / k)
+                for uv in [x for t in np.linspace(0.02, 0.98, 25) for x in ((t, 0.0), (0.0, t), (t, 1.0), (1.0, t))]:
+                    (p,), (m,) = sc.surface_eval(F, [tuple(map(float, uv))])
+                    for S in around:
+                        u, v, d = sc.surface_closest(S, tuple(p))
+                        if d < 1e-4 * k and u < 1e-6:
+                            angle = max(angle, math.degrees(math.acos(min(1.0, abs(float(np.dot(m, sc.surface_eval(S, [(u, v)])[1][0])))))))
+            bends = max([turn(o) for o in new] or [999])
+            seen.append((n, tips, end, list(kw), len(new), round(angle, 3), round(bends, 1), round(size, 1)))
+            if r != {'FINISHED'} or len(new) != (1 if "single_surface" in kw else 4 if n == 2 else n) or angle > (3.0 if n == 2 else 0.2) or bends > 30 or size > 125 or any(fc.turns_back(st.surface_world(o.name)) for o in new):
+                bad.append(seen[-1])
+            if new and end:
+                spec = json.loads(new[0]["sc_build"])
+                spec.pop("narrow")
+                was = st._compute(spec)[0]
+                old += float((look(was) @ look(was)[41 * 20 + 20]).min()) < -0.5 and fc.turns_back(was)
+            set_picked(ctx.scene, [])
+            clear()
+    finally:
+        set_picked(ctx.scene, [])
+        clear()
+    check("Multi Blend with surroundings that close to a point at the hole's corner: tangent, no folds", not bad and old, bad or (seen, old))
+
+
+def t_profile_blend_at_tip():
+    """Profile Blend between edges that end in a tip, the profile standing at the tips: tangent. A profile whose last two CVs lie in one place gives no direction there: a warning."""
+    _dome, _fan, _wall, add, _line_, turn, clear = _tip_parts()
+    flat = lambda s, h: (1, 1, [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 1.0, 1.0], 2, 2, [(0.0, 0.0, h * k), (150 * k, s * 60 * k, h * k), (0.0, 0.0, h * k), (150 * k, s * 160 * k, h * k)], None)
+    move = lambda g, y: (*g[:6], [(p[0], p[1] + y * k, p[2]) for p in g[6]], None)
+    said, bad = [], []
+    set_picked = sys.modules[M + ".edges"].set_picked
+    try:
+        for doubled in (False, True):
+            a, b = add("pa", move(flat(1.0, 0.0), 40)), add("pb", move(flat(-1.0, 10.0), -40))
+            end = [(0, -20, 10), (0, -40, 10)] if not doubled else [(0, -40, 10), (0, -40, 10)]
+            c = ce.new_curve(ctx, "SMOKE_profile", sc.curve_from_cvs([tuple(x * k for x in p) for p in [(0, 40, 0), (0, 20, 0), *end]], 3, "uniform"))
+            pick([c])
+            st._pick_order[:] = [c.name]
+            set_picked(ctx.scene, [(a.name, "U0"), (b.name, "U0")])
+            root.remember_selection(ctx.view_layer)
+            r, new = _new_surface(bpy.ops.surfcore.profile_blend)
+            text = new[0].get("sc_report", "") if new else ""
+            said.append((r, text, round(turn(new[0]), 2) if new else None))
+            if r != {'FINISHED'} or len(new) != 1 or ("G0 (" in text) != doubled:
+                bad.append(said[-1])
+            set_picked(ctx.scene, [])
+            clear()
+    finally:
+        set_picked(ctx.scene, [])
+        clear()
+    check("Profile Blend with the profile at two tips: tangent to both; one without a direction at its end is told", not bad, said)
+
+
+def t_symmetric_fillet_past_tip():
+    """Symmetric Fillet from a line that runs on past the second surface, beside its tip: built along the part from which the ball touches it, and says so (until 2026-12-27
+    the ball stuck to the border: folded by up to 180 degrees); nothing where it would run beside the surface; a chain of two lines alike; without the key "touch" as before."""
+    dome, _fan, wall, add, line, turn, clear = _tip_parts()
+    sf, fc = sys.modules[M + ".symfillet"], importlib.import_module(M + ".filletcheck")
+    bad, seen = [], []
+    rim = np.array(sc.surface_eval(dome, [(u, 1.0) for u in np.linspace(0, 1, 401)])[0]) / k
+    height = lambda y: float(np.interp(max(y, 0.0), rim[:, 1], rim[:, 2]))
+    try:
+        for flip, parts in ((False, [(-20, 60)]), (False, [(-20, 20), (20, 60)]), (True, [(-20, 60)])):
+            d, w = add("dome", dome), add("wall", wall((1, -150), (0, 300)))
+            W = st.surface_world(w.name)
+            uvs = [[sc.surface_closest(W, (1 * k, y * k, (height(y) + 6) * k))[:2] for y in np.linspace(a, b, 31)] for a, b in parts]
+            lines = [line(w, uv) for uv in uvs]
+            pick([*lines, d])
+            r, new = _new_surface(bpy.ops.surfcore.symmetric_fillet_line, trim_type="OFF", flip=flip)
+            if flip:
+                seen.append(("beside", sorted(r)[0]))
+                if new:
+                    bad.append(seen[-1])
+            else:
+                own = fc.numbers(new[0]) if new else None
+                low = min(p[1] for o in new for p in st.surface_world(o.name)[6]) / k if new else -99
+                notes = " ".join(str(o.get("sc_report", "")) for o in new)
+                seen.append((len(parts), sorted(r)[0], [round(turn(o), 1) for o in new], round(low, 2), own and (round(own["gap"] / k, 4), round(own["angle"], 3)), notes[:70]))
+                if len(new) != len(parts) or any(turn(o) > 60 for o in new) or not own or own["gap"] > 0.01 * k or own["angle"] > 0.1 or "leaves the second surface" not in notes or not -5 < low < 3:
+                    bad.append(seen[-1])
+                if len(parts) == 1:
+                    F = sf.symmetric_fillet_line(sc, W, uvs[0], st.surface_world(d.name))[0]
+                    if turn(F) < 90:
+                        bad.append(("older history", round(turn(F), 1)))
+            clear()
+    finally:
+        clear()
+    check("Symmetric Fillet from a line running past the tip of the second surface: ends where the ball leaves it", not bad, bad or seen)
+
+
+def t_fillet_flange_at_tip():
+    """Fillet Flange on a dome 1 mm beside its tip, radius 3 mm, toward the border: nothing is under the fillet, so nothing is built (until 2026-12-27 a surface folded by
+    177 degrees, 79 degrees off); toward the inside it is built on the dome."""
+    dome, _fan, _wall, add, line, turn, clear = _tip_parts()
+    fc = importlib.import_module(M + ".filletcheck")
+    bad, seen = [], []
+    try:
+        for flip in (False, True):
+            d = add("dome", dome)
+            D = st.surface_world(d.name)
+            c = line(d, [sc.surface_closest(D, tuple(map(float, sc.surface_eval(D, [sc.surface_closest(D, (x * k, 1 * k, 60 * k))[:2]])[0][0])))[:2] for x in np.linspace(1, 80, 41)])
+            pick([c])
+            r, new = _new_surface(bpy.ops.surfcore.fillet_flange, radius=3 * k, length=3 * k, fillet_flip=flip)
+            own = fc.numbers(new[0]) if new else None
+            seen.append((flip, sorted(r)[0], [round(turn(o), 1) for o in new], own and (round(own["gap"] / k, 4), round(own["angle"], 3))))
+            if any(turn(o) > 60 for o in new) or (own and own["angle"] > 1.0):
+                bad.append(seen[-1])
+            clear()
+        if not any(x[3] for x in seen):
+            bad.append("not built on either side")
+    finally:
+        clear()
+    check("Fillet Flange beside a dome's tip: on the dome or not at all", not bad, bad or seen)
+
+
+def t_fillet_fold_told():
+    """A fillet surface that folds is told as such, also when its contact lines are right (filletcheck.fold): the end of a good fillet pushed into itself; a good one and a
+    tight round one are not."""
+    fc = importlib.import_module(M + ".filletcheck")
+    _dome, _fan, wall, add, _line_, _turn, clear = _tip_parts()
+    try:
+        a, b = add("a", wall((0, 0), (0, 100))), add("b", wall((0, 0), (100, 0)))
+        r, new = _new_surface(bpy.ops.surfcore.surface_fillet, set_a=json.dumps([a.name]), set_b=json.dumps([b.name]), trim_type="OFF", radius=5 * k)
+        S = st.surface_world(new[0].name)
+        good, own = fc.fold(S), fc.numbers(new[0])
+        P = np.array(S[6]).reshape(S[4], S[5], 3)
+        P[1, 2:4] += 3.0 * (P[-1, 2:4] - P[0, 2:4])
+        bent = fc.fold((*S[:6], [tuple(map(float, p)) for p in P.reshape(-1, 3)], S[7]))
+        tight = fc.fold((2, 1, [0, 0, 0, 1, 1, 1], [0, 0, 1, 1], 3, 2, [(0, 0, 0), (0, 0, k), (1e-3 * k, 0, 0), (1e-3 * k, 0, k), (1e-3 * k, 50 * k, 0), (1e-3 * k, 50 * k, k)], None))
+        text = fc.text_of({**own, "ok": False, "fold": [0, bent or [0, 0, 0]]})
+        ok = good is None and tight is None and bent is not None and own["ok"] and "folds at" in text
+        info = (good, tight, bent, text)
+    finally:
+        clear()
+    check("Fillets that fold are told, also with good contact lines", ok, info)
+
+
 def t_fillet_auto_stops():
     """Surface Fillet's Flow Control Auto where one surface runs on far beyond the end of the other (alias_check/FILLET_FLOW_2027.md): beyond three
     chords of the section it ends where the first surface ends, as Alias 2027.1 (until 2026-12-27 it ran on to the end of the longer one, 150 mm past
@@ -57184,6 +57538,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("2 Planes", t_two_planes),
     ("Adjust", t_adjust),
     ("FDesign", t_fdesign),
+    ("FDesign copies", t_fdesign_copies),
     ("FDesign refused", t_fdesign_refused),
     ("History: changed by hand", t_hand_edit_kept),
     ("History: CVs moved by hand", t_hand_moved_cvs),
@@ -57718,6 +58073,13 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Freeform Blend and NURBS to Mesh of domes", t_blend_mesh_dome),
     ("Tools beside a cap's tip", t_cap_tip),
     ("Fillet at a dome's tip", t_fillet_dome_tip),
+    ("Fillet oblique ends", t_fillet_oblique_ends),
+    ("Bridge Fillet at the tip", t_bridge_fillet_at_tip),
+    ("Multi Blend at the tip", t_multi_blend_at_tip),
+    ("Profile Blend at the tip", t_profile_blend_at_tip),
+    ("Symmetric Fillet past the tip", t_symmetric_fillet_past_tip),
+    ("Fillet Flange at the tip", t_fillet_flange_at_tip),
+    ("Fillet fold told", t_fillet_fold_told),
     ("Fillet: Auto stops", t_fillet_auto_stops),
     ("Draft from surface edges, Alias 2027.1", t_draft_edge_2027),
     ("Curve Planarize, Alias 2027.1", t_curve_planarize_2027),

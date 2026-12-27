@@ -18,7 +18,7 @@ use crate::build::{close_tol, closer, nearer, contact_miss, extend_open, is_clos
 use crate::diagnose::Loops;
 use crate::fillet_flow::{at, leave, reach, valid_run, Face, Flow, Flows, Part, Track, ROWS};
 use crate::iges_read::project_uv;
-use crate::ops::{closed_directions, fit_curve_knots, project_wrap, seam_ends, surface_split, surface_to_bezier};
+use crate::ops::{closed_directions, fit_lines_knots, project_wrap, seam_ends, surface_split, surface_to_bezier};
 use crate::surface::NurbsSurface;
 use crate::vec3::Vec3;
 use crate::Error;
@@ -741,22 +741,18 @@ fn fit_strip(sample: &dyn Fn(usize, f64, f64) -> Vec3, np: usize, du: usize, dv:
     let fit = |spans: &[usize]| -> Result<NurbsSurface, Error> {
         let kv = knots_for(spans);
         // along each row, then across each CV column (1 span across except Curvature-Arc)
-        let mut along: Vec<Vec<Vec3>> = Vec::with_capacity(rows);
-        for i in 0..rows {
-            let pts: Vec<Vec3> = colpts.iter().map(|c| c[i]).collect();
-            along.push(fit_curve_knots(&pts, dv, kv.clone(), &tv)?.points);
-        }
+        let lines: Vec<Vec<Vec3>> = (0..rows).map(|i| colpts.iter().map(|c| c[i]).collect()).collect();
+        let along = fit_lines_knots(&lines, dv, &kv, &tv)?;
         let nv = along[0].len();
         let mut ku = vec![0.0; du + 1];
         ku.extend(o.section.knots_across());
         ku.extend(std::iter::repeat_n(1.0, du + 1));
         let nu = ku.len() - du - 1;
         let mut cvs = vec![Vec3::ZERO; nu * nv];
-        for jv in 0..nv {
-            let col: Vec<Vec3> = (0..rows).map(|i| along[i][jv]).collect();
-            let c = fit_curve_knots(&col, du, ku.clone(), &tu)?;
+        let columns: Vec<Vec<Vec3>> = (0..nv).map(|jv| along.iter().map(|row| row[jv]).collect()).collect();
+        for (jv, c) in fit_lines_knots(&columns, du, &ku, &tu)?.iter().enumerate() {
             for iu in 0..nu {
-                cvs[iu * nv + jv] = c.points[iu];
+                cvs[iu * nv + jv] = c[iu];
             }
         }
         NurbsSurface::new(du, dv, ku, kv, nu, nv, cvs, None)

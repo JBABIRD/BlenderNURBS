@@ -18,6 +18,11 @@ use crate::Error;
 
 // --------------------------------------------------------------------------- small linear algebra
 
+fn two_rows(m: &mut [Vec<f64>], r: usize, c: usize) -> (&mut Vec<f64>, &Vec<f64>) {
+    let (low, high) = m.split_at_mut(r.max(c));
+    if r < c { (&mut low[r], &high[0]) } else { (&mut high[0], &low[c]) }
+}
+
 pub(crate) fn solve_dense(mut a: Vec<Vec<f64>>, mut b: Vec<Vec<f64>>) -> Result<Vec<Vec<f64>>, Error> {
     let n = a.len();
     for c in 0..n {
@@ -27,16 +32,19 @@ pub(crate) fn solve_dense(mut a: Vec<Vec<f64>>, mut b: Vec<Vec<f64>>) -> Result<
         }
         a.swap(c, piv);
         b.swap(c, piv);
+        // (a fit's matrix is a band: nothing to take off behind the row's last number)
+        let end = a[c].iter().rposition(|x| *x != 0.0).map_or(c, |k| k + 1).max(c);
         for r in 0..n {
             if r != c {
                 let f = a[r][c] / a[c][c];
                 if f != 0.0 {
-                    let (ac, bc) = (a[c].clone(), b[c].clone());
-                    for k in c..n {
-                        a[r][k] -= f * ac[k];
+                    let (x, y) = two_rows(&mut a, r, c);
+                    for (x, y) in x[c..end].iter_mut().zip(&y[c..end]) {
+                        *x -= f * y;
                     }
-                    for k in 0..bc.len() {
-                        b[r][k] -= f * bc[k];
+                    let (x, y) = two_rows(&mut b, r, c);
+                    for (x, y) in x.iter_mut().zip(y) {
+                        *x -= f * y;
                     }
                 }
             }
@@ -96,42 +104,62 @@ pub fn fit_curve(points: &[Vec3], degree: usize, spans: usize, params: Option<&[
 
 /// [`fit_curve`] with a given clamped knot vector (degree `p`) and parameters `t`.
 pub fn fit_curve_knots(points: &[Vec3], p: usize, knots: Vec<f64>, t: &[f64]) -> Result<NurbsCurve, Error> {
+    let pts = fit_lines_knots(&[points], p, &knots, t)?.swap_remove(0);
+    NurbsCurve::new(if pts.len() == 2 { 1 } else { p }, knots, pts, None)
+}
+
+/// The CVs of [`fit_curve`] for several lines of points with the same parameters: one matrix, solved for all of them at once
+/// (the same numbers to the last digit as line by line; a fillet fits its 21 rows with every number of spans).
+pub fn fit_lines<L: AsRef<[Vec3]>>(lines: &[L], degree: usize, spans: usize, t: &[f64]) -> Result<Vec<Vec<Vec3>>, Error> {
+    let (p, spans) = (degree.max(1), spans.max(1));
+    fit_lines_knots(lines, p, &uniform_knots(p, spans), t)
+}
+
+/// [`fit_lines`] with a given clamped knot vector (degree `p`).
+pub fn fit_lines_knots<L: AsRef<[Vec3]>>(lines: &[L], p: usize, knots: &[f64], t: &[f64]) -> Result<Vec<Vec<Vec3>>, Error> {
     let n = knots.len() - p - 1;
-    if points.len() < n || t.len() != points.len() {
+    if t.len() < n || lines.iter().any(|l| l.as_ref().len() != t.len()) {
         return Err(Error::Invalid(format!("fit needs at least {n} samples")));
     }
+    let ends: Vec<(Vec3, Vec3)> = lines.iter().map(|l| (l.as_ref()[0], l.as_ref()[t.len() - 1])).collect();
     if n == 2 {
-        return NurbsCurve::new(1, knots, vec![points[0], *points.last().unwrap()], None);
+        return Ok(ends.iter().map(|&(a, b)| vec![a, b]).collect());
     }
-    let (p0, pn) = (points[0], *points.last().unwrap());
     let m = n - 2;
     let mut ata = vec![vec![0.0; m]; m];
-    let mut atb = vec![vec![0.0; 3]; m];
+    let mut atb = vec![vec![0.0; 3 * lines.len()]; m];
+    let mut rest = vec![0.0; 3 * lines.len()];
     for (k, &u) in t.iter().enumerate() {
-        let row = basis_full(&knots, p, n, u);
-        let r = points[k] - p0 * row[0] - pn * row[n - 1];
-        for i in 0..m {
-            let bi = row[i + 1];
+        let span = find_span(knots, p, n, u);
+        let row = basis_derivatives(knots, p, span, u, 0).swap_remove(0);
+        let first = span - p;                               // (the first CV with a share in this point)
+        let share = |i: usize| if i >= first && i <= span { row[i - first] } else { 0.0 };
+        for ((l, &(p0, pn)), r) in lines.iter().zip(&ends).zip(rest.chunks_exact_mut(3)) {
+            let d = l.as_ref()[k] - p0 * share(0) - pn * share(n - 1);
+            (r[0], r[1], r[2]) = (d.x, d.y, d.z);
+        }
+        for i in first.max(1)..=span.min(n - 2) {
+            let bi = share(i);
             if bi == 0.0 {
                 continue;
             }
-            for j in 0..m {
-                ata[i][j] += bi * row[j + 1];
+            for j in first.max(1)..=span.min(n - 2) {
+                ata[i - 1][j - 1] += bi * share(j);
             }
-            atb[i][0] += bi * r.x;
-            atb[i][1] += bi * r.y;
-            atb[i][2] += bi * r.z;
+            for (x, r) in atb[i - 1].iter_mut().zip(&rest) {
+                *x += bi * r;
+            }
         }
     }
     // a whisper of smoothing keeps empty spans well defined
-    for i in 0..m {
-        ata[i][i] += 1e-12;
+    for (i, row) in ata.iter_mut().enumerate() {
+        row[i] += 1e-12;
     }
     let x = solve_dense(ata, atb)?;
-    let mut pts = vec![p0];
-    pts.extend(x.iter().map(|r| Vec3::new(r[0], r[1], r[2])));
-    pts.push(pn);
-    NurbsCurve::new(p, knots, pts, None)
+    Ok(ends.iter()
+        .enumerate()
+        .map(|(l, &(p0, pn))| std::iter::once(p0).chain(x.iter().map(|r| Vec3::new(r[3 * l], r[3 * l + 1], r[3 * l + 2]))).chain([pn]).collect())
+        .collect())
 }
 
 /// Least-squares surface through a grid of points (rows along u, `cols` points along v).
@@ -155,24 +183,8 @@ pub fn fit_surface(grid: &[Vec3], rows: usize, cols: usize, du: usize, dv: usize
             tu[i] += c[i] / cols as f64;
         }
     }
-    let mut mid: Vec<Vec<Vec3>> = Vec::with_capacity(rows);
-    for i in 0..rows {
-        mid.push(fit_curve(&grid[i * cols..(i + 1) * cols], dv, sv, Some(&tv))?.points);
-    }
-    let nv = mid[0].len();
-    let mut out: Vec<Vec<Vec3>> = Vec::with_capacity(nv);
-    for k in 0..nv {
-        let col: Vec<Vec3> = (0..rows).map(|i| mid[i][k]).collect();
-        out.push(fit_curve(&col, du, su, Some(&tu))?.points);
-    }
-    let nu = out[0].len();
-    let mut pts = Vec::with_capacity(nu * nv);
-    for i in 0..nu {
-        for k in 0..nv {
-            pts.push(out[k][i]);
-        }
-    }
-    NurbsSurface::new(du.max(1), dv.max(1), uniform_knots(du.max(1), su.max(1)), uniform_knots(dv.max(1), sv.max(1)), nu, nv, pts, None)
+    let (du, dv) = (du.max(1), dv.max(1));
+    fit_surface_knots(grid, rows, cols, du, dv, uniform_knots(du, su.max(1)), uniform_knots(dv, sv.max(1)), &tu, &tv)
 }
 
 /// Points on the curve at evenly spaced parameters (n >= 2).
@@ -665,24 +677,7 @@ pub fn surface_rebuild(s: &NurbsSurface, du: usize, dv: usize, su: usize, sv: us
 pub fn fit_surface_params(grid: &[Vec3], rows: usize, cols: usize, du: usize, dv: usize, su: usize, sv: usize) -> Result<NurbsSurface, Error> {
     let tv: Vec<f64> = (0..cols).map(|j| j as f64 / (cols - 1) as f64).collect();
     let tu: Vec<f64> = (0..rows).map(|i| i as f64 / (rows - 1) as f64).collect();
-    let mut mid: Vec<Vec<Vec3>> = Vec::with_capacity(rows);
-    for i in 0..rows {
-        mid.push(fit_curve(&grid[i * cols..(i + 1) * cols], dv, sv, Some(&tv))?.points);
-    }
-    let nv = mid[0].len();
-    let mut out: Vec<Vec<Vec3>> = Vec::with_capacity(nv);
-    for k in 0..nv {
-        let col: Vec<Vec3> = (0..rows).map(|i| mid[i][k]).collect();
-        out.push(fit_curve(&col, du, su, Some(&tu))?.points);
-    }
-    let nu = out[0].len();
-    let mut pts = Vec::with_capacity(nu * nv);
-    for i in 0..nu {
-        for k in 0..nv {
-            pts.push(out[k][i]);
-        }
-    }
-    NurbsSurface::new(du, dv, uniform_knots(du, su), uniform_knots(dv, sv), nu, nv, pts, None)
+    fit_surface_knots(grid, rows, cols, du, dv, uniform_knots(du, su), uniform_knots(dv, sv), &tu, &tv)
 }
 
 fn span_count(knots: &[f64], p: usize) -> usize {
@@ -818,16 +813,10 @@ pub fn surface_offset_tol(s: &NurbsSurface, distance: f64, tol: f64) -> Result<(
 /// A surface through a grid of points (row-major, `rows` along u) at parameters tu x tv, on the given knots.
 #[allow(clippy::too_many_arguments)]
 pub fn fit_surface_knots(grid: &[Vec3], rows: usize, cols: usize, du: usize, dv: usize, ku: Vec<f64>, kv: Vec<f64>, tu: &[f64], tv: &[f64]) -> Result<NurbsSurface, Error> {
-    let mut mid: Vec<Vec<Vec3>> = Vec::with_capacity(rows);
-    for i in 0..rows {
-        mid.push(fit_curve_knots(&grid[i * cols..(i + 1) * cols], dv, kv.clone(), tv)?.points);
-    }
+    let mid = fit_lines_knots(&grid.chunks(cols).take(rows).collect::<Vec<_>>(), dv, &kv, tv)?;
     let nv = mid[0].len();
-    let mut out: Vec<Vec<Vec3>> = Vec::with_capacity(nv);
-    for k in 0..nv {
-        let col: Vec<Vec3> = (0..rows).map(|i| mid[i][k]).collect();
-        out.push(fit_curve_knots(&col, du, ku.clone(), tu)?.points);
-    }
+    let across: Vec<Vec<Vec3>> = (0..nv).map(|k| mid.iter().map(|row| row[k]).collect()).collect();
+    let out = fit_lines_knots(&across, du, &ku, tu)?;
     let nu = out[0].len();
     let mut pts = Vec::with_capacity(nu * nv);
     for i in 0..nu {

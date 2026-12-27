@@ -16,7 +16,7 @@ import re
 import bpy
 from . import filletcheck, handchange
 from .chainrun import chain_props, draw_props
-from .filletflow import FlowOptions, core_args, for_core
+from .filletflow import FlowOptions, core_args, for_core, noted
 from .borders import scene_ray_cast      # also meets surfaces drawn as their border
 from .nametable import object_named, objects_by_name, with_keys
 from .tips import tip
@@ -2167,11 +2167,12 @@ def _compute(spec):
         from .symfillet import symmetric_fillet_line
         from .surfedit import line_uv
         uv = line_uv(spec, curves[0], surfs[0])
+        lnotes = []
         F, uvb, uva, (r0, r1) = symmetric_fillet_line(sc, surfs[0], uv, surfs[1], spec.get("section", "G2_CURVATURE"),
                                                        spec.get("form", 0.5), spec.get("flip", False),
                                                        curvature=spec.get("curvature", "BOTH"),
-                                                       rng=spec.get("range"), explicit=spec.get("explicit"))
-        return F, "", None, {spec["surfaces"][0]: uva, spec["surfaces"][1]: uvb}
+                                                       rng=spec.get("range"), explicit=spec.get("explicit"), touch=spec.get("touch", False), notes=lnotes)
+        return F, "; ".join(lnotes), None, {spec["surfaces"][0]: uva, spec["surfaces"][1]: uvb}
     if tool == "PROFILEBLEND":
         from .profileblend import continuity_note, joined_profiles, profile_blend
         from .trimedge import is_trim, sides as blend_sides
@@ -2201,7 +2202,8 @@ def _compute(spec):
         F = _transposed(f)
         if spec.get("range"):
             F = clip_along_u(sc, F, *spec["range"])
-        return (F, f"radius {r0 * 1000 * _unit_m():.4g} .. {r1 * 1000 * _unit_m():.4g} mm", None,
+        past = bridge_past(sc, F, surfs[1], r1)
+        return (F, f"radius {r0 * 1000 * _unit_m():.4g} .. {r1 * 1000 * _unit_m():.4g} mm" + (f"; {past} {spec['surfaces'][1]}" if past else ""), None,
                 {spec["surfaces"][0]: ua, spec["surfaces"][2]: uc})
     if tool == "SYMFILLET":
         half, ua = symmetric_fillet(sc, surfs[0], spec["plane"], spec["radius"], spec["side"], spec["side_m"],
@@ -2294,7 +2296,7 @@ def _compute(spec):
     if tool == "MULTIBLEND3":
         from .multiblend_n import patches_of, sides_of
         from .trimedge import with_ribbons
-        sides = (sides_of(sc, *with_ribbons(spec["items"], curves, spec["surfaces"]), spec.get("chain")) if "items" in spec
+        sides = (sides_of(sc, *with_ribbons(spec["items"], curves, spec["surfaces"]), spec.get("chain"), spec.get("narrow", 1e-6)) if "items" in spec
                  else list(zip(surfs, spec["edges"])))
         patches, _star = patches_of(sc, sides, split=spec.get("split", "PARAMETER"), tol=spec.get("gap"),
                                     star_height=spec.get("star_height", 0.0),
@@ -2310,7 +2312,7 @@ def _compute(spec):
         from .multiblend import multi_blend
         from .multiblend_n import sides_of
         from .trimedge import with_ribbons
-        sides = (sides_of(sc, *with_ribbons(spec["items"], curves, spec["surfaces"]), spec.get("chain")) if "items" in spec
+        sides = (sides_of(sc, *with_ribbons(spec["items"], curves, spec["surfaces"]), spec.get("chain"), spec.get("narrow", 1e-6)) if "items" in spec
                  else list(zip(surfs, spec["edges"])))
         if len(sides) != 4:
             raise ValueError(f"Single Surface needs four sides (here {len(sides)})")
@@ -5900,7 +5902,7 @@ class SURFCORE_OT_multi_blend(_CurveTool, bpy.types.Operator):
     def execute(self, context):
         from . import sc
         from .edges import picked
-        from .multiblend_n import corner_gap, sides_of
+        from .multiblend_n import corner_gap, narrow_for, sides_of
         from .surfedit import COS_KEY
         from .units import mm_per_unit
         edges = [e for e in picked(context.scene) if e[0] in bpy.data.objects]
@@ -5925,7 +5927,9 @@ class SURFCORE_OT_multi_blend(_CurveTool, bpy.types.Operator):
             items.append(["C", i, surfs.index(on) if on is not None else -1])
         try:
             from .trimedge import with_ribbons
-            sides = sides_of(sc, *with_ribbons(items, [curve_world(c) for c in crvs], [o.name for o in surfs]), self.chain_select)
+            given = with_ribbons(items, [curve_world(c) for c in crvs], [o.name for o in surfs])
+            narrow = narrow_for(sides_of(sc, *given, self.chain_select))
+            sides = sides_of(sc, *given, self.chain_select, narrow)
             gap, short = corner_gap(sides)
             if gap > 0.1 * short:
                 raise ValueError(f"the edges do not go round a hole (a gap of {gap * mm_per_unit():.4g} mm between two "
@@ -5935,13 +5939,15 @@ class SURFCORE_OT_multi_blend(_CurveTool, bpy.types.Operator):
             return {'CANCELLED'}
         self.sc_sides = len(sides)
         base = {"curves": [o.name for o in crvs], "surfaces": [o.name for o in surfs], "items": items,
-                "chain": self.chain_select}
+                "chain": self.chain_select, "narrow": narrow}
         if self.sc_sides != 4 or not self.single_surface:
             return self._patches(context, surfs, crvs, sides, base, gap)
         r = self.run(context, lambda g: {"tool": "MULTIBLEND", **base, "degree": self.degree, "degree_v": self.degree_v, "tol": self.tol,
                                          "max_spans": self.max_spans,
                                          **({"continuity": "G2"} if self.edge_continuity == "G2" else {})},
                      "multiblend", [surfs or crvs])
+        if 'FINISHED' in r and filletcheck.turns_back(surface_world(context.view_layer.objects.active.name)):
+            self.report({'WARNING'}, "Multi Blend: built, but the surface folds")
         if not self.create_history and 'FINISHED' in r:
             del context.view_layer.objects.active[BUILD_KEY]
         return r
@@ -5997,7 +6003,7 @@ def _multi_blend_patches(self, context, surfs, crvs, sides, base, gap):
         from .multiblend_two import rim_angle
         msg = (f"Multi Blend: {len(made)} surfaces between two star points (degree {patches[0][0]}), tangent to the surroundings "
                f"within {rim_angle(sc, sides, patches):.2g} degrees")
-    bad = []
+    bad = [f"{ob.name} folds" for ob, P in zip(made, patches) if filletcheck.turns_back(P)]
     if off * mm > 0.1:
         bad.append(f"their borders leave the edges by up to {off * mm:.3g} mm")
     if gap * mm > 0.1:
@@ -7509,10 +7515,10 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
         return [], []
 
     def execute(self, context):
-        self.side_note = ""
+        self.side_note = noted.text = ""
         res = self._build(context)
         if res == {'FINISHED'}:
-            filletcheck.warn(self, [context.view_layer.objects.active, *context.selected_objects], self.side_note)
+            filletcheck.warn(self, [context.view_layer.objects.active, *context.selected_objects], "; ".join(x for x in (self.side_note, noted.text) if x))
         return res
 
     def _build(self, context):
@@ -7724,11 +7730,13 @@ def _fillet_sets_cached(sc, spec, surfs):
     base = {k: v for k, v in spec.items() if k not in {"piece", "retrim", "retrim_sides", "retrim_at"}}
     key = json.dumps(base, sort_keys=True) + repr(surfs) + json.dumps(set_input_loops(spec))
     if _sets_cache["key"] != key:
-        res, notes = fillet_sets_call(sc, spec, surfs), {}
+        (res, note), notes = noted(sc, spec, lambda: fillet_sets_call(sc, spec, surfs)), {}
         if spec.get("single"):
             from .singlespan import for_spec
             from .units import mm_per_unit
             res, notes = for_spec(sc, spec, surfs, res, mm_per_unit())
+        if note:
+            notes = {**notes, **{k: "; ".join(x for x in (notes.get(k), note) if x) for k in {0, len(res) - 1}}}
         _sets_cache.update(key=key, res=res, notes=notes)
     return _sets_cache["res"]
 
@@ -8055,7 +8063,28 @@ def min_radius_form(sc, build, form, rmin, step=0.05, measure=None):
     return best[2], best[1], best[0], False
 
 
+def bridge_past(sc, F, B, r):
+    """Where the Bridge Fillet F (U along) runs on past the borders of its middle surface B, not touching it there: the words for it, "" when it does
+    not (up to a tenth of the radius `r` is let pass)."""
+    n, across = 41, np.linspace(0.2, 0.8, 13)
+    us = np.linspace(F[2][F[0]], F[2][-F[0] - 1], n)
+    v0, v1 = F[3][F[1]], F[3][-F[1] - 1]
+    P = np.array(sc.surface_eval(F, [(float(u), float(v0 + (v1 - v0) * x)) for u in us for x in across])[0]).reshape(n, len(across), 3)
+    steps = np.linalg.norm(np.diff(P[:, 6], axis=0), axis=1)
+    off = np.array([min(sc.surface_closest(B, tuple(map(float, p)))[2] for p in row) > 0.02 * r for row in P])
+    length = float((steps * 0.5 * (off[1:].astype(float) + off[:-1])).sum())
+    return f"about {length * 1000 * _unit_m():.2g} mm of it run past" if length > 0.1 * r else ""
+
+
 def fillet_call(sc, A, B, spec, sa, sb, notes=None):
+    """`_fillet_call`, and what Flow Control did with its ends (filletflow.noted) in `notes`."""
+    res, note = noted(sc, spec, lambda: _fillet_call(sc, A, B, spec, sa, sb, notes))
+    if note and notes is not None:
+        notes.append(note)
+    return res
+
+
+def _fillet_call(sc, A, B, spec, sa, sb, notes=None):
     """The fillet for a FILLET spec: constant (G1 Tangent / G1 Circular) or, with "end_radius",
     variable from "radius" at the start edge to "end_radius" at the end (circular sections); with
     "width" ("CHORD" / "TANGENT", Alias' Construction Type Arc (Chord)) "radius" is the width and the
@@ -8369,7 +8398,8 @@ class SURFCORE_OT_bridge_fillet(_CurveTool, bpy.types.Operator):
                 S = surface_world(o.name)
                 trim_with_uv(o, uv, goes_at(sc, o, S, uv, centre), keep_click=False)
         if res == {'FINISHED'}:
-            filletcheck.warn(self, [context.view_layer.objects.active], note)
+            past = bridge_past(sc, surface_world(context.view_layer.objects.active.name), B, found[4])
+            filletcheck.warn(self, [context.view_layer.objects.active], "; ".join(x for x in (note, f"{past} {ss[1].name}" if past else "") if x))
         return res
 
 

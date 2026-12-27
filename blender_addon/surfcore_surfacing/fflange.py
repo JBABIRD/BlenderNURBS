@@ -422,7 +422,8 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81, run=None, loops=None, ends
     run: a chain of curves (chainrun.Run) in place of S and crv; returns {"pieces": {(member, "fillet" / "flange"): SurfT},
     "lines": [(surface, uv, points)] the contact, "dev"}.
     loops: the surface's trims, when crv is an edge of what they leave: the contact must lie on that part ("gaps": it does not
-    everywhere in between). ends: where it does along the curve (fractions of its length), when that is known."""
+    everywhere in between). opts "foot" (since 2026-12-27; without it as before): beside a side closed to a point, where the surface cannot be
+    carried on, the fillet ends where the contact has reached the border. ends: where it does along the curve (fractions of its length), when that is known."""
     kind = opts.get("continuity", "G1_CIRCULAR")
     sec = Section(sc, kind, opts.get("radius", 10.0), opts.get("center_radius", 5.0), opts.get("form", 0.5))
     theta = math.radians(opts.get("sweep", 90.0))
@@ -533,6 +534,8 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81, run=None, loops=None, ends
         sd = np.cross(t, n) * side
         return p, t, n, sd / np.linalg.norm(sd)
 
+    real = True                                 # the last contact: a foot, not only the nearest place on a border that cannot be carried on
+
     def contact(p, t, sd, sigma, guess=None):
         q = p + sigma * sd
         for _ in range(12):
@@ -541,6 +544,8 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81, run=None, loops=None, ends
             q = q - off * t
             if abs(off) < eps:
                 break
+        nonlocal real
+        real = float(np.linalg.norm(np.cross(q - c, nc))) <= 1e-3 * d90
         return c, nc
 
     def profile_at(p, t, n, sd, sigma, th):
@@ -616,7 +621,7 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81, run=None, loops=None, ends
         e = cv[-1]
         d2 = math.cos(th) * tau + math.sin(th) * nu
         uv0, dS = site.onto(c)
-        return sec.out(cv, c, tau, nu, th, dv), (e, e + d2 * L), uv0, c, dS < 1e-6 * (1.0 + Lc)
+        return sec.out(cv, c, tau, nu, th, dv), (e, e + d2 * L), uv0, c, dS < 1e-6 * (1.0 + Lc) and (real or not opts.get("foot"))
 
     def crossing(s_in, s_out):
         for _ in range(40):
@@ -755,7 +760,7 @@ def opts_of(spec):
                                  "fillet_flip", "wall_flip", "explicit", "u_degree", "v_degree", "max_spans",
                                  "wall_type", "wall_angle", "draft_angle", "draft_vector", "flange_type",
                                  "parting_angle", "pull_vector", "range", "range_start", "range_end",
-                                 "draft_dir", "pull_dir", "variable", "end_value")
+                                 "draft_dir", "pull_dir", "variable", "end_value", "foot")
             if k in spec}
 
 
@@ -972,7 +977,7 @@ class SURFCORE_OT_fillet_flange(bpy.types.Operator):
                 "shift": self.shift, "fillet_flip": self.fillet_flip, "wall_flip": self.wall_flip,
                 "wall_type": self.wall_type, "wall_angle": self.wall_angle, "draft_angle": self.draft_angle,
                 "draft_vector": self.draft_vector, "flange_type": self.flange_type,
-                "parting_angle": self.parting_angle, "pull_vector": self.pull_vector, **variable_opts(self)}
+                "parting_angle": self.parting_angle, "pull_vector": self.pull_vector, "foot": True, **variable_opts(self)}
         try:
             for key, choice, used in (("draft_dir", self.draft_vector, self.wall_type == "DRAFT"),
                                       ("pull_dir", self.pull_vector, self.flange_type == "PARTING")):

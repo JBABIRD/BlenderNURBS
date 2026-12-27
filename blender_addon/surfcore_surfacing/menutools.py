@@ -283,9 +283,9 @@ def _step(W0, i, translation, rotation, scaling):
     return M
 
 
-def _baked_copy(o, M, group=True):
+def _baked_copy(o, M, group=True, used=None):
     """A copy of the surface or curve `o` with its CVs taken by the world 4x4 `M` (double precision); the copy keeps the
-    original's own transformation."""
+    original's own transformation. used: the names anything in the file is built from (names_in_use)."""
     import numpy as np
     from .arrays import _transform_input_points, duplicate
     from . import is_surface
@@ -296,14 +296,16 @@ def _baked_copy(o, M, group=True):
     if not group and cp.parent is not None:
         cp.parent = None
         cp.matrix_world = o.matrix_world.copy()
+    # what is built from the copy: only something whose lost input had its name; a curve on surface and a trim with history look after themselves there
+    tell = used is None or cp.name in used or "sc_cos" in cp or "sc_trim_history" in cp
     if is_surface(o):
         s = sworld(o)
         P = np.array(s[6], dtype=np.float64) @ M[:3, :3].T + M[:3, 3]
-        replace_surface(cp, (*s[:6], [tuple(p) for p in P], s[7]))
+        replace_surface(cp, (*s[:6], [tuple(p) for p in P], s[7]), tell)
     else:
         deg, kn, pts, w = world(o)
         P = np.array(pts, dtype=np.float64) @ M[:3, :3].T + M[:3, 3]
-        replace_curve(cp, (deg, kn, [tuple(p) for p in P], w))
+        replace_curve(cp, (deg, kn, [tuple(p) for p in P], w), tell)
     _transform_input_points(cp, M)
     return cp
 
@@ -396,12 +398,12 @@ def duplicate_objects(context, obs, number=1, translation=(0.0, 0.0, 0.0), rotat
     `instance`: Geometry Type Instance (make_instance). Returns the copies."""
     import numpy as np
     from .arrays import _transform_input_points, duplicate
-    from . import is_surface
+    from . import is_surface, names_in_use
     from .cadshare import new_group
     from .curves import is_sc_curve
     from .picking import group_members
     from .surfedit import _alias_copy_name
-    made = []
+    made, used = [], names_in_use()
     for o in _units(obs):
         W0 = np.array(o.matrix_world, dtype=np.float64)
         bake = is_surface(o) or is_sc_curve(o)          # CVs moved in double precision, the copy's own transformation kept
@@ -419,7 +421,7 @@ def duplicate_objects(context, obs, number=1, translation=(0.0, 0.0, 0.0), rotat
                     made.append(make_instance(o, M, up))
                 continue
             if bake:
-                made.append(_baked_copy(o, M, group))
+                made.append(_baked_copy(o, M, group, used))
                 continue
             cp = duplicate(o)
             cp.name = _alias_copy_name(o.name)

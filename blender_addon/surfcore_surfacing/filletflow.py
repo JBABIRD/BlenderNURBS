@@ -4,7 +4,9 @@ options, and what of them goes to the core (fillet_flow.rs), which cuts the fill
 
 A fillet's history holds them as "flow": [start, interior, end, range start, range end]. A history without that key is from before
 they were built (v0.443.0): its ends stay as they were. With "rule": "ALIAS2027" (since 2026-12-27) Auto ends like Default where one
-surface runs on by more than three chords of the section beyond the end of the other; without it the fillet goes on to its end."""
+surface runs on by more than three chords of the section beyond the end of the other; without it the fillet goes on to its end. With "held"
+(since 2026-12-27, Surfcore's own) an Edge Align or Connect Ends line that lies too obliquely for the fillet's sections, or runs past a side
+closed to a point, is laid square as Extend does, and the report says so; without it such a fillet could fold."""
 from bpy.props import BoolProperty, EnumProperty, FloatProperty
 
 ENDS = [
@@ -38,7 +40,7 @@ class FlowOptions:
 
     def flow_keys(self):
         """The history's keys."""
-        return {"flow": self.flow_spec(), "rule": "ALIAS2027"}
+        return {"flow": self.flow_spec(), "rule": "ALIAS2027", "held": True}
 
     def draw_flow(self, layout, interior=True):
         box = layout.box()
@@ -70,6 +72,8 @@ def for_core(spec):
     f = spec.get("flow")
     if f and spec.get("rule") == "ALIAS2027":
         f = ["AUTO_NEAR" if x == "AUTO" else x for x in f[:3]] + list(f[3:])
+    if f and spec.get("held"):
+        f = [f[0] + "_HELD", f[1], f[2] + "_HELD", *f[3:]]
     return (f[0], f[1], f[2], float(f[3]), float(f[4]), bool(spec.get("end_radius"))) if f else None
 
 
@@ -80,3 +84,22 @@ def core_args(spec, loops):
         return {}
     trims = [[[tuple(q[:2]) for q in lp] for lp in loops(k) or []] for k in (0, 1)]
     return {"flow": flow, "trims_a": trims[0], "trims_b": trims[1]}
+
+
+def noted(sc, spec, build):
+    """build(), and what to say about its ends: (the result, text or ""); `noted.text`: the last one that said something (the operator's message)."""
+    if not spec.get("held"):
+        return build(), ""
+    sc.fillet_flow_note()                       # (what earlier fillets left)
+    res = build()
+    start, end, off = sc.fillet_flow_note()
+    names = {x[0]: x[1] for x in ENDS}
+    out = [f"{w}: {names[spec['flow'][i]]} would lie too obliquely here, square instead (as Extend)" for w, i, on in (("Start", 0, start), ("End", 2, end)) if on]
+    if off > 5.0 * spec.get("within", 1e300):
+        from .units import mm_per_unit
+        out.append(f"the oblique end is up to about {2.0 * off * mm_per_unit():.2g} mm off the ball between the contacts")
+    noted.text = "; ".join(out) or noted.text
+    return res, "; ".join(out)
+
+
+noted.text = ""

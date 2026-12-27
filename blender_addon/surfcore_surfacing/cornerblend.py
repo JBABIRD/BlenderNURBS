@@ -597,7 +597,9 @@ class SURFCORE_OT_corner_blend(bpy.types.Operator):
         ob.select_set(True)
         context.view_layer.objects.active = ob
         remember_selection(context.view_layer)
-        self.report({'INFO'}, f"Corner Blend: {note}" + (f"; {len(cos)} curve(s) on surface" if cos else ""))
+        from .filletcheck import fold
+        folds = fold(surface_world(ob.name))
+        self.report({'WARNING'} if folds else {'INFO'}, f"Corner Blend: {'the surface folds; ' if folds else ''}{note}" + (f"; {len(cos)} curve(s) on surface" if cos else ""))
         return {'FINISHED'}
 
 

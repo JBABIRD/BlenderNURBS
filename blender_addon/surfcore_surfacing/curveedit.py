@@ -35,13 +35,15 @@ def world(ob):
     return curve_tuple(ob, world=True)
 
 
-def replace_curve(ob, crv_world):
-    """Write a world-space curve tuple into an existing curve object (keeps its transform)."""
+def replace_curve(ob, crv_world, tell=True):
+    """Write a world-space curve tuple into an existing curve object (keeps its transform). tell: as in surfedit.replace_surface."""
     from . import to_local
     from .curves import rebuild_display, write_curve
     deg, knots, pts, w = crv_world
     write_curve(ob, (deg, list(knots), to_local(ob, pts), w))
     rebuild_display(ob)
+    if not tell:
+        return
     try:
         from .surftools import update_builds_using
         update_builds_using(ob.name)

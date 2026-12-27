@@ -1199,13 +1199,14 @@ fn surface_draft(curve: CurveT, pull: P3, angle: f64, length: f64, side: f64) ->
 fn surface_flange(curve: CurveT, surface: SurfT, angle: f64, length: f64, side: f64) -> PyResult<SurfT> {
     Ok(from_surface(&surfcore::build::flange(&to_curve(curve)?, &to_surface(surface)?, angle, length, side).map_err(err)?))
 }
-/// Alias' Flow Control from Python: (start, interior, end, range start, range end, the start is where the surface begins).
+/// Alias' Flow Control from Python: (start, interior, end, range start, range end, the start is where the surface begins). "_HELD" behind an end's
+/// name: an end line the fillet cannot follow is laid square (`fillet_flow_note`).
 type FlowT = (String, String, String, f64, f64, bool);
 type LoopsT = Vec<Vec<(f64, f64)>>;
 
 fn to_flows(f: &FlowT) -> surfcore::fillet_flow::Flows {
     use surfcore::fillet_flow::{Flow, Flows};
-    let of = |n: &str| match n {
+    let of = |n: &str| match n.trim_end_matches("_HELD") {
         "DEFAULT" => Flow::Default,
         "EXTEND" | "FREE" | "IGNORE" => Flow::Extend,
         "CONNECT" => Flow::Connect,
@@ -1213,7 +1214,14 @@ fn to_flows(f: &FlowT) -> surfcore::fillet_flow::Flows {
         "AUTO_NEAR" => Flow::AutoNear,
         _ => Flow::Auto,
     };
-    Flows { start: of(&f.0), interior: of(&f.1), end: of(&f.2), range: (f.3, f.4), own_start: f.5 }
+    Flows { start: of(&f.0), interior: of(&f.1), end: of(&f.2), range: (f.3, f.4), own_start: f.5, held: f.0.ends_with("_HELD") || f.2.ends_with("_HELD") }
+}
+
+/// What the fillets since the last call did with Flow Control's Edge Align and Connect Ends: (the start was laid square, the end was, how far a line
+/// kept is off the ball's surface between the contacts).
+#[pyfunction]
+fn fillet_flow_note() -> (bool, bool, f64) {
+    surfcore::fillet_flow::take_note()
 }
 
 /// A fillet `f` made elsewhere on inputs made longer (U across, V along), cut as Flow Control asks: (fillet, contacts on a, on b).
@@ -1592,6 +1600,7 @@ fn surfcore_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(curve_fillet, m)?)?;
     m.add_function(wrap_pyfunction!(surface_split, m)?)?;
     m.add_function(wrap_pyfunction!(surface_join, m)?)?;
+    m.add_function(wrap_pyfunction!(fillet_flow_note, m)?)?;
     m.add_function(wrap_pyfunction!(surface_extend, m)?)?;
     m.add_function(wrap_pyfunction!(fillet_section_between, m)?)?;
     m.add_function(wrap_pyfunction!(surface_offset, m)?)?;

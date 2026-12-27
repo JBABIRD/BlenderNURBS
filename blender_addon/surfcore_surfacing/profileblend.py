@@ -355,7 +355,12 @@ class SURFCORE_OT_profile_blend(bpy.types.Operator):
         ob.select_set(True)
         context.view_layer.objects.active = ob
         remember_selection(context.view_layer)
-        self.report({'INFO'}, f"Profile Blend {a.name} {trimedge.label(ea)} -> {b.name} {trimedge.label(eb)}: {ob.get('sc_report', '')}")
+        from .filletcheck import fold
+        from .surftools import surface_world
+        said = str(ob.get("sc_report", "")).split(", ")[1:3]        # (what each side has come out as: "G1 (0.002 deg)")
+        loose = any(want != "G0" and got.startswith("G0 (") for want, got in zip((self.continuity_a, self.continuity_b), said))
+        wrong = "the surface folds. " if fold(surface_world(ob.name)) else "not tangent (does the profile have two CVs in one place at its end?). " if loose else ""
+        self.report({'WARNING'} if wrong else {'INFO'}, wrong + f"Profile Blend {a.name} {trimedge.label(ea)} -> {b.name} {trimedge.label(eb)}: {ob.get('sc_report', '')}")
         return {'FINISHED'}
 
 

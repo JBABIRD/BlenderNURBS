@@ -8,7 +8,7 @@ use crate::diagnose::Loops;
 use crate::fillet_flow::{at, cut, reach, Face, Flows};
 use crate::arc::{bridge_arc_degree, fillet_arc};
 use crate::curve::NurbsCurve;
-use crate::ops::{closed_directions, project_wrap, seam_ends, surface_closest, best_plane, fit_curve, intersect_surfaces, surface_offset, surface_offset_tol};
+use crate::ops::{closed_directions, project_wrap, seam_ends, surface_closest, best_plane, fit_curve, fit_lines, intersect_surfaces, surface_offset, surface_offset_tol};
 use crate::surface::NurbsSurface;
 use crate::surfaces::{make_compatible, normalized};
 use crate::vec3::Vec3;
@@ -63,11 +63,8 @@ fn params_of(c: &NurbsCurve, n: usize) -> Vec<f64> {
 /// parameter t[k] (0..1); the path direction gets `degree` and `spans`.
 pub fn loft_sections(sections: &[Vec<Vec3>], weights: Option<&[f64]>, profile: &NurbsCurve, t: &[f64], degree: usize, spans: usize) -> Result<NurbsSurface, Error> {
     let n = sections[0].len();
-    let mut rows: Vec<Vec<Vec3>> = Vec::with_capacity(n);
-    for i in 0..n {
-        let col: Vec<Vec3> = sections.iter().map(|s| s[i]).collect();
-        rows.push(fit_curve(&col, degree, spans, Some(t))?.points);
-    }
+    let lines: Vec<Vec<Vec3>> = (0..n).map(|i| sections.iter().map(|s| s[i]).collect()).collect();
+    let rows = fit_lines(&lines, degree, spans, t)?;
     let nv = rows[0].len();
     let mut pts = Vec::with_capacity(n * nv);
     let mut w = Vec::with_capacity(n * nv);
@@ -1794,13 +1791,13 @@ fn fillet_along(a: &NurbsSurface, b: &NurbsSurface, radius: f64, centers: &[Vec3
         })
         .collect();
     let turned = |s: &NurbsSurface| edge_angle(s, normals.iter().zip(&t).map(|(n, &v)| (v, *n)));
+    let arcs = points_across(&sections, &proto, &samples)?;
     let fit = |spans: usize| -> Result<(NurbsSurface, f64), Error> {
         let s = loft_sections(&sections, None, &proto, &t, deg, spans)?;
         let mut dev: f64 = 0.0;
-        for (k, sec) in sections.iter().enumerate() {
-            let arc = NurbsCurve::new(proto.degree, proto.knots.clone(), sec.clone(), proto.weights.clone())?;
-            for &u in &samples {
-                dev = dev.max(s.point(u, t[k]).distance(arc.point(u)));
+        for (arc, &v) in arcs.iter().zip(&t) {
+            for (&u, &p) in samples.iter().zip(arc) {
+                dev = dev.max(s.point(u, v).distance(p));
             }
         }
         Ok((s, dev))
@@ -2873,6 +2870,17 @@ fn law_surface(st: &LawStations, section: &Section, tol: f64) -> Result<(NurbsSu
     Ok((f, rr))
 }
 
+/// Points of each section at the parameters `samples` (the sections share the structure of `proto`).
+fn points_across(sections: &[Vec<Vec3>], proto: &NurbsCurve, samples: &[f64]) -> Result<Vec<Vec<Vec3>>, Error> {
+    sections
+        .iter()
+        .map(|sec| {
+            let arc = NurbsCurve::new(proto.degree, proto.knots.clone(), sec.clone(), proto.weights.clone())?;
+            Ok(samples.iter().map(|&u| arc.point(u)).collect())
+        })
+        .collect()
+}
+
 /// The surface through the sections (CVs of `proto`'s form) at the stations `moved`, with the fewest spans along within `tol`.
 fn loft_within(sections: &[Vec<Vec3>], proto: &NurbsCurve, moved: &[Vec3], tol: f64) -> Result<NurbsSurface, Error> {
     let n = moved.len();
@@ -2881,14 +2889,14 @@ fn loft_within(sections: &[Vec<Vec3>], proto: &NurbsCurve, moved: &[Vec3], tol: 
     let max_spans = (n - deg).clamp(1, if is_fine() { (n / 3).clamp(24, 160) } else { 24 });
     let next = |m: usize| if FINE_CORE.get() { (2 * m).min(max_spans.max(m + 1)) } else { more_spans(m) };
     let samples: Vec<f64> = (0..=8).map(|i| i as f64 / 8.0).collect();
+    let arcs = points_across(sections, proto, &samples)?;
     let mut best = None;
     for spans in std::iter::successors(Some(if FINE_CORE.get() { 6.min(max_spans) } else { 1 }), |&m| Some(next(m))).take_while(|&m| m <= max_spans) {
         let s = loft_sections(sections, None, proto, &tm, deg, spans)?;
         let mut dev: f64 = 0.0;
-        for (k, sec) in sections.iter().enumerate() {
-            let arc = NurbsCurve::new(proto.degree, proto.knots.clone(), sec.clone(), proto.weights.clone())?;
-            for &u in &samples {
-                dev = dev.max(s.point(u, tm[k]).distance(arc.point(u)));
+        for (arc, &v) in arcs.iter().zip(&tm) {
+            for (&u, &p) in samples.iter().zip(arc) {
+                dev = dev.max(s.point(u, v).distance(p));
             }
         }
         best = Some(s);
@@ -3054,14 +3062,17 @@ pub fn fillet_bridge(a: &NurbsSurface, b: &NurbsSurface, c: &NurbsSurface, side_
 /// section degree `dv` (`bridge_arc_degree`).
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn fillet_bridge_explicit(a: &NurbsSurface, b: &NurbsSurface, c: &NurbsSurface, side_a: f64, side_b: f64, side_c: f64, tol: f64, du: usize, dv: usize, max_spans: usize) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>, f64, f64), Error> {
-    let build = || fillet_bridge_once(a, b, c, side_a, side_b, side_c, tol, du, dv, max_spans);
-    let first = build()?;
+    let first = fillet_bridge_once(a, b, c, side_a, side_b, side_c, tol, du, dv, max_spans, false);
+    // (a surface with a side closed to a point cannot be carried on there: only as far as there is something, the fillet as long as that)
+    let tips = first.is_err() && [a, b, c].iter().any(|s| [(true, true), (true, false), (false, true), (false, false)].iter().any(|&(u, f)| crate::iges_read::pole_side(s, u, f)));
+    let build = || fillet_bridge_once(a, b, c, side_a, side_b, side_c, tol, du, dv, max_spans, tips);
+    let first = if tips { build().map_err(|e| first.err().unwrap_or(e))? } else { first? };
     let near = FILLET_TOL_PER_RADIUS * first.3;
     Ok(closer(first, &|f| contact_miss(&f.0, &[a], &[c], true, near), &build))
 }
 
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
-fn fillet_bridge_once(a: &NurbsSurface, b: &NurbsSurface, c: &NurbsSurface, side_a: f64, side_b: f64, side_c: f64, tol: f64, du: usize, dv: usize, max_spans: usize) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>, f64, f64), Error> {
+fn fillet_bridge_once(a: &NurbsSurface, b: &NurbsSurface, c: &NurbsSurface, side_a: f64, side_b: f64, side_c: f64, tol: f64, du: usize, dv: usize, max_spans: usize, tips: bool) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>, f64, f64), Error> {
     // the starting radius: half the distance between a and c at the middle of b
     let (bu0, bu1) = b.domain_u();
     let (bv0, bv1) = b.domain_v();
@@ -3073,7 +3084,7 @@ fn fillet_bridge_once(a: &NurbsSurface, b: &NurbsSurface, c: &NurbsSurface, side
         return Err(Error::Invalid("the first and third surfaces touch: no bridge fillet".into()));
     }
     let ext = |s: &NurbsSurface, len: f64| -> NurbsSurface {
-        if is_closer() {
+        if is_closer() || tips {
             return extend_open(s, len).unwrap_or_else(|_| s.clone());        // (a closed wall not over its seam)
         }
         let mut e = s.clone();
@@ -3095,7 +3106,19 @@ fn fillet_bridge_once(a: &NurbsSurface, b: &NurbsSurface, c: &NurbsSurface, side
     } else {
         let spine = intersect_surfaces(&surface_offset(&ae, r0 * side_a)?, &surface_offset(&be, r0 * side_b)?, 40).into_iter().max_by_key(|x| x.len())
             .ok_or_else(|| Error::Invalid("no ball fits between the surfaces (try the other sides)".into()))?;
-        spine.iter().map(|x| x.0).collect()
+        let mut line: Vec<Vec3> = Vec::with_capacity(spine.len());
+        for p in spine.iter().map(|x| x.0) {
+            if tips {                               // (at a tip the trace takes many steps to and fro, some on the spot)
+                while line.len() > 1 && (p - line[line.len() - 1]).dot(line[line.len() - 1] - line[line.len() - 2]) < 0.0 {
+                    line.pop();
+                }
+                if line.last().is_some_and(|q| q.distance(p) <= 1e-3 * r0) {
+                    continue;
+                }
+            }
+            line.push(p);
+        }
+        line
     };
     let n = centers.len();
     if n < 6 {
@@ -3104,19 +3127,11 @@ fn fillet_bridge_once(a: &NurbsSurface, b: &NurbsSurface, c: &NurbsSurface, side
     let closed = [&ae, &be, &ce].map(closed_directions);
     // (over the seam of a closed wall: only where the ring is followed)
     let foot = |s: &NurbsSurface, k: usize, x: Vec3, guess: Option<(f64, f64)>| if ring { project_wrap(s, x, guess, closed[k]) } else { project_uv(s, x, guess) };
-    let (mut ga, mut gb, mut gc) = (None, None, None);
-    let mut sections = Vec::with_capacity(n);
-    let mut planes: Vec<[Option<Vec3>; 2]> = Vec::with_capacity(n);
-    let mut moved = Vec::with_capacity(n);
-    let mut proto = None;
-    let (mut rmin, mut rmax) = (f64::MAX, 0.0_f64);
-    for k in 0..n {
-        let (after, before) = if ring && (k == 0 || k == n - 1) { (1, n - 2) } else { ((k + 1).min(n - 1), k.saturating_sub(1)) };
-        let tan = (centers[after] - centers[before]).normalized(1e-300)
-            .ok_or_else(|| Error::Invalid("degenerate bridge fillet spine".into()))?;
-        let (mut x, mut r) = (centers[k], r0);
-        let (mut fa, mut fb, mut fc) = (x, x, x);
-        let mut ok = false;
+    // the ball at `start`, in the plane through it square to `tan`: its centre, radius, feet, and the feet's places on the three surfaces
+    type Feet = [Option<(f64, f64)>; 3];
+    let touching = |start: Vec3, tan: Vec3, guess: Feet| -> Option<(Vec3, f64, [Vec3; 3], Feet)> {
+        let [mut ga, mut gb, mut gc] = guess;
+        let (mut x, mut r) = (start, r0);
         for _ in 0..60 {
             let pa = foot(&ae, 0, x, ga);
             let pbb = foot(&be, 1, x, gb);
@@ -3124,32 +3139,78 @@ fn fillet_bridge_once(a: &NurbsSurface, b: &NurbsSurface, c: &NurbsSurface, side
             ga = Some(pa);
             gb = Some(pbb);
             gc = Some(pc);
-            fa = ae.point(pa.0, pa.1);
-            fb = be.point(pbb.0, pbb.1);
-            fc = ce.point(pc.0, pc.1);
-            let (na, nb, nc) = match (unit_normal(&ae, pa.0, pa.1), unit_normal(&be, pbb.0, pbb.1), unit_normal(&ce, pc.0, pc.1)) {
-                (Some(p), Some(q), Some(s)) => (p * side_a, q * side_b, s * side_c),
-                _ => break,
-            };
+            let (fa, fb, fc) = (ae.point(pa.0, pa.1), be.point(pbb.0, pbb.1), ce.point(pc.0, pc.1));
+            let (na, nb, nc) = (unit_normal(&ae, pa.0, pa.1)? * side_a, unit_normal(&be, pbb.0, pbb.1)? * side_b, unit_normal(&ce, pc.0, pc.1)? * side_c);
             // n . x - r = n . f  (x at distance r from each tangent plane), tan . x = tan . start
             let m = [[na.x, na.y, na.z, -1.0], [nb.x, nb.y, nb.z, -1.0], [nc.x, nc.y, nc.z, -1.0], [tan.x, tan.y, tan.z, 0.0]];
-            let rhs = [na.dot(fa), nb.dot(fb), nc.dot(fc), tan.dot(centers[k])];
-            let Some(s) = solve4(m, rhs) else { break };
+            let rhs = [na.dot(fa), nb.dot(fb), nc.dot(fc), tan.dot(start)];
+            let s = solve4(m, rhs)?;
             let nx = Vec3::new(s[0], s[1], s[2]);
             let step = nx.distance(x) + (s[3] - r).abs();
             x = nx;
             r = s[3];
             if !(r > 0.0) {
-                break;
+                return None;
             }
             if step < 1e-12 * (1.0 + x.norm()) {
-                ok = true;
-                break;
+                return Some((x, r, [fa, fb, fc], [ga, gb, gc]));
             }
         }
-        if !ok || !(r > 0.0) {
-            return Err(Error::Invalid("no ball touches all three surfaces here (try the other sides)".into()));
+        None
+    };
+    let none = || Error::Invalid("no ball touches all three surfaces here (try the other sides)".into());
+    let (mut found, mut guess) = (Vec::with_capacity(n), [None; 3]);
+    for k in 0..n {
+        let (after, before) = if ring && (k == 0 || k == n - 1) { (1, n - 2) } else { ((k + 1).min(n - 1), k.saturating_sub(1)) };
+        let tan = (centers[after] - centers[before]).normalized(1e-300)
+            .ok_or_else(|| Error::Invalid("degenerate bridge fillet spine".into()))?;
+        let ball = touching(centers[k], tan, guess);
+        guess = ball.map_or([None; 3], |b| b.3);
+        found.push((tan, ball));
+    }
+    let real = |b: &(Vec3, f64, [Vec3; 3], Feet)| b.2.iter().all(|p| (b.0.distance(*p) - b.1).abs() <= 1e-6 * b.1);
+    if found.iter().any(|f| !f.1.as_ref().is_some_and(|b| !tips || real(b))) {
+        // the three do not run beside each other all the way (the middle one ends in a point): the longest part where the ball
+        // touches all of them, a ball that hangs on a border not counted
+        if ring || !tips {
+            return Err(none());
         }
+        let good: Vec<bool> = found.iter().map(|f| f.1.as_ref().is_some_and(real)).collect();
+        let (mut from, mut to, mut k) = (0, 0, 0);
+        while k < n {
+            let end = (k..n).find(|&j| !good[j]).unwrap_or(n);
+            if end - k > to - from {
+                (from, to) = (k, end);
+            }
+            k = end + 1;
+        }
+        if to - from < 6 {
+            return Err(none());
+        }
+        // (its ends found between the last station and the next)
+        let edge = |inner: usize, outer: usize| {
+            let (tan, last) = (found[inner].0, found[inner].1?);
+            let (mut lo, mut hi, mut best) = (0.0, 1.0, None);
+            for _ in 0..24 {
+                let m = 0.5 * (lo + hi);
+                match touching(centers[inner] + (centers[outer] - centers[inner]) * m, tan, last.3).filter(real) {
+                    Some(b) => (lo, best) = (m, Some((tan, Some(b)))),
+                    None => hi = m,
+                }
+            }
+            best.filter(|_| lo > 1e-3)
+        };
+        let (first, last) = ((from > 0).then(|| edge(from, from - 1)).flatten(), (to < n).then(|| edge(to - 1, to)).flatten());
+        found = first.into_iter().chain(found[from..to].iter().copied()).chain(last).collect();
+    }
+    let n = found.len();
+    let mut sections = Vec::with_capacity(n);
+    let mut planes: Vec<[Option<Vec3>; 2]> = Vec::with_capacity(n);
+    let mut moved = Vec::with_capacity(n);
+    let mut proto = None;
+    let (mut rmin, mut rmax) = (f64::MAX, 0.0_f64);
+    for (_, ball) in found {
+        let (x, r, [fa, fb, fc], [ga, _, gc]) = ball.ok_or_else(none)?;
         if !outside(a, fa) && !outside(c, fc) {      // the radius range of the part that is kept
             rmin = rmin.min(r);
             rmax = rmax.max(r);
@@ -3172,14 +3233,14 @@ fn fillet_bridge_once(a: &NurbsSurface, b: &NurbsSurface, c: &NurbsSurface, side
     // the fit tolerance: given (Alias: the construction tolerance, 0.01 mm), else relative to the radius
     let tol = close_tol(if tol > 0.0 { tol } else { FILLET_TOL_PER_RADIUS * rmin });
     let samples: Vec<f64> = (0..=8).map(|i| i as f64 / 8.0).collect();
+    let arcs = points_across(&sections, &proto, &samples)?;
     let mut best = None;
     for spans in std::iter::successors(Some(1), |&m| Some(more_spans(m))).take_while(|&m| m <= max_spans) {
         let s = loft_sections(&sections, None, &proto, &tm, deg, spans)?;
         let mut dev: f64 = 0.0;
-        for (k, sec) in sections.iter().enumerate() {
-            let arc = NurbsCurve::new(proto.degree, proto.knots.clone(), sec.clone(), proto.weights.clone())?;
-            for &u in &samples {
-                dev = dev.max(s.point(u, tm[k]).distance(arc.point(u)));
+        for (arc, &v) in arcs.iter().zip(&tm) {
+            for (&u, &p) in samples.iter().zip(arc) {
+                dev = dev.max(s.point(u, v).distance(p));
             }
         }
         // (built once more: tangent to the walls as well, before the cut to their edges follows it)

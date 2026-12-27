@@ -40,12 +40,15 @@ def sworld(ob):
     return surface_tuple(ob, world=True)
 
 
-def replace_surface(ob, s_world):
-    """Store a new world-space surface in an existing cage (keeps transform and controls state)."""
+def replace_surface(ob, s_world, tell=True):
+    """Store a new world-space surface in an existing cage (keeps transform and controls state). tell=False: a new object that nothing is built
+    from (each look for what follows it goes through the whole file)."""
     from . import rebuild_display, to_local
     from .degree_ui import write_surface
     write_surface(ob, (*s_world[:6], to_local(ob, s_world[6]), s_world[7]))
     rebuild_display(ob)
+    if not tell:
+        return
     try:
         from .surftools import update_builds_using
         update_builds_using(ob.name)

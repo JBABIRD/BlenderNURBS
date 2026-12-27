@@ -294,11 +294,11 @@ def section_cvs(pa, pb, ea, eb, d, form, m, ka=None, kb=None):
     return [pa, a1, a2, b2, b1, pb]
 
 
-def _off_end(sc, B, c, pb, uv):
+def _off_end(sc, B, c, pb, uv, most=1e-3):
     """Is the contact only the nearest point of B's border, the ball not tangent there (the fillet runs past B)?"""
     n = np.array(sc.surface_eval(B, [uv])[1][0])
     e = (pb - c) / max(float(np.linalg.norm(pb - c)), 1e-300)
-    return float(np.linalg.norm(np.cross(e, n))) > 1e-3
+    return float(np.linalg.norm(np.cross(e, n))) > most
 
 
 def _grown(sc, B, length):
@@ -311,12 +311,52 @@ def _grown(sc, B, length):
     return B
 
 
+NO_BALL = "no fillet from this line to the second surface (try Flip Fillet)"
+BESIDE = "the fillet would run beside the second surface, not touching it (try Flip Fillet)"
+
+
+def touching_part(ok, n=31):
+    """The longest stretch (a, b) of 0 .. 1 where `ok(s)` holds, from `n` places and its ends found between them; None: nowhere."""
+    s, best = np.linspace(0.0, 1.0, n), None
+    good = [bool(ok(float(x))) for x in s]
+    i = 0
+    while i < n:
+        j = i
+        while j < n and good[j]:
+            j += 1
+        if j - i > 1 and (best is None or j - i > best[1] - best[0]):
+            best = i, j
+        i = j + 1
+    if best is None:
+        return None
+
+    def end(a, b):                              # (a holds, b does not)
+        for _ in range(30):
+            m = 0.5 * (a + b)
+            a, b = (m, b) if ok(m) else (a, m)
+        return a
+    i, j = best
+    return end(s[i], s[i - 1]) if i else 0.0, end(s[j - 1], s[j]) if j < n else 1.0
+
+
+def _short_note(a, b, length):
+    """What is said of a fillet that ends where the ball leaves the second surface; `length` in scene units."""
+    from .units import mm_per_unit
+    mm = mm_per_unit() * length
+    ends = [f"{x * mm:.3g} mm {w}" for x, w in ((a, "after its start"), (1.0 - b, "before its end")) if x * mm > 1e-3]
+    return "the ball leaves the second surface along the line: the fillet runs from " + " to ".join(ends) if len(ends) == 2 else \
+        "the ball leaves the second surface along the line: the fillet " + (("begins " if a > 1.0 - b else "ends ") + ends[0]) if ends else ""
+
+
 def symmetric_fillet_line(sc, A, uv_line, B, section="G2_CURVATURE", form=0.5, flip=False, stations=31,
-                          curvature="BOTH", rng=None, explicit=None):
+                          curvature="BOTH", rng=None, explicit=None, touch=False, notes=None, on=None):
     """The fillet along the tangent line uv_line on surface A, matching B. curvature: BOTH / SIDE1 / SIDE2
     (Alias' Curvature: which surfaces' curvature the G2 section takes). rng: (start, end) fractions of the
     line's length (Alias' Flow Control > Modify range). explicit: (length degree, section degree, max spans)
     (Alias' Explicit Control; the section degree at least 5, G3 7; Curvature matching only at degree 5).
+    touch (since 2026-12-27; histories without it keep their shape): where the line runs on past B, the fillet is built only along the part
+    from which the ball touches B (else it stuck to B's border and the fillet folded there); `notes` gets a line about it. on: the surface
+    the ball rolls on instead (B carried on).
     Returns (surface, contact uv polyline on B, uv polyline on A, (r min, r max))."""
     from .panelgap import _fit, _resample
     if rng is not None and (rng[0] > 0.0 or rng[1] < 1.0):
@@ -343,18 +383,41 @@ def symmetric_fillet_line(sc, A, uv_line, B, section="G2_CURVATURE", form=0.5, f
     plain = dv_sec is None or dv_sec == 5
     match_a = section == "G2_CURVATURE" and curvature in ("BOTH", "SIDE1") and plain
     match_b = section == "G2_CURVATURE" and curvature in ("BOTH", "SIDE2") and plain
-    balls = [_ball(sc, B, p, n, side, size) for p, n in zip(P, N)]
-    if any(q is not None and _off_end(sc, B, q[1], q[2], q[3]) for q in balls):
+    def onto_b(q):                              # (a ball of B carried on: its contact's place on B)
+        return None if q is None else (*q[:3], tuple(sc.surface_closest(B, tuple(map(float, q[2])))[:2]))
+    balls = [_ball(sc, on or B, p, n, side, size) for p, n in zip(P, N)]
+    leaves = any(q is None or _off_end(sc, on or B, q[1], q[2], q[3], 1e-2) for q in balls)
+    if on is not None:
+        balls = [onto_b(q) for q in balls]
+    elif any(q is not None and _off_end(sc, B, q[1], q[2], q[3]) for q in balls):
         # the line ends so near B's edge that the last contacts lie past it: the ball rolls on B carried on (on B
         # itself it stopped at the edge, not tangent, and the fillet folded at its end)
         big = _grown(sc, B, max(q[0] for q in balls if q is not None))
         if big is not None:
+            on = big
             grown = [_ball(sc, big, p, n, side, size) for p, n in zip(P, N)]
             if not any(q is None or _off_end(sc, big, q[1], q[2], q[3]) for q in grown):
-                balls = [(r, c, pb, tuple(sc.surface_closest(B, tuple(map(float, pb)))[:2])) for r, c, pb, _u in grown]
+                balls, leaves = [onto_b(q) for q in grown], False
+    if touch and leaves:
+        length = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+
+        def touches(s):
+            uv = tuple(float(np.interp(s * length[-1], length, uvc[:, i])) for i in (0, 1))
+            p, n = (np.array(x[0]) for x in sc.surface_eval(A, [uv]))
+            q = _ball(sc, on or B, p, n, side, size)
+            return q is not None and not _off_end(sc, on or B, q[1], q[2], q[3])
+        part = touching_part(touches, stations)
+        if part is None:
+            raise ValueError(NO_BALL)
+        if part[1] - part[0] < 1.0 - 1e-9:
+            if notes is not None:
+                notes.append(_short_note(*part, length[-1]))
+            return symmetric_fillet_line(sc, A, uvc, B, section, form, flip, stations, curvature, part, explicit, on=on)
+    if (touch or on is not None) and all(sc.surface_closest(B, tuple(map(float, q[2])))[2] > 1e-6 * size for q in balls if q is not None):
+        raise ValueError(BESIDE)                # (all of it on B carried on)
     for p, n, uva, res in zip(P, N, uvc, balls):
         if res is None:
-            raise ValueError("no fillet from this line to the second surface (try Flip Fillet)")
+            raise ValueError(NO_BALL)
         r, c, pb, ub = res
         ka = kb = None
         if match_a or match_b:
@@ -407,12 +470,38 @@ def run_build(sc, run, spec, more, loops):
             p, n = run.foot(run.at(s)[0], own=True)
             q = _ball(sc, None, p, n, side, size, near)
             if q is None:
-                raise ValueError("no fillet from this line to the second surface (try Flip Fillet)")
+                raise ValueError(NO_BALL)
             memo[key] = (p, *q)
         return memo[key]
-    probe = [ball(float(s))[1] for s in np.linspace(0.0, run.length, 4 * len(run.members) + 1)]
+
+    def touches(s):
+        try:
+            _p, _r, c, pb, _uv = ball(s)
+        except ValueError:
+            return False
+        e = (pb - c) / max(float(np.linalg.norm(pb - c)), 1e-300)
+        return float(np.linalg.norm(np.cross(e, near(c)[2]))) <= 1e-3
+    lo, hi, note = 0.0, run.length, ""
+    if spec.get("touch"):
+        probe = []
+        for s in np.linspace(0.0, run.length, 4 * len(run.members) + 1):
+            try:
+                probe.append(ball(float(s))[1])
+            except ValueError:
+                pass
+        if not probe:
+            raise ValueError(NO_BALL)
+    else:
+        probe = [ball(float(s))[1] for s in np.linspace(0.0, run.length, 4 * len(run.members) + 1)]
     B.grow(2.0 * max(probe))
     memo.clear()
+    if spec.get("touch"):
+        part = touching_part(lambda s: touches(s * run.length), max(31, 8 * len(run.members) + 1))
+        if part is None:
+            raise ValueError(NO_BALL)
+        lo, hi = part[0] * run.length, part[1] * run.length
+        note = _short_note(*part, run.length)
+        memo.clear()
 
     def row(s):
         p, rad, c, pb, (uvb, j) = ball(s)
@@ -430,15 +519,19 @@ def run_build(sc, run, spec, more, loops):
                     kb = normal_curvature(sc, B.S[j], B.onto(pb, j=j)[0][:2], (K - pb) / np.linalg.norm(K - pb))
         return np.array(section_poly(p, pb, c, rad, section, form, ka, kb, dv))
     rng = spec.get("range") or (0.0, 1.0)
-    sa, sb = (min(max(float(x), 0.0), 1.0) * run.length for x in rng)
-    n = len(row(0.5 * (sa + sb)))
-    ps = run.build(row, sa, sb, [bezier(range(n))], 1e-3 * min(probe), int(du), int(max_su), spec.get("surface_type") == "SINGLE")
+    sa, sb = (min(max(min(max(float(x), 0.0), 1.0) * run.length, lo), hi) for x in rng)
+    if spec.get("touch") and sb - sa <= 1e-6 * run.length:
+        raise ValueError(NO_BALL)
     eps = 1e-6 * (1.0 + run.length)
 
     def on_b(s):
         _p, _r, _c, pb, (_uv, j) = ball(s)
         key, d = B.onto(pb, j=j)
         return key, pb, d < eps
+    if spec.get("touch") and not any(on_b(float(s))[2] for s in np.linspace(sa, sb, 31)):
+        raise ValueError(BESIDE)
+    n = len(row(0.5 * (sa + sb)))
+    ps = run.build(row, sa, sb, [bezier(range(n))], 1e-3 * min(probe), int(du), int(max_su), spec.get("surface_type") == "SINGLE")
     la = run.lines(lambda s: (run.onto(ball(s)[0], own=True)[0], ball(s)[0], True), sa, sb)
     lb = run.lines(on_b, sa, sb)
     mids = []
@@ -452,7 +545,7 @@ def run_build(sc, run, spec, more, loops):
             q = min(mids, key=lambda x: float(np.linalg.norm(x - pts[len(pts) // 2])))
             away = sc.surface_closest(S[j], tuple(map(float, q)))[:2]
             cuts.setdefault(names[at + j], []).append((uv, tuple(away)))
-    return {"pieces": {(None if p.member is None else p.member.idx, 0): p.surface(range(n), n - 1) for p in ps}, "cuts": cuts,
+    return {"pieces": {(None if p.member is None else p.member.idx, 0): p.surface(range(n), n - 1) for p in ps}, "cuts": cuts, "note": note,
             "radii": (min(x[1] for x in memo.values()), max(x[1] for x in memo.values())), "dev": max(p.dev for p in ps)}
 
 
@@ -513,7 +606,7 @@ class SURFCORE_OT_symmetric_fillet_line(bpy.types.Operator):
 
     def _chain(self, context, run, others):
         """The fillet along a run of tangent lines [(curve, surface)] (or edges, chainrun.edge_runs) against the surfaces `others`."""
-        from . import remember_selection
+        from . import REPORT_KEY, remember_selection
         from .chainrun import base_spec, make, members, record_cuts, result
         from .surftools import contact_curves, trim_choice
         from . import sc
@@ -522,7 +615,7 @@ class SURFCORE_OT_symmetric_fillet_line(bpy.types.Operator):
         try:
             spec = base_spec("SYMFILLETLINE", run, others, n_a=n_a, section=self._section(), form=self.form, flip=self.flip,
                              curvature=self.curvature, range=list(rng) if rng else None, explicit=list(ex) if ex else None,
-                             surface_type=self.surface_type, chain_select=self.chain_select)
+                             surface_type=self.surface_type, chain_select=self.chain_select, touch=True)
             made, res = make(context, spec, [(k, "piece", 0, f"symfillet {run[0][1].name}") for k in members(spec, result(sc, spec))], self.bl_label)
         except (ValueError, ZeroDivisionError, np.linalg.LinAlgError) as e:
             self.report({'WARNING'}, f"Symmetric Fillet: {e}")
@@ -541,7 +634,9 @@ class SURFCORE_OT_symmetric_fillet_line(bpy.types.Operator):
         k = 1000.0 * context.scene.unit_settings.scale_length
         msg = f"Symmetric Fillet: {len(made)} surface(s), radius {res['radii'][0] * k:.4g} .. {res['radii'][1] * k:.4g} mm"
         self.report({'WARNING'} if missed else {'INFO'}, msg + (f"; not trimmed: {', '.join(missed)}" if missed else ""))
-        filletcheck.warn(self, made)
+        if res["note"]:
+            made[0][REPORT_KEY] = res["note"]
+        filletcheck.warn(self, made, res["note"])
         return {'FINISHED'}
 
     def _section(self):
@@ -557,7 +652,7 @@ class SURFCORE_OT_symmetric_fillet_line(bpy.types.Operator):
         return context.mode == 'OBJECT'
 
     def execute(self, context):
-        from . import create_cage, is_surface, rebuild_display, remember_selection, sc
+        from . import REPORT_KEY, create_cage, is_surface, rebuild_display, remember_selection, sc
         from .curves import is_sc_curve
         from .surfedit import COS_KEY, cos_uv, sworld, trim_with_uv
         from .trimedge import picked_with
@@ -618,11 +713,11 @@ class SURFCORE_OT_symmetric_fillet_line(bpy.types.Operator):
             return {'CANCELLED'}
         Bo = others[0]
         SA, SB = sworld(A), sworld(Bo)
-        uv = cos_uv(crv, A)
+        uv, notes = cos_uv(crv, A), []
         try:
             rng, ex = self._flow()
             F, uvb, uva, (r0, r1) = symmetric_fillet_line(sc, SA, uv, SB, self._section(), self.form, self.flip,
-                                                          curvature=self.curvature, rng=rng, explicit=ex)
+                                                          curvature=self.curvature, rng=rng, explicit=ex, touch=True, notes=notes)
         except (ValueError, ZeroDivisionError) as e:
             self.report({'WARNING'}, f"Symmetric Fillet: {e}")
             return {'CANCELLED'}
@@ -633,7 +728,9 @@ class SURFCORE_OT_symmetric_fillet_line(bpy.types.Operator):
         ob[BUILD_KEY] = json.dumps({"tool": "SYMFILLETLINE", "curves": [crv.name], "surfaces": [A.name, Bo.name],
                                     "section": self._section(), "form": self.form, "flip": self.flip,
                                     "curvature": self.curvature, "range": list(rng) if rng else None,
-                                    "explicit": list(ex) if ex else None, "own_uv": True})
+                                    "explicit": list(ex) if ex else None, "own_uv": True, "touch": True})
+        if notes:
+            ob[REPORT_KEY] = notes[0]
         from .surftools import contact_curves, record_retrim, trim_choice
         trim = trim_choice(self)
         if trim == "COS":
@@ -651,7 +748,7 @@ class SURFCORE_OT_symmetric_fillet_line(bpy.types.Operator):
         remember_selection(context.view_layer)
         k = 1000.0 * context.scene.unit_settings.scale_length
         self.report({'INFO'}, f"Symmetric Fillet: radius {r0 * k:.4g} .. {r1 * k:.4g} mm")
-        filletcheck.warn(self, [ob])
+        filletcheck.warn(self, [ob], "; ".join(notes))
         return {'FINISHED'}
 
 

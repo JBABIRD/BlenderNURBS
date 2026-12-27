@@ -298,6 +298,56 @@ def _joint(sc, pieces, ins, sides, a, b, tangent, keep):
             keep("angle", an, p)
 
 
+def fold(S, sc=None):
+    """A point where the surface S folds (its normal turns over from one place to the next, however close they are), or None."""
+    if sc is None:
+        from . import sc
+    P = np.asarray(S[6], dtype=np.float64)
+    if not np.isfinite(P).all():
+        return [0.0, 0.0, 0.0]
+    size = float(np.linalg.norm(np.ptp(P, axis=0)))
+
+    def places(kn, d, least):
+        ks = sorted({float(x) for x in kn[d:len(kn) - d]})
+        n = max(4, math.ceil(least / max(len(ks) - 1, 1)))
+        out = [a + (b - a) * i / n for a, b in zip(ks, ks[1:]) for i in range(n)] + [ks[-1]]
+        e = 1e-4 * (ks[-1] - ks[0])                                  # (an edge may be a point: just beside it)
+        return [out[0] + e] + out[1:-1] + [out[-1] - e]
+
+    def look(us, vs):
+        """The pairs of neighbours whose normals are more than a right angle apart."""
+        p, n = (np.asarray(x, dtype=np.float64).reshape(len(us), len(vs), 3) for x in sc.surface_eval(S, [(u, v) for u in us for v in vs]))
+        out = []
+        for (i, j), axis in (((1, 0), 0), ((0, 1), 1)):
+            a, b = n[:len(us) - i, :len(vs) - j], n[i:, j:]
+            far = np.linalg.norm(p[i:, j:] - p[:len(us) - i, :len(vs) - j], axis=2) > 1e-9 * size
+            for k, m in np.argwhere(((a * b).sum(axis=2) < 0.0) & far):
+                out.append((axis, us[k], us[k + i], vs[m], vs[m + j], p[k, m]))
+        return out
+    for axis, u0, u1, v0, v1, _p in look(places(S[2], S[0], 24), places(S[3], S[1], 8))[:24]:
+        for _finer in range(3):                                      # (a tight turn comes apart when looked at closely)
+            found = [f for f in (look(np.linspace(u0, u1, 9), [v0]) if axis == 0 else look([u0], np.linspace(v0, v1, 9))) if f[0] == axis]
+            if not found:
+                break
+            _a, u0, u1, v0, v1, q = found[0]
+        else:
+            return [float(x) for x in q]
+    return None
+
+
+def turns_back(S, sc=None):
+    """Does the surface S fold, or run back over itself in a tight turn (a normal more than 120 degrees from the one in its middle)? For patches
+    that fill a hole; a fillet may turn as far as that."""
+    if sc is None:
+        from . import sc
+    if fold(S, sc):
+        return True
+    us, vs = (np.linspace(k[d], k[-d - 1], 61) for k, d in ((S[2], S[0]), (S[3], S[1])))
+    us, vs = (np.clip(x, x[0] + 1e-3 * (x[-1] - x[0]), x[-1] - 1e-3 * (x[-1] - x[0])) for x in (us, vs))
+    N = np.asarray(sc.surface_eval(S, [(float(u), float(v)) for u in us for v in vs])[1], dtype=np.float64)
+    return bool((N @ N[len(N) // 2]).min() < -0.5)
+
+
 # ------------------------------------------------------------------------------------------------ where it is not whole
 
 def _outside(sc, S, loops, u, v, q):
@@ -566,7 +616,9 @@ def _measured(ob, mine=()):
     for k in _KINDS:
         if k.endswith("gap"):
             r[k + "_mm"] = r[k] * mm
-    r["ok"] = not any(_over(r, k, tol[0], tol[1]) for k in _KINDS)
+    folds = [(i, q) for i, q in ((i, fold(S)) for i, S in enumerate(pieces)) if q]
+    r["fold"] = folds[0] if folds else None
+    r["ok"] = not any(_over(r, k, tol[0], tol[1]) for k in _KINDS) and not folds
     r.update(pieces=[o.name for o in obs], tangent=tangent, tolerance=[tol[0] * mm, tol[1]], state=state)
     text = json.dumps(r)
     for o in obs:
@@ -581,7 +633,7 @@ def _over(r, kind, position, angle):
 def numbers(ob):
     """What a script reads: the numbers of the fillet the surface `ob` belongs to (all its surfaces hold the same), None for other
     objects. `measure`'s dictionary with "gap_mm", "joint_gap_mm", "seam_gap_mm", "pieces" (the names the piece numbers count), "tolerance"
-    [mm, degrees] and "ok"; Surface Fillet and Round: "untouched" (names of picked surfaces it does not touch) and "open" ({"round",
+    [mm, degrees], "fold" ([piece, point] where a surface folds, else None) and "ok"; Surface Fillet and Round: "untouched" (names of picked surfaces it does not touch) and "open" ({"round",
     "places", "short": [[name, mm, point]]}: where it stops although the ball could roll on were these surfaces that much longer).
     Measured again when the fillet, its inputs or the tolerances are others than then."""
     return _measured(ob)
@@ -604,7 +656,10 @@ def text_of(r):
         who = r[k + "_piece"]
         who = " / ".join(r["pieces"][i] for i in who) if isinstance(who, list) else r["pieces"][who] if many else ""
         return "at (" + ", ".join(f"{c * mm:.4g}" for c in r[k + "_at"]) + ") mm" + (f" on {who}" if who else "")
-    out = []
+    out, over = [], []
+    if r.get("fold"):
+        i, q = r["fold"]
+        out.append("the surface folds at (" + ", ".join(f"{c * mm:.4g}" for c in q) + ") mm" + (f" on {r['pieces'][i]}" if many else ""))
     for pre, what in (("", "off its surfaces: "), ("joint_", "between its surfaces: "), ("seam_", "where its ends meet: ")):
         bad = []
         if _over(r, pre + "gap", tp / mm, ta):
@@ -612,8 +667,8 @@ def text_of(r):
         if _over(r, pre + "angle", tp / mm, ta):
             bad.append(f"tangent {r[pre + 'angle']:.3g}\u00b0 {where(pre + 'angle')}")
         if bad:
-            out.append(what + ", ".join(bad))
-    return "; ".join(out) + f" (tolerance {tp:.3g} mm, {ta:.3g}\u00b0)"
+            over.append(what + ", ".join(bad))
+    return "; ".join(out + ["; ".join(over) + f" (tolerance {tp:.3g} mm, {ta:.3g}\u00b0)"] * bool(over))
 
 
 def check(obs):
