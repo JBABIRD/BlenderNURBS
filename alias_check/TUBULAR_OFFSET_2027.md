@@ -183,3 +183,23 @@ Flat plate 100 x 100, rail x 50, radius 10, Tangent / Normal Offset 0 / 0, 3 / 0
 - Tube: Flip does nothing at all, the CVs are the same.
 - Surfcore's grooves: all 8 sections within 0.0163 mm (0.0066 to 0.0163, the same with and without Flip: the few hundredths by which Alias carries the arc past the surface).
   Its flipped tube had the seam on the other side: since 2026-12-27 Flip is given for a groove only; older histories keep their tube.
+
+## Curved plates with trims (Alias 2027.1 over the API, 2026-12-27, `tubular_trim_2027.json`)
+
+Two curved plates (cubic with 3 x 2 uneven spans, degree 5 x 2), rails projected onto them (a curve on surface can be made over the API: AlContact.create_free_curve
+counts curves from 1, and AlProjectParams.project_normal is on by default), radius 8 and 12, Tube and Groove, all Trim Types. 17 results, 8 of them kept in the file.
+
+- **Tangent Offset and Normal Offset are factors of the radius**, not lengths: 0.3 and 0.2 at radius 8 move the axis by 2.4 and 1.6 mm (9 places along the rail within
+  0.0006); the sliders of the control window run from -1 to 1. (The runs above had a radius of 1 cm, where both are the same.) Surfcore's are lengths.
+- **How far the surface runs past the rail's ends** (the same with every Trim Type): nothing at an end inside the surface, nothing for a free curve or a closed one. At an
+  edge of the surface, or an edge of its trim, as far as both contact lines need to leave the surface there, plus 0.5 % of the length (rail and those stretches):
+  4.21 / 2.05 mm, 7.74 / 7.77 mm where 0.5 % is 1.02 and 1.04.
+- Past the end the axis is the straight tangent, while its direction and the normal go on turning evenly (within 0.02 degrees); the joints are knots of the surface.
+- Contact lines: where the circle meets the surface, within 0.0025 mm (0.005 on the second plate). They end at the surface's edge, at its trim edge, or at the section of the rail's end.
+- Automatic with a rail that ends inside: the plate is not cut, the two lines are only drawn. (Surfcore draws nothing then and says so.)
+
+Surfcore, largest distance before / now in mm: surface 3.37 / 0.016, 3.37 / 0.108, 4.31 / 0.127, 0.73 / 0.007, 0.73 / 0.009, 7.30 / 0.149, 7.31 / 0.031, trim edge 0.042 now;
+contact lines (as polylines, which trims follow) 0.036 / 0.015, 0.038 / 0.016, 0.058 / 0.012, 0.012 (2 mm too long) / 0.009, 0.142 / 0.015, 0.150 / 0.024, trim edge 0.003 now.
+What is left on grooves (0.1 mm) lies at their long edges, past the surface: Alias' V range is not symmetric on a curved plate (0.04158 .. 0.95752, with offsets
+0.05215 .. 0.95427). Tried without success: the parameters where the arc meets the plate (lowest, highest, mean, first, middle, last section), on 4 grooves. Alias takes 14 to 26 spans along, unevenly halved, Surfcore 9 to 34 even ones.
+History key "ends": "ALIAS2027" ("face": the outline of a trimmed surface's part); without it the old ends. Not changed: Chain Select (ends as before), not recorded.

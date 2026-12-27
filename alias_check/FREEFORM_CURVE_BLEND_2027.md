@@ -51,7 +51,7 @@ Results (always 1 span, non-rational):
   tangent so that the blend's third derivative has NO normal part (it is not matched to the curve's: dk/ds at
   the ends is -2.6e-5 against the curve's -4.9e-4 and 0 against 4.7e-4).
 
-Not measured here (Connect, Planar, space curves: below): Flip, Rebuild, multi-span inputs (where "0.5" lies), 3D (non-planar)
+Not measured here (Connect, Planar, space curves, Flip, multi-span inputs: below): Rebuild, 3D (non-planar)
 inputs, Form Factor with parallel tangents, unlocked Shape controls with different values, dragging the blend
 points. The test objects were deleted, the camera restored, and every option was set back to its default.
 
@@ -63,3 +63,17 @@ points. The test objects were deleted, the camera restored, and every option was
 - Five of ten cases exact. In the others Alias takes unequal handles for G1 / G1: 18.269 and 8.223 mm where the arc's handle is 19.553 (16 pairs of
   lines, twisted ones too, follow the arc; lines with the same tangents as the curves give 19.23 and 7.26). It depends on the curves, not only
   on ends and tangents; rule not found.
+
+## Lines in space, uneven spans, flips (2026-12-27, freeform_curve_blend_lines_2027.json, 42 blends)
+
+- 33 pairs of lines, G1 / G1. 22 follow the arc's handle L (Surfcore within 0.00002 mm). A curve whose tangent points away from the other point (more than 90 degrees
+  from the chord) is left the other way, and theta is then measured between the turned tangents.
+- **The 11 others are one and the same pair, turned in space** (angles to the chord 63.1 and 34.8 degrees, chord 56.58): lying with the chord along X Alias builds the arc's
+  handles (19.55 / 19.55), turned otherwise 20.45 / 6.03, 17.55 / 8.94, 18.75 / 7.74, 19.23 / 7.26, 20.70 / 5.78 ... or again the arc. Longer or shorter lines, half the size and a
+  half turn about Z change nothing. So Alias' result depends on how the model lies in space; ha + hb stays at 26.486 to 26.497. That explains the five open cases above: no rule in
+  terms of the two curves can give them. Surfcore keeps the arc, which is what Alias builds in the other positions.
+- "0.5" is the middle of the whole parameter range, also with uneven spans (degree 3 with 0 / .2 / .65 / 1, degree 2 with 0 / 1.5 / 2.75 / 5): nine blends exact (0.00003 mm):
+  G1 / G1, G2 / G2, G3 / G1, sides changed over, Shape 1.05 / 1.8 unlocked, G3 with Shape 1.8.
+- **Flip** turns the side's direction only; the handles keep the length they have without it. One side flipped: Surfcore was 10.3 mm off, now exact (link key "flip_rule";
+  older blends keep theirs). Measured with G1 / G1. The flips stay pressed for the next blend in Alias.
+- Rebuild is greyed for all of these. Not measured: one flipped side with G2 / G3, Form Factor with a flip, the control window's Reset (it asks for a confirmation).

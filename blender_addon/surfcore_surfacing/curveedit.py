@@ -3913,6 +3913,8 @@ class SURFCORE_OT_curve_fillet(_Edit, bpy.types.Operator):
     history: BoolProperty(name="Create History", default=True,
                           description="The fillet follows when one of the two curves changes (Alias default); with Trim the "
                                       "curves are trimmed again")
+    space_rule: StringProperty(default="ALIAS2027", options={'HIDDEN', 'SKIP_SAVE'})        # (curves in space; "": v0.486.0 and older)
+    META_KEEP = ("space_rule",)
     sc_view: VIEW_PROP
 
     OPTIONS = ("section", "form", "curvature_side", "construction", "chord", "specify", "radius", "size", "offset", "arc_range")
@@ -3944,7 +3946,7 @@ class SURFCORE_OT_curve_fillet(_Edit, bpy.types.Operator):
         a, b = world(cs[0]), world(cs[1])
         nrm = _plane_normal((1, [], list(a[2]) + list(b[2]), None), context, self)
         near = fillet_near(cs, (a, b))
-        opts = {"rule": "ALIAS2027", **{k: getattr(self, k) for k in self.OPTIONS}}
+        opts = {"rule": "ALIAS2027", **({"space": "ALIAS2027"} if self.space_rule else {}), **{k: getattr(self, k) for k in self.OPTIONS}}
         lo, hi = self.DEGREES.get(self.section, (5, 5))
         opts["degree"] = min(max(self.degree, lo), hi) if self.explicit else 5
         try:

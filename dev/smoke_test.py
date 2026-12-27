@@ -30939,6 +30939,106 @@ def t_tubular_offset_flip():
           and abs(q[1]) < 0.5 and abs(moved[0] - z0) < 1e-3 and moved[1:] == (True, True), (out, moved))
 
 
+def t_tubular_offset_ends_alias():
+    """Tubular Offset on curved plates against Alias 2027.1 (alias_check/tubular_trim_2027.json, 2026-12-27): rails that cross the
+    plate askew, that end inside it and on a trim edge; Tube and Groove, offsets, all Trim Types. How far the tube runs past the rail's ends (nothing
+    inside, at an edge until both contact lines have left it and 0.5 % more), Alias' surface and contact lines from ours, in mm."""
+    folder = os.environ.get("SC_TREE") or os.path.join(os.path.expanduser("~"), "Documents", "surfcore")
+    with open(os.path.join(folder, "alias_check", "tubular_trim_2027.json"), encoding="utf-8") as fh:
+        data = json.load(fh)
+    se = sys.modules[M + ".surfedit"]
+    full = lambda d, ks: [ks[0]] + list(ks) + [ks[-1]]
+    made, res, cut, old = [], [], None, None
+
+    def line(c, n):
+        """A recorded curve on surface as (u, v) points."""
+        d, _t, kn, P = c
+        w = (d, [kn[0]] * (d + 1) + list(kn[1:-1]) + [kn[-1]] * (d + 1), [(p[0], p[1], 0.0) for p in P], None)
+        return [tuple(map(float, sc.curve_eval(w, float(t), 0)[0][:2])) for t in np.linspace(kn[0], kn[-1], n)]
+
+    def beside(q, W):
+        """The largest distance of the points q from the polyline W."""
+        a, d = W[:-1], np.diff(W, axis=0)
+        t = [np.clip(((x - a) * d).sum(1) / np.maximum((d * d).sum(1), 1e-300), 0, 1) for x in q]
+        return max(float(np.linalg.norm(a + s[:, None] * d - x, axis=1).min()) for x, s in zip(q, t))
+    try:
+        for i, c in enumerate(data["cases"]):
+            du, dv, ku, kv, P = data["plates"][c["plate"]]
+            S = (du, dv, ku, kv, len(P), len(P[0]), [tuple(x * k for x in q) for r in P for q in r], None)
+            so = root.create_cage(f"SMOKE_tubend{i}", S, [ctx.collection])
+            made.append(so)
+            if c["rail"] == "t1j":
+                so["sc_trim"] = cut
+            root.rebuild_display(so)
+            uv = line(data["rails"][c["rail"]], 201)
+            rail = se._make_cos(ctx, f"SMOKE_tubendr{i}", sc.surface_eval(S, uv)[0], uv, so)
+            made.append(rail)
+            ctx.view_layer.update()
+            seen = {o.name for o in bpy.data.objects}
+            pick([rail])
+            r = bpy.ops.surfcore.tube('EXEC_DEFAULT', surface=c["kind"], radius=c["radius"] * k, tangent_offset=c["toff"] * k, normal_offset=c["noff"] * k,
+                                      trim_type=c["trim"])
+            new = [o for o in bpy.data.objects if o.name not in seen and not o.get("sc_display")]
+            made += new
+            if i == 1:
+                cut = so["sc_trim"]
+            T = next((st.surface_world(o.name) for o in new if "sc_surface" in o), None)
+            if r != {'FINISHED'} or T is None:
+                res.append((i, str(r)))
+                continue
+            (a, b), au, av, Q = c["surface"]
+            A = (a, b, full(a, au), full(b, av), len(au) - a + 1, len(av) - b + 1, [tuple(x * k for x in q) for q in Q], None)
+            grid = lambda F: np.array(sc.surface_eval(F, [(float(x), float(y)) for x in np.linspace(F[2][0], F[2][-1], 31) for y in np.linspace(F[3][0], F[3][-1], 13)])[0])
+            far = lambda F, H: max(sc.surface_closest(H, tuple(map(float, q)))[2] for q in grid(F)) / k
+            L = [np.array(sc.surface_eval(S, line(q, 61))[0]) for q in c["contacts"]]
+            if c["trim"] == "COS":
+                W = [np.array(sc.surface_eval(S, [tuple(p) for p in json.loads(o["sc_cos"])["uv"]])[0]) for o in new if "sc_cos" in o]
+            else:
+                W = [np.array(sc.surface_eval(S, [tuple(p) for p in lp + lp[:1]])[0]) for lp in (json.loads(so["sc_trim"])["loops"] if "sc_trim" in so else [])]
+            off = [min(beside(q, w) for w in W) / k for q in L] if W else []
+            res.append((i, round(far(A, T), 4), round(far(T, A), 4), [round(x, 4) for x in off], len(W)))
+            if i == 0:                          # an older history keeps its ends
+                pick([rail])
+                seen = {o.name for o in bpy.data.objects}
+                bpy.ops.surfcore.tube('EXEC_DEFAULT', surface="TUBE", radius=8 * k, trim_type="OFF", end_rule="")
+                new = [o for o in bpy.data.objects if o.name not in seen and not o.get("sc_display")]
+                made += new
+                old = far(A, st.surface_world(new[0].name)), "ends" in json.loads(new[0]["sc_build"])
+                was = np.array(st.surface_world(new[0].name)[6])
+                st.update_builds_using(rail.name)
+                old += (float(np.abs(np.array(st.surface_world(new[0].name)[6]) - was).max()) / k,)
+        # a closed rail: the tube meets itself at its ends
+        uv = [(1.0 + 0.4 * math.cos(t), 1.4 + 0.5 * math.sin(t)) for t in np.linspace(0.0, 2.0 * math.pi, 121)]
+        P = data["plates"]["t1"][4]
+        S = (3, 3, *data["plates"]["t1"][2:4], len(P), len(P[0]), [tuple(x * k for x in q) for r in P for q in r], None)
+        so = root.create_cage("SMOKE_tubendc", S, [ctx.collection])
+        root.rebuild_display(so)
+        rail = se._make_cos(ctx, "SMOKE_tubendcr", sc.surface_eval(S, uv)[0], uv, so)
+        made += [so, rail]
+        ctx.view_layer.update()
+        seen = {o.name for o in bpy.data.objects}
+        pick([rail])
+        bpy.ops.surfcore.tube('EXEC_DEFAULT', surface="TUBE", radius=8 * k)
+        new = [o for o in bpy.data.objects if o.name not in seen and not o.get("sc_display")]
+        made += new
+        T = next(st.surface_world(o.name) for o in new if "sc_surface" in o)
+        G = np.array(T[6]).reshape(T[4], T[5], 3) / k
+        ring = float(np.abs(G[0] - G[-1]).max())
+        check("Tubular Offset as Alias 2027.1 on curved plates: the tube and the groove within 0.15 mm, ends included (up to 7.3 mm before)",
+              len(res) == 8 and all(len(x) == 5 and max(x[1:3]) < 0.15 for x in res), res)
+        check("Tubular Offset as Alias 2027.1 on curved plates: Tubes within 0.045 mm", all(len(x) == 5 and max(x[1:3]) < 0.045 for x in res if x[0] in (0, 3, 6, 7)), res)
+        check("Tubular Offset as Alias 2027.1 on curved plates: contact lines and trim edges within 0.03 mm, they end at the plate's edge, the rail's end and "
+              "the trim edge (up to 2 mm before)", all(len(x) == 5 and (x[0] == 4 or len(x[3]) == 2 and max(x[3]) < 0.03) for x in res), res)
+        check("Tubular Offset round a closed curve: the tube does not run on past its start", ring < 0.3, ring)
+        check("Tubular Offset: older histories keep their ends", old is not None and old[0] > 2.0 and not old[1] and old[2] < 1e-6, old)
+    finally:
+        for o in made:
+            if o.name in bpy.data.objects:
+                for ch in list(o.children):
+                    bpy.data.objects.remove(ch)
+                bpy.data.objects.remove(o)
+
+
 def t_tubular_offset_flip_alias():
     """Tubular Offset's Flip against Alias 2027.1 (alias_check/tubular_flip_2027.json: the section's CVs on a flat plate, radius 10, with and without Tangent and Normal
     Offset): a groove is turned, its offsets stay; a tube is the same with it (until 2026-12-27 Surfcore's had its seam on the other side)."""
@@ -52782,6 +52882,110 @@ def t_curve_fillet_2027():
             bpy.data.objects.remove(o)
 
 
+def t_project_curved_alias():
+    """Project on curved plates (uneven spans, degree 5 x 2) as Alias 2027.1 (alias_check/project_curved_2027.json, 2026-12-27): along Z, along
+    an oblique vector and along the normals; Match Original every CV, curves on surface as lines, in mm."""
+    folder = os.environ.get("SC_TREE") or os.path.join(os.path.expanduser("~"), "Documents", "surfcore")
+    with open(os.path.join(folder, "alias_check", "project_curved_2027.json"), encoding="utf-8") as fh:
+        data = json.load(fh)
+    made, match, fit, lines = [], [], [], []
+    how = lambda d: dict(direction="NORMAL") if d == "NORMAL" else dict(direction="VIEW", sc_view=tuple(-x for x in d))
+
+    def beside(q, W):
+        a, d = W[:-1], np.diff(W, axis=0)
+        return max(float(np.linalg.norm(a + np.clip(((x - a) * d).sum(1) / np.maximum((d * d).sum(1), 1e-300), 0, 1)[:, None] * d - x, axis=1).min()) for x in q)
+    try:
+        so, S = {}, {}
+        for n, (du, dv, ku, kv, P) in data["plates"].items():
+            S[n] = (du, dv, ku, kv, len(P), len(P[0]), [tuple(x * k for x in q) for r in P for q in r], None)
+            so[n] = root.create_cage("SMOKE_pjc" + n, S[n], [ctx.collection])
+            root.rebuild_display(so[n])
+        cs = {n: ce.new_curve(ctx, "SMOKE_pjcc" + n, (d, kn, [tuple(x * k for x in q) for q in P], None)) for n, (d, kn, P) in data["curves"].items()}
+        made += [*so.values(), *cs.values()]
+        ctx.view_layer.update()
+
+        def run(c, **kw):
+            seen = {o.name for o in bpy.data.objects}
+            pick([so[c["plate"]], cs[c["curve"]]])
+            bpy.ops.surfcore.project('EXEC_DEFAULT', **how(c["direction"]), **kw)
+            new = [o for o in bpy.data.objects if o.name not in seen and not o.get("sc_display")]
+            made.extend(new)
+            return new
+        for c in data["fits"]:
+            new = run(c, create="CURVES", curve_method=c["method"], **({"degree": c["degree"], "spans": c["spans"]} if c["method"] == "FIT" else {}))
+            d, kn, Q = c["result"]
+            g = ce.world(new[0]) if len(new) == 1 else (0, [], [(0.0, 0.0, 0.0)], None)
+            P, Q = np.array(g[2]) / k, np.array(Q)
+            if c["method"] == "MATCH":
+                match.append(round(min(float(np.abs(x - Q).max()) for x in (P, P[::-1])), 5) if P.shape == Q.shape and g[0] == d else 1e9)
+            elif c["direction"] != "NORMAL":
+                w = (d, [kn[0]] + kn + [kn[-1]], [tuple(q) for q in Q], None)
+                at = lambda x, n: np.array([sc.curve_eval(x, float(t), 0)[0] for t in np.linspace(x[1][0], x[1][-1], n)])
+                fit.append(round(beside(at(w, 101), at(g, 1601) / k), 4) if P.shape == Q.shape and g[0] == d else 1e9)
+        for c in data["cos"]:
+            new = run(c)
+            d, _t, kn, P = c["result"]
+            w = (d, [kn[0]] * (d + 1) + kn[1:-1] + [kn[-1]] * (d + 1), [(p[0], p[1], 0.0) for p in P], None)
+            A = np.array(sc.surface_eval(S[c["plate"]], [tuple(map(float, sc.curve_eval(w, float(t), 0)[0][:2])) for t in np.linspace(kn[0], kn[-1], 201)])[0]) / k
+            W = np.array(sc.surface_eval(S[c["plate"]], [tuple(p) for p in json.loads(new[0]["sc_cos"])["uv"]])[0]) / k
+            if c["direction"] != "NORMAL":
+                lines.append((len(new), round(beside(A, W), 4)))
+            else:                               # (Alias is beside the feet of the normals here, by up to 1.8 mm)
+                q = [sc.curve_eval(ce.world(cs[c["curve"]]), t, 0)[0] for t in (0.3, 0.5, 0.7)]
+                F = np.array(sc.surface_eval(S[c["plate"]], [tuple(map(float, sc.surface_closest(S[c["plate"]], tuple(x))[:2])) for x in q])[0]) / k
+                lines.append((len(new), round(beside(F, W), 4)))
+        check("Project, Match Original on curved plates: five curves (along Z, a vector and the normals) with Alias 2027.1's CVs", len(match) == 5 and max(match) < 1e-4, match)
+        check("Project, Curve Fit on curved plates: four curves within 0.12 mm of Alias 2027.1's, the same degree and spans", len(fit) == 4 and max(fit) < 0.12, fit)
+        check("Project on curved plates: curves on surface within 0.015 mm of Alias 2027.1's; along the normals through the exact feet",
+              len(lines) == 6 and all(n == 1 and e < 0.015 for n, e in lines), lines)
+    finally:
+        for o in made:
+            if o.name in bpy.data.objects:
+                for ch in list(o.children):
+                    bpy.data.objects.remove(ch)
+                bpy.data.objects.remove(o)
+
+
+def t_curve_fillet_space():
+    """Curve Fillet on uneven, rational and tilted curves and on curves that do not lie in one plane, against Alias 2027.1
+    (alias_check/curve_fillet_space_2027.json, 2026-12-27): the largest distance of Alias' CVs from ours, in mm."""
+    folder = os.environ.get("SC_TREE") or os.path.join(os.path.expanduser("~"), "Documents", "surfcore")
+    with open(os.path.join(folder, "alias_check", "curve_fillet_space_2027.json"), encoding="utf-8") as fh:
+        data = json.load(fh)
+    made, new, flat, space, arc, old = {}, [], [], [], [], []
+    try:
+        for n, pr in data["pairs"].items():
+            made[n] = [ce.new_curve(ctx, f"SMOKE_cfs_{n}{i}", (d, kn, [tuple(c * k for c in p) for p in P], w)) for i, (d, kn, P, w) in enumerate((pr["a"], pr["b"]))]
+        for i, case in enumerate(data["cases"]):
+            two, W = made[case["pair"]], np.array(case["cvs"])
+            for rule in ("ALIAS2027", ""):
+                if rule == "" and (case["pair"], case["options"]) != ("d1", {}):
+                    continue
+                seen = {x.name for x in bpy.data.objects}
+                pick(two[::-1] if case.get("reversed") else two, {o.name: tuple(c * k for c in p) for o, p in zip(two, data["pairs"][case["pair"]]["pick"])})
+                r = bpy.ops.surfcore.curve_fillet('EXEC_DEFAULT', sc_view=(0.0, 0.0, 1.0), space_rule=rule, **case["options"])
+                st._pick_where.clear()
+                nn = [x for x in bpy.data.objects if x.name not in seen and "sc_curve" in x]
+                new += nn
+                P = np.array(ce.world(nn[0])[2]) / k if r == {'FINISHED'} and len(nn) == 1 else np.zeros((0, 3))
+                e = min(float(np.abs(P - Q).max()) for Q in (W, W[::-1])) if P.shape == W.shape else 1e9
+                if rule == "":
+                    old.append((e, "space" in json.loads(nn[0]["sc_build"])))
+                else:
+                    (flat if case["pair"] in ("c1", "c2", "c3", "c4", "d2", "d3") else arc if case["options"].get("section") == "ARC" else space).append((round(e, 5), case["pair"], case["options"]))
+        check("Curve Fillet as Alias 2027.1: 20 fillets of uneven, rational and tilted curves in a plane, both orders of the picks, every CV within 0.005 mm",
+              len(flat) == 20 and max(flat, key=lambda x: x[0])[0] < 0.005, max(flat, key=lambda x: x[0]))
+        check("Curve Fillet as Alias 2027.1: 27 fillets of curves that do not lie in one plane, every CV within 0.1 mm, 17 of them within 0.005 (up to 5.6 mm before)",
+              len(space) == 27 and max(x[0] for x in space) < 0.1 and sum(x[0] < 0.005 for x in space) >= 17, sorted(space, key=lambda x: -x[0])[:11])
+        check("Curve Fillet: histories without the rule for curves in space keep their shape (1.7 mm from Alias')", len(old) == 1 and 1.0 < old[0][0] < 2.5 and not old[0][1], old)
+        print("Curve Fillet in space, G2 Curvature/Arc (rule not known):", arc)
+    finally:
+        for o in new + [o for two in made.values() for o in two]:
+            for ch in list(o.children):
+                bpy.data.objects.remove(ch)
+            bpy.data.objects.remove(o)
+
+
 def t_curve_trim_alias():
     """Curve & COS Trim as Alias 2027.1 (alias_check/CURVE_TRIM_2027.md): the picked part up to the crossing, a new
     curve "trim_curve" (Keep Originals), its CVs those of a plain split at the crossing (Alias' numbers)."""
@@ -53506,6 +53710,56 @@ def t_freeform_curve_blend_space_2027():
         for n in made + [a.name, b.name]:
             o = bpy.data.objects.get(n)
             if o is not None:
+                bpy.data.objects.remove(o)
+
+
+def t_freeform_curve_blend_lines_2027():
+    """Freeform Curve Blend against Alias 2027.1 (alias_check/freeform_curve_blend_lines_2027.json, 2026-12-27): 22 pairs of lines in space, and
+    two curves with uneven spans: G1 to G3, Flip 1, Flip 2, Shape 1.05 / 1.8 unlocked, side 1 and 2 changed over."""
+    folder = os.environ.get("SC_TREE") or os.path.join(os.path.expanduser("~"), "Documents", "surfcore")
+    with open(os.path.join(folder, "alias_check", "freeform_curve_blend_lines_2027.json"), encoding="utf-8") as fh:
+        data = json.load(fh)
+    made = []
+
+    def run(a, b, **kw):
+        seen = {o.name for o in bpy.data.objects}
+        bpy.ops.surfcore.ffblend_click('EXEC_DEFAULT', a=a.name, b=b.name, fa=0.5, fb=0.5, **kw)
+        new = [o for o in bpy.data.objects if o.name not in seen]
+        made.extend(o.name for o in new)
+        flat = list(next(o for o in new if root.BLEND_KEY in o)[root.CV_KEY])
+        return np.array(root.to_world(next(o for o in new if root.BLEND_KEY in o), [tuple(flat[i:i + 3]) for i in range(0, len(flat), 3)])) / k
+
+    def off(P, W):
+        return round(float(np.abs(P - np.array(W)).max()), 6) if P.shape == np.array(W).shape else 1e9
+    try:
+        lines, uneven = [], []
+        for c in (c for c in data["lines"] if c["arc"]):
+            ob = [mk("SMOKE_ffl", [tuple(x + s * 15 * t for x, t in zip(p, d)) for s in (-1, 1)], 1) for p, d in ((c["p"], c["ta"]), (c["q"], c["tb"]))]
+            made.extend(o.name for o in ob)
+            lines.append(off(run(*ob), c["cvs"]))
+        ob = {}
+        for n in "ab":
+            d, kn, P = data[n]
+            ob[n] = ce.new_curve(ctx, "SMOKE_ffu_" + n, (d, [float(x) for x in kn], [tuple(x * k for x in p) for p in P], None))
+            made.append(ob[n].name)
+        ctx.view_layer.update()
+        for c in data["uneven"]:
+            kw = {n: v for n, v in c["options"].items() if n != "reverse"}
+            uneven.append(off(run(*(ob[n] for n in ("ba" if c["options"].get("reverse") else "ab")), **kw), c["cvs"]))
+        bl = next(o for o in (bpy.data.objects.get(n) for n in made[::-1]) if o is not None and root.BLEND_KEY in o)
+        link = json.loads(bl[root.BLEND_KEY])
+        old = {n: v for n, v in {**link, "a": ob["a"].name, "b": ob["b"].name, "la": "G1", "lb": "G1", "flip_a": True, "flip_b": False}.items() if n != "flip_rule"}
+        old = np.array(sys.modules[M + ".blendedit"].ffcurve_build(old)[2]) / k
+        check("Freeform Curve Blend with one side flipped: blends of older files keep their handles", abs(off(old, data["uneven"][3]["cvs"]) - 10.3158) < 0.001, old.tolist())
+        check("Freeform Curve Blend between lines in space as Alias 2027.1: 22 pairs within 1e-4 mm, also where a line points away", len(lines) == 22 and max(lines) < 1e-4, lines)
+        check("Freeform Curve Blend between curves with uneven spans as Alias 2027.1: nine cases within 1e-4 mm (G1 to G3, flips, Shape unlocked)",
+              len(uneven) == 9 and max(uneven) < 1e-4, uneven)
+    finally:
+        for n in made:
+            o = bpy.data.objects.get(n)
+            if o is not None:
+                for ch in list(o.children):
+                    bpy.data.objects.remove(ch)
                 bpy.data.objects.remove(o)
 
 
@@ -59923,6 +60177,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Tubular offset groove", t_tubular_offset_groove),
     ("Tubular offset flip", t_tubular_offset_flip),
     ("Tubular Offset Flip Alias", t_tubular_offset_flip_alias),
+    ("Tubular Offset ends Alias", t_tubular_offset_ends_alias),
     ("Panel Gap closeout Alias", t_panel_gap_closeout_alias),
     ("Tubular variable radius", t_tubular_variable_radius),
     ("Tube radius law Alias", t_tube_radius_law_alias),
@@ -60354,6 +60609,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Prop Mod Alias", t_prop_mod_alias),
     ("Freeform Curve Blend Alias", t_freeform_curve_blend_alias),
     ("Freeform Curve Blend in space, Alias 2027.1", t_freeform_curve_blend_space_2027),
+    ("Freeform Curve Blend lines and uneven spans, Alias 2027.1", t_freeform_curve_blend_lines_2027),
     ("Line at Angle Alias", t_line_at_angle_alias),
     ("Concentric Arc Alias", t_concentric_arc_alias),
     ("Line-arc Alias", t_line_arc_alias),
@@ -60367,6 +60623,8 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Curve Fillet Alias", t_curve_fillet_alias),
     ("Curve Fillet history", t_curve_fillet_history),
     ("Curve Fillet, Alias 2027.1", t_curve_fillet_2027),
+    ("Curve Fillet, curves in space", t_curve_fillet_space),
+    ("Project on curved plates, Alias 2027.1", t_project_curved_alias),
     ("Set Planar, Alias 2027.1", t_set_planar_2027),
     ("Set Planar, curves not flat", t_set_planar_warped_2027),
     ("Set Planar, edges and loops", t_set_planar_edges_2027),

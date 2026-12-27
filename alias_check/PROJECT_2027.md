@@ -149,3 +149,15 @@ Data: project_curve_fit_2027.json (planar sources, samples at equal steps in x),
 (curves on surface with knots and CVs, and the fits).
 
 Surfcore v0.422.0: Project > Curve Fit uses `curveedit.project_curve_fit`.
+
+## Curved plates, oblique and along the normals (2026-12-27, over the API, project_curved_2027.json, 16 projections)
+
+Two curved plates (cubic, 3 x 2 uneven spans; degree 5 x 2), sources with one and two uneven spans that cross the plate or end above it; along Z, along (0.3, 0.1, -1) and
+along the normals. (AlContact.create_free_curve counts from 1, with 0 the projection fails; AlProjectParams.project_normal is on by default.)
+- Match Original: Surfcore's rule gives all five curves within 0.00002 mm, also along the vector and the normals.
+- Curves on surface along a direction: Surfcore's line within 0.013 mm of Alias' (its polyline between the points), the curve in space within 0.004 mm, the ends the same.
+- Along the normals Alias' curve on surface is up to 1.77 and 0.94 mm beside the feet of the normals (it takes few samples: AlProjectParams.data_factor, "sampling density factor");
+  its ends and its Match Original are exact. Surfcore's goes through the exact feet (0.002 mm). Not copied.
+- Curve Fit along a direction (degree 3, 4, 5; 2 to 4 spans): Surfcore's curves run within 0.02 to 0.11 mm of Alias', the CVs lie up to 33 mm further along the curve (the knots of
+  Alias' curve on surface are still not known, see above). Along the normals 0.95 mm, from the curve on surface above.
+Nothing changed in Surfcore.

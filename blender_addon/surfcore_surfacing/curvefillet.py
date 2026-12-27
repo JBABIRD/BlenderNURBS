@@ -69,9 +69,88 @@ def _solve(f, x0, x1, tol=1e-12):
     return x1
 
 
+def _flat(c, k, n):
+    """The curve projected along n onto the plane through k."""
+    return (c[0], c[1], [tuple(map(float, p - ((p - k) @ n) * n)) for p in (np.asarray(q, dtype=np.float64) for q in c[2])], c[3])
+
+
+def coplanar(a, b):
+    """Do the two curves lie in one plane (to a hundred-thousandth of their size)?"""
+    P = np.array([p for c in (a, b) for p in c[2]], dtype=np.float64)
+    s = np.linalg.svd(P - P.mean(axis=0))[1]
+    return s[2] <= 1e-5 * s[0]
+
+
+def _space_ball(a, b, r, n, near, sc):
+    """Contacts of two curves that do not lie in one plane, as Alias: both tangent lines there are square to the fillet plane's normal n, and seen along
+    n a circle of radius r touches both curves. Returns the ball (as `ball` in `fillet`) of the two curves projected along n, them, and n."""
+    k = 0.5 * (np.mean(np.array(a[2]), axis=0) + np.mean(np.array(b[2]), axis=0))
+    step, last = 1.0, None                      # (last: the plane before and where the way from it pointed)
+    for i in range(200):
+        fa, fb = _flat(a, k, n), _flat(b, k, n)
+        try:
+            _c, ua, ub = sc.curve_fillet(fa, fb, r, tuple(n), True, tuple(tuple(map(float, np.array(p) - ((np.array(p) - k) @ n) * n)) for p in near))
+        except ValueError:                      # too far: no such circle in that view
+            if last is None or step < 1e-3:
+                raise
+            step *= 0.5
+            n = last[0] + step * (last[1] - last[0])
+            n = n / np.linalg.norm(n)
+            continue
+        (pa, ta), (pb, tb) = ([np.array(x) for x in sc.curve_eval(c, u, 1)] for c, u in ((a, ua), (b, ub)))
+        m = np.cross(ta, tb)
+        if np.linalg.norm(m) < 1e-6 * np.linalg.norm(ta) * np.linalg.norm(tb):
+            raise ValueError("the curves are parallel at the contacts")
+        m = m / np.linalg.norm(m)
+        m = m if m @ n > 0.0 else -m
+        d = np.linalg.norm(m - n)
+        if d < 1e-10:
+            break
+        if i % 40 == 39:
+            step *= 0.5
+        last = n, m
+        n = n + step * (m - n)
+        n = n / np.linalg.norm(n)
+    k = 0.5 * (pa + pb)
+    fa, fb = _flat(a, k, n), _flat(b, k, n)
+    (qa, ta), (qb, tb) = ([np.array(x) for x in sc.curve_eval(c, u, 1)] for c, u in ((fa, ua), (fb, ub)))
+    st = np.linalg.lstsq(np.stack([ta, -tb], axis=1), qb - qa, rcond=None)[0]
+    return (qa, qb, 0.5 * (qa + ta * st[0] + qb + tb * st[1]), float(ua), float(ub)), fa, fb, n
+
+
+def _heights(P, da, db, n, kind, form):
+    """How far the CVs of a fillet between curves in space lie from its plane (alias_check/CURVE_FILLET_2027.md): each half at its contact's height,
+    G2 and G3 with that curve's curvature out of the plane. da, db: the curves' derivatives at the contacts, P: the plane section's CVs."""
+    m = len(P) - 1
+    half = 0.5 * float((db[0] - da[0]) @ n)
+    if kind == "CHAMFER":
+        return [half * (2.0 * i / m - 1.0) for i in range(m + 1)]
+    if kind in ("CIRCULAR", "TANGENT"):         # the cubic 0 0 1 1 raised to the degree
+        c = [-1.0, -1.0, 1.0, 1.0]
+        while len(c) <= m:
+            d = len(c)
+            c = [((i / d) * c[i - 1] if i else 0.0) + ((1.0 - i / d) * c[i] if i < d else 0.0) for i in range(d + 1)]
+        f = 1.0 - min(form, 1.0) if kind == "TANGENT" else 0.0
+        q = 0.9968 - 0.0565 * f - 0.161 * f * f                                 # (as recorded with Form Factor 1, 0.9 and 0.55)
+        return [half * (x if abs(x) > 0.999 else q * x) for x in c]
+    out = [-half if 2 * i < m else half for i in range(m + 1)]
+    js = [2] if kind in ("G2", "ARC") else [2, 3]
+    if kind == "ARC":                           # (three spans; Alias' rule for the two CVs in the middle is not known)
+        out[3], out[4] = -0.3 * half, 0.3 * half
+    for end, d, js in ((0, da, js), (m, db, [m - j for j in js])):
+        s2 = d[1] @ d[1]
+        kn = float((d[2] - d[1] * (d[1] @ d[2]) / s2) @ n) / s2
+        arm = np.linalg.norm(P[1] - P[0]) if end == 0 else np.linalg.norm(P[m] - P[m - 1])
+        for j in js:
+            out[j] += kn * (2.5 if kind == "ARC" else m / (m - 1.0)) * arm * arm
+    return out
+
+
 def fillet(a, b, o, nrm, near):
-    """(the fillet, the contacts' parameters on a and b). o: the options, lengths in scene units; near: a point on each curve."""
+    """(the fillet, the contacts' parameters on a and b). o: the options, lengths in scene units; near: a point on each curve.
+    o["space"] "ALIAS2027": curves that do not lie in one plane as Alias (older histories: seen along nrm only)."""
     from . import sc
+    space = o.get("space") == "ALIAS2027" and not coplanar(a, b)
     n = np.asarray(nrm, dtype=np.float64)
     n = n / (np.linalg.norm(n) or 1.0)
     kind, chord = o["section"], o["construction"] == "CHORD"
@@ -88,10 +167,13 @@ def fillet(a, b, o, nrm, near):
         name += f":V{deg}"
     size = max(float(np.ptp(np.array(c[2], dtype=np.float64), axis=0).max()) for c in (a, b))
     walls = _wall(a, n, size), _wall(b, n, size)
-    kept = {}
+    kept, seen = {}, {}
 
     def ball(r):
         """Contacts and the corner of the tangent lines there."""
+        if r not in kept and space:
+            kept[r], fa, fb, m = _space_ball(a, b, r, seen.get("n", n), near, sc)
+            seen[r], seen["n"] = (fa, fb, m, (_wall(fa, m, size), _wall(fb, m, size))), m
         if r not in kept:
             _c, ua, ub = sc.curve_fillet(a, b, r, tuple(n), True, near)
             (pa, ta), (pb, tb) = ([np.array(x) for x in sc.curve_eval(c, u, 1)] for c, u in ((a, ua), (b, ub)))
@@ -104,6 +186,9 @@ def fillet(a, b, o, nrm, near):
 
     def section(r, form):
         pa, pb, k, ua, ub = ball(r)
+        return flat_section(r, form, pa, pb, k, ua, ub, *(seen[r] if space else (a, b, n, walls)))
+
+    def flat_section(r, form, pa, pb, k, ua, ub, a, b, n, walls):
         if kind == "CHAMFER":                   # a line of the degree asked for (Alias: 5)
             return (deg, [0.0] * (deg + 1) + [1.0] * (deg + 1), [tuple(map(float, pa + (pb - pa) * i / deg)) for i in range(deg + 1)], None)
         if kind == "CIRCULAR" and name == "G1_CIRCULAR":
@@ -133,4 +218,10 @@ def fillet(a, b, o, nrm, near):
         r = big * t / _radii(section(big, form), sc)[0]
         form = _solve(lambda f: _smallest(section(r, f), sc) / t - 1.0, form, form * 1.01, 1e-10)
     out = section(r, form)
-    return out, ball(r)[3], ball(r)[4]
+    ua, ub = ball(r)[3:]
+    if space:
+        m = seen[r][2]
+        P = [np.array(p) for p in out[2]]
+        da, db = ([np.array(x) for x in sc.curve_eval(c, u, 2)] for c, u in ((a, ua), (b, ub)))
+        out = (out[0], out[1], [tuple(map(float, p + h * m)) for p, h in zip(P, _heights(P, da, db, m, kind, float(o["form"])))], out[3])
+    return out, ua, ub

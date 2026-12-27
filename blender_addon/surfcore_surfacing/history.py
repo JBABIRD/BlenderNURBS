@@ -1239,7 +1239,8 @@ def candidates(ob):
         picks = {k: rec.get(k) for k in ("obs", "edges", "order", "where")}
         new = {"surfcore.draft": "side_rule", "surfcore.skin": "chain_rule", "surfcore.fillet_flange": "wall_rule",
                "surfcore.tube_flange": "wall_rule", "surfcore.round": "ball_rule",
-               "surfcore.blend_surface": "flow_rule"}.get(rec["op"])       # (runs of v0.484.0 and older: without it)
+               "surfcore.blend_surface": "flow_rule", "surfcore.curve_fillet": "space_rule",
+               "surfcore.tube": "end_rule"}.get(rec["op"])       # (older runs: without it)
         old = {new: ""} if new and new not in rec["options"] else {}
         out.append((rec["op"], {**rec["options"], **old}, picks))
     for idname, options, obs, edges, at in from_history(ob, key, spec or {}):

@@ -241,7 +241,8 @@ def _curve_fillet(sp):
     import bpy
     from . import to_world
     from .curveedit import _at, _sc, _state_curve, world
-    o, rt = {"trim": bool(sp.get("retrim") or sp.get("keep")), "keep_original": bool(sp.get("keep")), "sc_view": sp["view"]}, sp.get("retrim") or {}
+    o, rt = {"trim": bool(sp.get("retrim") or sp.get("keep")), "keep_original": bool(sp.get("keep")), "sc_view": sp["view"],
+             "space_rule": sp.get("space", "")}, sp.get("retrim") or {}
     if sp.get("rule") is None:                          # (the radius was the ball's there for these two; G1 Tangent had no Form Factor)
         o.update(offset=sp["radius"], **({"form": 1.0} if sp["section"] == "TANGENT" else {}))
     else:
@@ -268,7 +269,8 @@ def _tubular(sp):
     from .tuboffset import points_text
     per = sp.get("periodic")
     o = {"tangent_offset": sp.get("toff", 0.0), "normal_offset": sp.get("noff", 0.0),
-         "radius_points": points_text(sp.get("radii") or [], bpy.context.scene)}
+         "radius_points": points_text(sp.get("radii") or [], bpy.context.scene),
+         "end_rule": sp.get("ends", "")}
     if sp["tool"] == "TUBOFF":
         o.update(surface=sp["kind"], periodic=bool(per), **({"v_degree": per[0], "v_spans": per[1], "seam_angle": per[2]} if per else {}))
     return [o]

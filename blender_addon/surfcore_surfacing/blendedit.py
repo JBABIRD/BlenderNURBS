@@ -837,11 +837,12 @@ def _elevate(P, n):
     return P
 
 
-def ffcurve_cvs(da, db, ga, gb, sa=1.0, sb=1.0, form_factor=None):
+def ffcurve_cvs(da, db, ga, gb, sa=1.0, sb=1.0, form_factor=None, turned=False):
     """Alias' Freeform Curve Blend (alias_check/FREEFORM_CURVE_BLEND_2027.md): the Bezier CVs of the blend.
     da / db: (point, first, second derivative) of side 1 / side 2's curve at the blend point, the first
     derivative already pointing the way the blend leaves side 1 / arrives at side 2. ga / gb: 0..3 (G0..G3).
-    sa / sb: the Shape values; form_factor: Blend Control Form Factor (None: Shape)."""
+    sa / sb: the Shape values; form_factor: Blend Control Form Factor (None: Shape). turned: one side was flipped; Alias' handles keep the
+    length they have without the flip."""
     p0, p3 = np.asarray(da[0], float), np.asarray(db[0], float)
     chord = p3 - p0
     L = float(np.linalg.norm(chord))
@@ -860,7 +861,7 @@ def ffcurve_cvs(da, db, ga, gb, sa=1.0, sb=1.0, form_factor=None):
         C = np.array([p0, p0 + k * a * ta, p3 - k * b * tb, p3])
     else:
         # the circular-arc handle between the two tangents (chord / 3 when parallel); a G0 side: chord / 3 (Alias)
-        h = L / (3 * np.cos(th / 4) ** 2) if ga and gb else L / 3
+        h = L / (3 * np.cos((np.pi - th if turned else th) / 4) ** 2) if ga and gb else L / 3
         C = np.array([p0, p0 + sa * h * ta, p3 - sb * h * tb, p3])
     n = max(3, ga + gb + 1)
     P = _elevate(C, n)
@@ -1012,7 +1013,9 @@ def ffcurve_build(link):
         ga, gb = (min(g, 1) if link.get(n) == "CONNECT" else g for g, n in ((ga, "align_a"), (gb, "align_b")))
         if form is not None and ga and gb and not _meet(da[1], db[1], chord):
             raise ValueError("Form Factor: the tangents at the blend points do not run towards a common corner (use Shape)")
-    P = ffcurve_cvs((da[0], sga * da[1], da[2]), (db[0], sgb * db[1], db[2]), ga, gb, sa, sb, form)
+    fl = [bool(link.get("flip_" + n)) and link.get("align_" + n, "FLOW") == "FLOW" for n in "ab"]
+    P = ffcurve_cvs((da[0], sga * da[1], da[2]), (db[0], sgb * db[1], db[2]), ga, gb, sa, sb, form,
+                    link.get("flip_rule") == "ALIAS2027" and fl[0] != fl[1])
     if link.get("planar"):          # Alias' Planar: built from side 1's blend point, every CV on one plane
         P = _planar_from_a(P, da, chord)
     n = len(P) - 1
@@ -1150,7 +1153,7 @@ class SURFCORE_OT_ffblend_click(bpy.types.Operator):
             fb = (u - lo) / (hi - lo) if hi > lo else 0.0
         link = ffblend_link(a, self.fa, b, fb, self.continuity_a, self.continuity_b)
         link.update({"align_a": self.align_a, "align_b": self.align_b, "planar": self.planar})
-        link["rule"] = "ALIAS2027"
+        link["rule"] = link["flip_rule"] = "ALIAS2027"         # (older blends keep their handles with one side flipped)
         link.update({"flip_a": self.flip_a, "flip_b": self.flip_b, "control": self.control, "lock": self.lock,
                      "ta": self.shape_a, "tb": self.shape_b, "form_factor": self.form_factor})
         import sys
