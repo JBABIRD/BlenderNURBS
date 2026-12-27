@@ -524,6 +524,7 @@ class TrimSession:
         self.last_selectors = {}
         self._regions = {}
         self._geo = {}           # cached 3D drawing data
+        self._gaps = {}          # cached open places of the trimming curves
         self.message = ""
         self.opened = None       # Query Edit: {"ob", "pieces", "keys" as they were, "hidden"}
         self.own = False         # Create History: trimmed again also when the surface itself changes (scripts)
@@ -782,6 +783,7 @@ class TrimSession:
     def _dirty(self):
         self._regions = {}
         self._geo = {}
+        self._gaps = {}
 
     # ----------------------------------------------------------------- regions
     def regions(self, context, name):
@@ -792,6 +794,27 @@ class TrimSession:
             ext = 0.5 if self.opt(context, "extend") else 0.01
             self._regions[name] = tr.Regions(current_loops(ob), curves, domain(sworld(ob)), ext)
         return self._regions[name]
+
+    def open_places(self, context, name):
+        """Where the trimming curves leave gaps, so that they do not divide the surface (trimgaps.py): (places, the curves' names, words)."""
+        from . import trimgaps
+        from .surfedit import current_loops, domain, sworld
+        if name in self._gaps:
+            return self._gaps[name]
+        ob, out = object_named(name), ([], [], "")
+        pieces = [(c["obj"], p) for c in self.curves for p in c["per"].get(name, [])]
+        if ob is not None and 0 < len(pieces) <= 60:                    # (more: hundreds of holes, nobody's outline)
+            S, loops = sworld(ob), current_loops(ob)
+            if len(self.regions(context, name).faces()) <= len(tr.Regions(loops, [], domain(S)).faces()):
+                try:
+                    found = trimgaps.open_places(loops, [p for _n, p in pieces], domain(S), lambda uv: _sc().surface_eval(S, [tuple(map(float, q)) for q in uv])[0],
+                                                 0.5 if self.opt(context, "extend") else 0.01)
+                except (ValueError, IndexError, KeyError):              # (a message more or less must not stop a trim)
+                    found = []
+                names = [n for n, _p in pieces]
+                out = (found, names, trimgaps.words(found, names, name, _mm_per(context)))
+        self._gaps[name] = out
+        return out
 
     # ----------------------------------------------------------------- the trim
     def apply(self, context, mode=None):
@@ -1185,7 +1208,11 @@ class TrimSession:
                         (ok if kind == "ok" else bad).append(tuple(sc.surface_eval(S, [uv])[0][0]))
                 except (ValueError, KeyError, IndexError):
                     pass
-        self._geo.update({"lines": bounds, "curves": curves, "ok": ok, "bad": bad,
+        gaps = []                                # (once a region is picked: before that the outline is not complete)
+        if self.mode == "TRIM":
+            for name in dict.fromkeys(q[0] for q in self.selectors):
+                gaps += [tuple(map(float, x[1])) for x in self.open_places(context, name)[0]]
+        self._geo.update({"lines": bounds, "curves": curves, "ok": ok, "bad": bad, "gaps": gaps,
                           "preview": self._preview(context) if st.show_preview and self.mode == "TRIM" else []})
         return self._geo
 
@@ -1321,6 +1348,11 @@ def _draw_view():
             b = batch_for_shader(ps, 'POINTS', {"pos": pts})
             ps.uniform_float("color", color)
             b.draw(ps)
+    if g.get("gaps"):                            # where the trimming curves leave a gap
+        gpu.state.point_size_set(15.0)
+        b = batch_for_shader(ps, 'POINTS', {"pos": g["gaps"]})
+        ps.uniform_float("color", (1.0, 0.15, 0.1, 1.0))
+        b.draw(ps)
     gpu.state.point_size_set(1.0)
     gpu.state.blend_set('NONE')
 
@@ -1519,8 +1551,11 @@ class SURFCORE_OT_trim(bpy.types.Operator):
         if s.surfs and s.selectors:
             txt += f"   Enter: {(st.cv_type if conv else st.trim_type).title()}"
         txt += "   Esc: done"
+        gaps = "" if conv else "; ".join(filter(None, (s.open_places(context, n)[2] for n in dict.fromkeys(q[0] for q in s.selectors))))
         if s.message:
             txt += "   (" + s.message + ")"
+        elif gaps:                                  # first: the end of the line is cut off in a narrow window
+            txt = f"Trim Surface:   {gaps}   |   " + txt.partition(":   ")[2]
         set_status(context, txt)
 
     def _finish(self, context):

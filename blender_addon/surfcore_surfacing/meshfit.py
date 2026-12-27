@@ -14,7 +14,8 @@ import bpy
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, StringProperty
 
-from . import dense
+from . import dense, fitnettool
+from .fitnettool import JOINTS
 from .meshselect import SurfaceStep
 
 
@@ -1305,6 +1306,8 @@ def fitscan_build(spec, surfs):
     meshes = [bpy.data.objects.get(n) for n in spec.get("meshes", [])]
     if not surfs or not meshes or any(m is None for m in meshes):
         raise ValueError("Fit Scan: an input is missing")
+    if spec.get("rule") == "NET":
+        return fitnettool.build(spec, surfs)
     S = surfs[0]
     if not spec.get("match", True) and not spec.get("structure"):
         S = sc.surface_rebuild(S, *spec["degrees"], *spec["spans"])
@@ -1389,7 +1392,7 @@ def _store_fit(context, ob, F, keep_originals, suffix):
 class SURFCORE_OT_fit_scan(bpy.types.Operator):
     """Fit Scan (Alias Surface Edit): fit the picked surface to the picked scan mesh (or point cloud mesh): the
     surface keeps its degrees and spans (Match Surface), its samples move along its normals to the scan, its CVs
-    follow by least squares"""
+    follow by least squares. Several surfaces are fitted together and joined along their common edges"""
     bl_idname = "surfcore.fit_scan"
     bl_label = "Fit Scan"
     bl_options = {'REGISTER', 'UNDO'}
@@ -1434,10 +1437,18 @@ class SURFCORE_OT_fit_scan(bpy.types.Operator):
                                           "pref mo_fit_scan_auto_recalc: off)")
     update: BoolProperty(name="Update", default=False, options={'SKIP_SAVE'},
                          description="Apply the changed options (with Auto Update off)")
+    # several surfaces (Surfcore's own, fitnettool.py)
+    continuity: EnumProperty(name="Joints", items=JOINTS, default="CURVATURE", description="Several surfaces: how neighbours meet along their common edges (Surfcore's option)")
+    joint_distance: FloatProperty(name="Joint distance", default=0.002, min=0.0, unit='LENGTH',
+                                  description="Several surfaces: edges that lie no farther apart than this are common edges (Surfcore's option)")
+    stay: bpy.props.BoolVectorProperty(name="Stay", size=32, options={'SKIP_SAVE'}, description="This surface stays as it is; its neighbours are joined to it")
+    fixed: StringProperty(name="Fixed", options={'HIDDEN', 'SKIP_SAVE'}, description="For scripts: names of the surfaces that stay as they are (one name or a JSON list)")
+    net_names: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
     sc_applied: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
     sc_view: FloatVectorProperty(size=3, options={'HIDDEN', 'SKIP_SAVE'})
 
-    OPTIONS = ("proximity", "match_surface", "u_degree", "v_degree", "u_spans", "v_spans", "keep_originals",
+    META_KEEP = ("stay", "fixed")
+    OPTIONS = ("continuity", "joint_distance", "stay", "fixed", "proximity", "match_surface", "u_degree", "v_degree", "u_spans", "v_spans", "keep_originals",
                "smoother", "keep_edges", "max_points", "projection", "deviation_check", "show_original",
                "create_metadata")
 
@@ -1452,6 +1463,7 @@ class SURFCORE_OT_fit_scan(bpy.types.Operator):
         for p in ("keep_originals", "create_metadata", "show_original", "smoother", "keep_edges", "max_points",
                   "deviation_check"):
             lay.prop(self, p)
+        fitnettool.draw(self, lay)
         row = lay.row()
         row.prop(self, "auto_update")
         if not self.auto_update:
@@ -1473,7 +1485,7 @@ class SURFCORE_OT_fit_scan(bpy.types.Operator):
         return None
 
     def execute(self, context):
-        now = {k: getattr(self, k) for k in self.OPTIONS}
+        now = {k: tuple(v) if k == "stay" else v for k in self.OPTIONS for v in [getattr(self, k)]}
         hold = None
         if not self.auto_update and not self.update and self.sc_applied:
             try:
@@ -1514,8 +1526,10 @@ class SURFCORE_OT_fit_scan(bpy.types.Operator):
             from . import create_cage, rebuild_display
             surfs = [create_cage("fit_scan", C, list(meshes[0].users_collection))]
             rebuild_display(surfs[0])
+        if len(surfs) > 1 and meshes:
+            return fitnettool.run(self, context, surfs, meshes)
         if len(surfs) != 1 or not meshes:
-            self.report({'INFO'}, "Fit Scan: pick one surface and the scan mesh (or four construction points on the "
+            self.report({'INFO'}, "Fit Scan: pick one or more surfaces and the scan mesh (or four construction points on the "
                                   "scan, its corners, and the mesh)")
             return {'CANCELLED'}
         S = surface_tuple(surfs[0], world=True)

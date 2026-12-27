@@ -173,6 +173,9 @@ def drop_uncut(context, s, kind):
         if len(R.faces()) <= was and (crossed or was < 2):
             why = f"the trimming curves do not divide {name}" if crossed else f"nothing crosses {name}" if s.curves else \
                 f"{name} has no curves on surface, and no cutters are given"
+            if crossed:
+                gaps = s.open_places(context, name)[2]
+                why += f": {gaps}" if gaps else ""
         elif not sel:
             why = f"no point lies on {name}"
         elif kind == "KEEP" and sel == set(R.faces()):

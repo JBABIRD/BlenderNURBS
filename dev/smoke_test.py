@@ -34157,6 +34157,147 @@ def t_extrude_path():
             bpy.data.objects.remove(o)
 
 
+def t_fit_scan_net():
+    """Fit Scan with several surfaces picked (Surfcore's own, user request 2026-12-27): three flat bicubic plates side by side and one mesh over a
+    vault z = 30 sin(pi x / 300) + y^2 / 1000. Joints measured on the results with the core's continuity: G2, G1, G0; degrees and spans kept, near the
+    scan, a surface that stays, the history of all three when the scan moves, plates too far apart, one surface as before."""
+    st, made, got = sys.modules[M + ".surftools"], [], {}
+    kn = [0.0] * 4 + [1.0] * 4
+    z = lambda x, y: 30 * math.sin(math.pi * x / 300) + y * y / 1000
+
+    def add(name, pts):
+        ob = root.create_cage("SMOKE_net_" + name, (3, 3, kn, kn, 4, 4, [((x + 9000) * k, y * k, h * k) for x, y, h in pts], None), [ctx.collection])
+        root.rebuild_display(ob)
+        return ob
+
+    def plates(gap=0.0):
+        return [add(n, [(x + w * i / 3, 100 * j / 3, 0.0) for i in range(4) for j in range(4)])
+                for n, x, w in (("a", 0, 120), ("b", 120 + gap, 40), ("c", 160 + 2 * gap, 140))]
+
+    def srf_(name, x0, x1, y0, y1, d, s):
+        """A flat surface over a rectangle, degree d, s spans both ways."""
+        q = [0.0] * (d + 1) + [i / s for i in range(1, s)] + [1.0] * (d + 1)
+        g = [sum(q[i + 1:i + d + 1]) / d for i in range(d + s)]
+        ob = root.create_cage("SMOKE_net_" + name, (d, d, q, q, d + s, d + s, [((x0 + (x1 - x0) * a + 9000) * k, (y0 + (y1 - y0) * b) * k, 0.0) for a in g for b in g], None), [ctx.collection])
+        root.rebuild_display(ob)
+        return ob
+
+    def wipe():
+        for o in [o for o in bpy.data.objects if o.name.startswith("SMOKE_net_") and o is not scan and not o.name.startswith("SMOKE_net_scan")]:
+            bpy.data.objects.remove(o)
+
+    def joints(obs):
+        """(largest step mm, degrees, curvature share) of U1 of one to U0 of the next, at 9 places"""
+        out = [0.0, 0.0, 0.0]
+        for a, b in zip(obs, obs[1:]):
+            A, B = se_mod().sworld(a), se_mod().sworld(b)
+            for v in np.linspace(0.02, 0.98, 9):
+                ra, rb = root.sc.surface_derivs(A, 1.0, float(v), 2), root.sc.surface_derivs(B, 0.0, float(v), 2)
+                n, c = [], []
+                for r in (ra, rb):
+                    q = np.cross(r[1][0], r[0][1])
+                    n.append(q / np.linalg.norm(q))
+                    e = np.array(r[1][0])
+                    c.append(k * float(np.array(r[2][0]) @ n[-1]) / float(e @ e))
+                out[0] = max(out[0], float(np.linalg.norm(np.subtract(ra[0][0], rb[0][0]))) / k)
+                out[1] = max(out[1], math.degrees(math.acos(min(1.0, float(n[0] @ n[1])))))
+                out[2] = max(out[2], abs(c[0] - c[1]) / max(abs(c[0]), abs(c[1]), 1e-9))
+        return out
+
+    def far(obs, lift=0.0):
+        P = np.concatenate([np.array([root.sc.surface_derivs(se_mod().sworld(o), float(u), float(v), 0)[0][0] for u in np.linspace(0.05, 0.95, 7) for v in np.linspace(0.05, 0.95, 7)])
+                            for o in obs]) / k
+        return float(max(abs(h - lift - z(x - 9000, y)) for x, y, h in P))
+
+    def fit(obs, **kw):
+        had = set(bpy.data.objects)
+        pick([*obs, scan])
+        r = bpy.ops.surfcore.fit_scan('EXEC_DEFAULT', **kw)
+        return r, sorted((o for o in set(bpy.data.objects) - had if root.is_surface(o)), key=lambda o: o.name)
+    me = bpy.data.meshes.new("SMOKE_net_scan")
+    me.from_pydata([((x + 9000) * k, y * k, z(x, y) * k) for x in np.linspace(1, 299, 61) for y in np.linspace(1, 99, 15)], [], [])
+    scan = bpy.data.objects.new("SMOKE_net_scan", me)
+    ctx.collection.objects.link(scan)
+    try:
+        for how in ("CURVATURE", "TANGENT", "POSITION"):
+            r, new = fit(plates(), continuity=how)
+            shape = [tuple(se_mod().sworld(o)[i] for i in (0, 1, 4, 5)) for o in new]
+            got[how] = (r == {'FINISHED'} and shape == [(3, 3, 4, 4)] * 3, *joints(new), far(new))
+            if how == "CURVATURE":
+                scan.location.z += 5 * k
+                ctx.view_layer.update()
+                st.update_builds_using(scan.name)
+                got["moved"] = (True, *joints(new), far(new, 5.0))
+                scan.location.z -= 5 * k
+                ctx.view_layer.update()
+            wipe()
+        obs = plates()
+        was = np.array(se_mod().sworld(obs[1])[6])
+        r, new = fit(obs, fixed=obs[1].name)
+        both = [new[0], obs[1], new[1]] if len(new) == 2 else []
+        got["stays"] = (r == {'FINISHED'} and len(new) == 2 and np.array_equal(was, np.array(se_mod().sworld(obs[1])[6])), *(joints(both) if both else [9, 9, 9]))
+        wipe()
+        # four surfaces round a point, of different degrees and spans (their joints agree there); two of degree 1, which have no curvature to meet
+        four = [srf_(n, x0, x1, y0, y1, d, s) for n, x0, x1, y0, y1, d, s in (("a", 0, 100, 0, 40, 3, 1), ("b", 100, 300, 0, 40, 5, 1), ("c", 0, 100, 40, 100, 3, 2), ("d", 100, 300, 40, 100, 3, 1))]
+        r, new = fit(four)
+        got["four"] = (r == {'FINISHED'} and len(new) == 4, *joints(new[:2]), *joints(new[2:]), far(new) if new else 9)
+        wipe()
+        r, new = fit([srf_("a", 0, 150, 0, 100, 1, 1), srf_("b", 150, 300, 0, 100, 1, 1)])
+        got["flat"] = (r == {'FINISHED'} and len(new) == 2, joints(new)[0])
+        wipe()
+        r, new = fit(plates(30.0))
+        got["apart"] = (r == {'FINISHED'} and len(new) == 3, joints(new)[0])
+        wipe()
+    finally:
+        wipe()
+        bpy.data.objects.remove(scan)
+        bpy.data.meshes.remove(me)
+    g2, g1, g0, mv, stays, apart = (got.get(n, (False, 9, 9, 9, 9)) for n in ("CURVATURE", "TANGENT", "POSITION", "moved", "stays", "apart"))
+    four, flat = got.get("four", (False,) + (9,) * 7), got.get("flat", (False, 9))
+    ok = (all(x[0] for x in (g2, g1, g0, stays, apart)) and all(x[1] < 1e-4 for x in (g2, g1, g0, mv, stays)) and all(x[2] < 1e-3 for x in (g2, g1, mv, stays))
+          and all(x[3] < 1e-3 for x in (g2, mv, stays)) and all(x[4] < 1.0 for x in (g2, g1, g0, mv)) and apart[1] > 10.0
+          and four[0] and max(four[1], four[4]) < 1e-4 and max(four[2], four[3], four[5], four[6]) < 1e-3 and four[7] < 0.5 and flat[0] and flat[1] < 1e-4)
+    check("Fit Scan with several surfaces: joints G2 / G1 / G0, degrees kept, a surface that stays, history of all when the scan moves, plates apart", ok, got)
+
+
+def t_trim_names_gap():
+    """Trim Surface tells where the curves leave a gap (user request 2026-12-27): a plate of 200 x 200 mm, four lines round its middle, one corner 3 mm
+    open: the two curves, the gap and the place in the message, nothing cut; closed: cut, no warning; a line across that ends 4 mm before the edge."""
+    import contextlib
+    import io
+    made, got = [], []
+    kn = [0.0, 0.0, 1.0, 1.0]
+
+    def line(name, a, b):
+        made.append(sys.modules[M + ".curveedit"].new_curve(ctx, "SMOKE_gap_" + name, root.sc.curve_from_cvs([((x + 12000) * k, y * k, 50 * k) for x, y in (a, b)], 1, "uniform")).name)
+        return made[-1]
+    try:
+        made.append(root.create_cage("SMOKE_gap_plate", (1, 1, kn, kn, 2, 2, [((x + 12000) * k, y * k, 0.0) for x in (0, 200) for y in (0, 200)], None), [ctx.collection]).name)
+        plate = bpy.data.objects[made[0]]
+        root.rebuild_display(plate)
+        sides = [line("right", (150, 40), (150, 160)), line("top", (160, 150), (40, 150)), line("left", (50, 160), (50, 40))]
+        low = {"open": line("low", (50, 50), (147, 50)), "closed": line("low2", (40, 50), (160, 50))}
+        for cut in (sides + [low["open"]], sides + [low["closed"]], [line("across", (-10, 100), (196, 100))]):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                r = bpy.ops.surfcore.trim('EXEC_DEFAULT', surfaces=plate.name, cutters=json.dumps(cut), vector="Z", trim_type="KEEP", point=(12100 * k, 100 * k, 0.0))
+            got.append((sorted(r), "sc_trim" in plate, out.getvalue().strip()))
+            if "sc_trim" in plate:
+                for key in [x for x in plate.keys() if x.startswith("sc_trim")]:
+                    del plate[key]
+                root.rebuild_display(plate)
+    finally:
+        for n in made:
+            o = bpy.data.objects.get(n)
+            if o is not None:
+                for ch in list(o.children):
+                    bpy.data.objects.remove(ch)
+                bpy.data.objects.remove(o)
+    ok = (len(got) == 3 and not got[0][1] and "SMOKE_gap_low" in got[0][2] and "SMOKE_gap_right" in got[0][2] and "3.00 mm" in got[0][2]
+          and got[1][1] and "gap" not in got[1][2].replace("SMOKE_gap", "") and not got[2][1] and "4.00 mm" in got[2][2])
+    check("Trim Surface: curves that leave a gap are named with the gap and the place", ok, got)
+
+
 def t_fit_scan_refit():
     """Fit Scan (Alias defaults Keep Originals on, Match Surface on, Proximity 0) and Refit Surfaces (Minimum Degree,
     Keep Originals off), Alias 2027 help, not compared in Alias: a flat bicubic patch fitted to scan points on a
@@ -60377,6 +60518,8 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Box picked two", t_box_picked_two),
     ("No error popups", t_no_error_popups),
     ("Option changed twice", t_option_changed_twice),
+    ("Fit Scan net", t_fit_scan_net),
+    ("Trim gaps told", t_trim_names_gap),
 ):
     if SMOKE_ONLY and name not in SMOKE_ONLY:      # a runner may pass SMOKE_ONLY = [names] to run some checks
         continue

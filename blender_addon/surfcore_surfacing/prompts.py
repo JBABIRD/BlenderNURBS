@@ -195,8 +195,8 @@ ANY_TWO = {"surfcore.deviation": ("distance between two objects (max, mean)",
 # test gets the numbers of picked curves, surfaces, meshes and construction points. Enter runs them (Alias' Go / Build)
 ONE_PICK = {"surfcore.edit_comment", "surfcore.subdiv_align_curve", "surfcore.subdiv_align_surface"}       # of these the ones that go on with the first pick, without Enter (as Alias)
 PICKS = {
-    "surfcore.fit_scan": (lambda c, s, m, p: m >= 1 and (s >= 1 or p == 4), "a surface moved onto a scan",
-                          "pick the surface, then the scan mesh (or four construction points on the scan and the mesh)"),
+    "surfcore.fit_scan": (lambda c, s, m, p: m >= 1 and (s >= 1 or p == 4), "a surface moved onto a scan, or several joined ones together",
+                          "pick the surface (or several neighbours), then the scan mesh (or four construction points on the scan and the mesh)"),
     "surfcore.refit_surfaces": (lambda c, s, m, p: s >= 1 and m >= 1, "surfaces fitted to a scan again",
                                 "pick the surfaces and the scan mesh"),
     "surfcore.combine_surfaces": (lambda c, s, m, p: s >= 2, "one surface from surfaces that meet edge to edge",
