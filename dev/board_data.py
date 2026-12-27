@@ -17,7 +17,8 @@ GROUPS = [("Pick", "PICK"), ("Transform", "TRANSFORM"), ("Curves", "CURVES"), ("
           ("Blend Curves", "BLEND_CURVE"), ("Curve Edit", "CURVE_EDIT"), ("Object Edit", "OBJECT_EDIT"),
           ("Object Edit", "SYMMETRY_DISPLAY"),
           ("Surfaces", "SURFACES"), ("Surface Edit", "SURFACE_EDIT"), ("Subdivision", "SUBDIVISION"), ("Mesh", "MESH"),
-          ("Construction", "CONSTRUCTION"), ("Locators", "LOCATORS"), ("Evaluate", "EVALUATE")]
+          ("Construction", "CONSTRUCTION"), ("Locators", "LOCATORS"), ("Evaluate", "EVALUATE"),
+          ("Visualization", "VISUALIZATION")]
 
 cat = open(ROOT + "/docs/alias-tool-catalogue.md", encoding="utf-8").read()
 entries = []                     # (status, name part, full text) per status marker

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Fit Curve's arrows by mouse (simulated input): the tool from its palette operator, an arrow dragged (the fit and its deviation while the button is held),
 Esc during a drag, the options window after a drag, undo and redo, a click beside the arrows, another tool, Query Edit; one curve picked while the
-tool waits. The Four Panes are in dev/events_four_panes.py (PANES_ONLY=fitcurve):
+tool waits. Then a click on the rest of the target (a second fit), a click on the other fit (it opens), undo of these, Reset; two curves
+clicked while the tool waits, each one's arrows; a surface edge. The Four Panes are in dev/events_four_panes.py (PANES_ONLY=fitcurve):
 
     python dev/run_checks.py --events dev/events_fit_curve.py"""
 import importlib
@@ -146,3 +147,123 @@ def steps():
     yield from click((30, 30))
     yield from key('ESC')
     ok(not mm._state["running"], "a click beside and Esc: done")
+
+    # the rest of the target, the other fit, Reset
+    def undo():
+        ui(bpy.ops.ed.undo)
+        yield 0.6
+
+    def option(prop, value):
+        setattr(ops[-1], prop, value)
+        ui(bpy.ops.ed.undo_redo, 'EXEC_DEFAULT', True)
+        yield 0.7
+    build = lambda o: json.loads(o["sc_build"])
+    ranges = lambda: sorted(tuple(np.round(build(o)["range"], 4)) for o in fits())
+    model = lambda: mm._state["model"]
+    on = lambda: mm._state["name"] if mm._state["running"] else None
+    grip2 = lambda i, j=None: px(np.mean((model().fits[j] if j is not None else model()).arrows(region, rv)[i], axis=0))
+    one = fits()[0].name
+    a, b = rng()
+    bpy.data.objects[one].select_set(True)
+    ui(bpy.ops.surfcore.history_edit, 'INVOKE_DEFAULT', target=one)
+    yield 1.0
+    yield from press(grip(1), px(at(0.6)))
+    send('LEFTMOUSE', 'RELEASE', px(at(0.6)))
+    yield 0.6
+    b = rng()[1]
+    s1 = np.array(ce.world(bpy.data.objects[one])[2])
+    yield from click(px(at(0.8)))
+    yield 0.8
+    new = [o.name for o in fits() if o.name != one]
+    ok(len(new) == 1 and on() == new[0] and np.allclose(build(bpy.data.objects[new[0]])["range"], (b, 1.0), atol=1e-6) and np.array_equal(s1, np.array(ce.world(bpy.data.objects[one])[2])),
+       "a click on the rest of the target: a second fit there, the arrows on it, the first one as it was", ranges(), on())
+    ok(ops[-1].bl_idname == "SURFCORE_OT_curve_fit" and abs(ops[-1].start - b) < 1e-6 and ops[-1].spans == 3, "the options window is the new fit's", ops[-1].start, ops[-1].spans)
+    yield from option("degree", 4)
+    ok(len(fits()) == 2 and [build(bpy.data.objects[n])["degree"] for n in (one, new[0])] == [5, 4] and on() == new[0], "Degree 4: only the new fit",
+       [build(o)["degree"] for o in fits()], on())
+    yield from press(grip(0), px(at(0.8)))
+    send('LEFTMOUSE', 'RELEASE', px(at(0.8)))
+    yield 0.6
+    ok(abs(build(bpy.data.objects[new[0]])["range"][0] - 0.8) < 0.01 and rng()[1] == b and len([o for o in bpy.data.objects if "sc_locator" in o]) == 2,
+       "its own arrow dragged: the first one stays; a locator for each", ranges())
+    yield from click(px(at(0.68)))
+    yield 0.8
+    third = [o.name for o in fits() if o.name not in (one, *new)]
+    ok(len(third) == 1 and on() == third[0], "a click between the two: a third one there", ranges(), on())
+    yield from undo()
+    ok(len(fits()) == 2 and on() == new[0], "undo: it is gone, the arrows are on the fit before it", ranges(), on())
+    yield from click(px(at(0.45)))
+    yield 1.2
+    ok(on() == one and len(fits()) == 2 and [o.name for o in bpy.context.selected_objects if not o.get("sc_display")] == [one]
+       and ops[-1].bl_idname == "SURFCORE_OT_curve_fit" and abs(ops[-1].end - b) < 1e-6 and ops[-1].degree == 5, "a click on the first fit: it opens with its arrows and options", on(), ops[-1].end)
+    yield from option("spans", 1)
+    ok([build(bpy.data.objects[n])["spans"] for n in (one, new[0])] == [1, 3] and len(fits()) == 2, "Spans 1: only that one", [build(o)["spans"] for o in fits()])
+    n0 = {o.name for o in bpy.data.objects}
+    ui(bpy.ops.surfcore.curve_fit_reset, 'INVOKE_DEFAULT', True)
+    yield 0.6
+    ok(not fits() and on() is None and not [o for o in bpy.data.objects if "sc_locator" in o] and [o.name for o in bpy.context.selected_objects if not o.get("sc_display")] == ["target"],
+       "Reset: the target's fits and locators gone, the arrows too, the target is picked", [o.name for o in bpy.data.objects])
+    yield from undo()
+    ok({o.name for o in bpy.data.objects} == n0 and len(fits()) == 2, "undo brings them back", ranges())
+    ui(bpy.ops.surfcore.pick_nothing, 'INVOKE_DEFAULT')
+    yield 0.4
+    for o in fits():
+        bpy.data.objects.remove(o)
+    for o in [o for o in bpy.data.objects if "sc_locator" in o or "sc_display" in o and o.parent is None]:
+        bpy.data.objects.remove(o)
+    # two curves and an edge
+    c2 = ce.new_curve(bpy.context, "second", (3, [0.0] * 4 + [1.0] * 4, [tuple(x * k for x in p) for p in ((0, -30, 0), (30, -70, 0), (80, 0, 0), (120, -40, 0))], None))
+    w2 = ce.world(c2)
+    at2 = lambda f: np.array(root.sc.curve_eval(w2, f, 0)[0])
+    flat = root.create_cage("sheet", (3, 1, [0.0] * 4 + [1.0] * 4, [0.0, 0.0, 1.0, 1.0], 4, 2,
+                                      [tuple(x * k for x in p) for p in ((0, 90, 0), (0, 130, 0), (40, 110, 0), (40, 140, 0), (80, 80, 0), (80, 130, 0), (120, 100, 0), (120, 135, 0))], None),
+                            [bpy.context.scene.collection])
+    root.rebuild_display(flat)
+    te = mod("trimedge")
+    ui(bpy.ops.ed.undo_push, message="two")
+    yield 0.4
+    ui(bpy.ops.surfcore.curve_fit, 'INVOKE_DEFAULT', True)
+    yield 0.3
+    yield from click(px(at(0.3)))
+    yield from click(px(at2(0.3)))
+    bpy.context.scene.surfcore_pick_mode = "EDGE"
+    yield from click(px(te.points("sheet", "V0", 11)[4]))
+    bpy.context.scene.surfcore_pick_mode = "OBJECT"
+    yield from key('RET')
+    yield 0.6
+    names = [o.name for o in fits()]
+    kinds = {("edge" if build(o).get("edge") else build(o)["curves"][0]): o.name for o in fits()}
+    ok(set(kinds) == {"target", "second", "edge"} and len(names) == 3 and mm._state["running"] and len(model().fits) == 3 and all(tuple(build(o)["range"]) == (0.0, 1.0) for o in fits()),
+       "two curves and a surface edge clicked, Enter: a fit each, whole again, arrows on all", kinds, ranges())
+    j = lambda what: next(i for i, f in enumerate(model().fits) if f.name == kinds[what])
+    r = lambda what: tuple(build(bpy.data.objects[kinds[what]])["range"])
+    yield from press(grip2(1, j("second")), px(at2(0.7)))
+    yield 0.2
+    send('LEFTMOUSE', 'RELEASE', px(at2(0.7)))
+    yield 0.6
+    yield from press(grip2(0, j("edge")), px(te.points("sheet", "V0", 11)[3]))
+    send('LEFTMOUSE', 'RELEASE', px(te.points("sheet", "V0", 11)[3]))
+    yield 0.6
+    was = {q: r(q) for q in kinds}
+    ok(was["target"] == (0.0, 1.0) and abs(was["second"][1] - 0.7) < 0.01 and was["second"][0] == 0.0 and abs(was["edge"][0] - 0.3) < 0.02, "the arrows of two of them dragged: each its own", was)
+    yield from option("degree", 5)
+    kinds = {("edge" if build(o).get("edge") else build(o)["curves"][0]): o.name for o in fits()}
+    ok(len(fits()) == 3 and all(np.allclose(r(q), was[q], atol=1e-6) and build(bpy.data.objects[kinds[q]])["degree"] == 5 for q in was) and mm._state["running"],
+       "Degree 5 in the options window: all three, with their own ranges", {q: r(q) for q in kinds})
+    yield from option("end", 0.9)
+    ok(np.allclose(r("edge"), (was["edge"][0], 0.9), atol=1e-6) and np.allclose(r("second"), was["second"], atol=1e-6) and r("target") == (0.0, 1.0),
+       "End in the options window: the one dragged last", {q: r(q) for q in kinds})
+    yield from press(grip2(0, j("target")), px(at(0.4)))
+    send('LEFTMOUSE', 'RELEASE', px(at(0.4)))
+    yield 0.6
+    now = r("target")
+    ok(abs(now[0] - 0.4) < 0.01 and np.allclose(r("edge"), (was["edge"][0], 0.9), atol=1e-6), "an arrow of the third dragged after that", {q: r(q) for q in kinds})
+    yield from undo()
+    ok(r("target") == (0.0, 1.0) and np.allclose(r("second"), was["second"]) and len(model().fits) == 3 and np.allclose(model().fits[j("target")].r, (0.0, 1.0)),
+       "undo: that drag back, the arrows show it", {q: r(q) for q in kinds})
+    ui(bpy.ops.ed.redo)
+    yield 0.6
+    ok(r("target") == now and np.allclose(model().fits[j("target")].r, now), "redo", {q: r(q) for q in kinds})
+    yield from undo()
+    yield from undo()
+    ok(not fits() and not mm._state["running"], "undo: before the tool (an option changed runs it again, with the dragged arrows)", ranges())

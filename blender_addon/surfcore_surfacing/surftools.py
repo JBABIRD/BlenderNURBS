@@ -96,7 +96,26 @@ def note_keys(keys):
         if k in _pick_order:
             _pick_order.remove(k)
         _pick_order.append(k)
+    anew = NEW in _pick_order
     del _pick_order[:-64]
+    if anew and NEW not in _pick_order:
+        _pick_order.insert(0, NEW)
+
+
+NEW = "\n"                # in the pick order: from here on it was picked anew (a click that replaces the picks, a tool that is done)
+
+
+def note_new():
+    note_keys([NEW])
+
+
+def ordered(keys):
+    """The picked `keys` in pick order as a tool's record keeps them: with the place where picking began anew."""
+    order = {k: i for i, k in enumerate(_pick_order)}
+    at = order.get(NEW, -1)
+    keys = sorted(keys, key=lambda k: order.get(k, -1))
+    old = [k for k in keys if order.get(k, -1) < at]
+    return [*old, NEW, *keys[len(old):]]
 
 
 def _input_curves(context):
@@ -134,7 +153,8 @@ RAIL_BOUNDS = ("cont_gen_start", "cont_gen_end", "cont_rail1", "cont_rail2")
 def rail_continuity(sc, S, curves, spec):
     """Boundaries of a rail surface made G1 / G2 to the surfaces whose natural edges they lie on (Alias'
     continuity at the generation and rail boundaries; G0 = position, the default). The rail surface's
-    edge for each input is found by distance; the Align core does the rows."""
+    edge for each input is found by distance; the Align core does the rows. Boundaries set to "POSITION" (Position Kept) keep their
+    place; "G0" (G0 Position) goes off its curve where it does not start in the tangent plane of a G1 / G2 boundary beside it (`meet`)."""
     nb = spec.get("neighbours") or {}
     notes = []
     nprof = spec.get("profiles", 1)
@@ -145,9 +165,10 @@ def rail_continuity(sc, S, curves, spec):
         roles["cont_gen_end"] = nprof - 1      # the last generation curve
     if len(curves) - nprof >= 2:
         roles["cont_rail2"] = nprof + 1
+    S0, want, sides, masters, medges = S, {}, {}, {}, {}
     for key in RAIL_BOUNDS:
         level = spec.get(key, "G0")
-        if level == "G0" or key not in roles:
+        if level in ("G0", "POSITION") or key not in roles:
             continue
         k = roles[key]
         n = nb.get(str(k))
@@ -158,6 +179,7 @@ def rail_continuity(sc, S, curves, spec):
         try:
             if level in ("IMPLIED", "IMPLIED_CURV"):
                 m, me = implied_master(sc, curves[k], S, se)
+                want[key], sides[key], masters[key], medges[key] = "G1", se, m, me
                 S = snap_knots(sc.align_surface(m, me, S, se, "G1", 1.0)[0])
             else:
                 from .surfedit import polynomial_surface
@@ -167,6 +189,7 @@ def rail_continuity(sc, S, curves, spec):
                 M = polynomial_surface(m)
                 if str(k) in segs:              # Curve Segments: the neighbour along the used part of its edge
                     M = surface_part(sc, M, me, *segs[str(k)])
+                want[key], sides[key], masters[key], medges[key] = level, se, snap_knots(M), me
                 if level == "ANGLE":
                     S = tangent_angle(sc, S, se, M, angle_goal(sc, S, se, M))
                 elif key in (spec.get("colinear_off") or ()) and level in ("G1", "G2"):
@@ -178,6 +201,15 @@ def rail_continuity(sc, S, curves, spec):
                     S, _b, _far = sc.align_surface(M, me, S, se, level, 1.0)
         except ValueError as e:
             notes.append(f"{key[5:].replace('_', ' ')}: " + ("Implied Tangent: " if level.startswith("IMPLIED") else "") + str(e))
+    held = [edge_along(sc, S0, curves[k]) for key, k in roles.items() if spec.get(key) == "POSITION"]
+    if held and want:
+        from .edges import edge_curve
+        from .units import mm_per_unit
+        if any(held_row(S, se, edge_curve(S0, se))[1] * mm_per_unit() > HOLD_TOL_MM for se in held):
+            sp = {**spec, "max_new_spans": 0} if spec.get("explicit") else {"insert_mid": False, **spec}
+            S, more = meet(sc, S0, want, sides, masters, medges, sp, {x: nb[str(roles[x])] for x in want if str(roles[x]) in nb and str(roles[x]) not in segs},
+                           {x: x for x in want}, {x: x[5:].replace("_", " ") for x in want}, held)
+            notes += more
     return S, "; ".join(notes)
 
 
@@ -201,6 +233,18 @@ CONT_ITEMS = [("G0", "G0 Position", ""), ("G1", "G1 Tangent", ""), ("G2", "G2 Cu
                                                     "angles has the same curvature on both sides, so this is Implied Tangent"),
               ("ANGLE", "Tangent Angle", "An angle to the surface whose edge it is: taken from the other boundaries at both ends "
                                          "of the edge, blended between (0 at both ends is G1 Tangent)")]
+# Alias 2027.1 (alias_check/BOUNDARY_FREE_2027.md): Square has Free Boundary (the default: it moves where another edge's continuity needs it) and
+# G0 Position (it stays). Rail has G0 Position only, its default, and that moves as Square's free one; the one that stays is Surfcore's own there.
+# The identifier of what moves is G0 in both, so that older files, metadata and scripts mean the same.
+BOUND_ITEMS = [("G0", "Free Boundary", "The edge may move where another edge's continuity needs it (Alias' default)"),
+               ("POSITION", "G0 Position", "The edge is kept exactly like the boundary curve. Where that curve does not start in the "
+                                           "tangent plane of a neighbouring G1 / G2 edge, that edge misses its continuity at the corner")] \
+    + CONT_ITEMS[1:]
+RAIL_ITEMS = [("G0", "G0 Position", "Position only. The edge may move where a G1 / G2 edge beside it needs it (as Alias; its default)"),
+              ("POSITION", "Position Kept", "The edge is kept exactly on its curve (Surfcore's own, not in Alias). Where the curve does not start in the "
+                                            "tangent plane of a neighbouring G1 / G2 edge, that edge misses its continuity at the corner")] \
+    + CONT_ITEMS[1:]
+HOLD_TOL_MM = 0.001             # Rail: a boundary at Position Kept that G1 / G2 beside it moves by less counts as kept
 PLANAR_TOL_MM = 0.01            # Alias' position tolerance: how far a boundary may leave its plane
 PLANAR_TOL_ANGLE = 1.0          # degrees: what Alias 2027.1's Set Planar still takes for flat (curve_warp)
 PLANAR_SAME = (0.002, 1.0)      # degrees: loops of one plane in it: turned (Alias: 0.003 makes two), and the line between their first points off
@@ -410,14 +454,14 @@ def square_continuity(sc, S0, curves, spec):
     """Square's boundary continuity (Alias: per boundary, G1 / G2 to the surface whose edge it is). Every
     boundary is aligned in turn (the Align core); where two aligned boundaries meet they share CVs, so the
     result is checked along each and, as Alias' Insert at Midpoint, a knot goes into the middle of the span
-    with the largest deviation and the alignment is redone, up to Max. New Spans per edge. Returns
-    (surface, notes)."""
-    from .trimedge import is_trim, joint, leaning, side
+    with the largest deviation and the alignment is redone, up to Max. New Spans per edge. A boundary set to G0 Position
+    is put back on its curve each time (`meet`), a free one may move. Returns (surface, notes)."""
+    from .trimedge import is_trim, leaning, side
     nb = spec.get("neighbours") or {}
     want, notes = {}, []
     for k, key in enumerate(SQUARE_BOUNDS):
         level = spec.get(key, "G0")
-        if level == "G0" or k >= len(curves):
+        if level in ("G0", "POSITION") or k >= len(curves):
             continue
         if level not in ("IMPLIED", "IMPLIED_CURV") and not nb.get(str(k)):
             notes.append(f"boundary {k + 1}: {level} needs a surface edge as input (Pick > Edge)")
@@ -440,14 +484,78 @@ def square_continuity(sc, S0, curves, spec):
             notes.append(f"boundary {k + 1}: Implied Tangent: {e}")
             del want[k]
     S0 = square_blend(sc, S0, curves, spec, {k: (masters[k], medges[k]) for k in want if want[k] != "ANGLE"})
+    held = [edge_along(sc, S0, curves[k]) for k, key in enumerate(SQUARE_BOUNDS) if spec.get(key) == "POSITION" and k < len(curves)]
+    if not want:
+        return S0, notes
+    S, more = meet(sc, S0, want, sides, masters, medges, spec, {k: nb[str(k)] for k in want if str(k) in nb},
+                   dict(enumerate(SQUARE_BOUNDS)), {k: f"boundary {k + 1}" for k in want}, held)
+    return S, notes + more
+
+
+def held_row(S, se, crv):
+    """S with its CV row at the edge se put on the curve crv, which that edge was before a neighbouring edge was aligned (the row's knots hold
+    crv's: spans were only added, degrees only raised, so this is exact). Returns (S, how far the row had moved)."""
+    from .curvefit import Basis
+    du, dv, ku, kv, nu, nv, sp, sw = S
+    along_v = se[0] == "U"
+    d, k, n = (dv, kv, nv) if along_v else (du, ku, nu)
+    row = lambda A: A[0 if se[1] == "0" else -1] if along_v else A[:, 0 if se[1] == "0" else -1]
+    B = Basis(d, k)
+    g = np.array([np.mean(k[i + 1:i + d + 1]) for i in range(n)])
+    f = (g - k[d]) / (k[-d - 1] - k[d])
+    a, b = crv[1][crv[0]], crv[1][-crv[0] - 1]
+    C = Basis(crv[0], crv[1])(a + (b - a) * f)
+    w = np.ones(len(crv[2])) if crv[3] is None else np.asarray(crv[3], dtype=float)
+    H = np.linalg.solve(B(g), C @ np.c_[np.asarray(crv[2], dtype=float) * w[:, None], w])
+    P = np.array(sp, dtype=float).reshape(nu, nv, 3)
+    W = np.ones((nu, nv)) if sw is None else np.array(sw, dtype=float).reshape(nu, nv)
+    new = H[:, :3] / H[:, 3:]
+    far = float(np.linalg.norm(new - row(P), axis=1).max())
+    row(P)[:] = new
+    row(W)[:] = H[:, 3]
+    return (du, dv, ku, kv, nu, nv, [tuple(map(float, q)) for q in P.reshape(-1, 3)],
+            None if sw is None and np.abs(W - 1.0).max() < 1e-12 else [float(x) for x in W.ravel()]), far
+
+
+def meet(sc, S0, want, sides, masters, medges, spec, nb, keys, names, held=()):
+    """S0 with the continuity `want` ({boundary: level}) at its edges `sides` to `masters` at their edges `medges`, with new spans until it is
+    reached (square_continuity). `held`: edges of S0 kept in position: where one does not start in a neighbouring boundary's tangent plane,
+    that boundary misses its continuity at the corner, the new spans go there and a note says so (Alias' help: continuity then "usually
+    fails" and the isoparms at the corner increase). nb: {boundary: (surface, edge)}; keys: {boundary: its option}. Returns (surface, notes)."""
+    from .edges import edge_curve
     from .surfopts import angle_goal, edge_angles, tangent_angle
+    from .trimedge import is_trim, joint
+    notes = []
+    rows = [(se, edge_curve(S0, se)) for se in held]
+
+    def corners(S, k):
+        """The parameter ranges at the ends of edge k that cannot be tangent (a boundary in position beside it) and have a span of 1/32 of the edge
+        or less there: new spans would only make that shorter. [(from, to)], in parameters along the edge."""
+        d, kn = (S[1], S[3]) if sides[k][0] == "U" else (S[0], S[2])
+        a, b, inner = kn[d], kn[-d - 1], [x for x in kn if kn[d] < x < kn[-d - 1]]
+        ends = {"0": (a, inner[0] if inner else b), "1": (inner[-1] if inner else a, b)}
+        at = [ends[se[1]] for se in held if se[0] != sides[k][0]]
+        return [(x, y) for x, y in at if (y - x) <= (b - a) / 32.0 * (1.0 + 1e-9)]
+
+    def away(S, k, ts, dev):
+        """dev without the values in `corners`."""
+        ts, dev = np.asarray(ts, dtype=float), np.array(dev, dtype=float)
+        for x, y in corners(S, k):
+            dev[(ts >= x - 1e-12) & (ts <= y + 1e-12)] = 0.0
+        return dev
+    def corner_part(S, k):
+        """How much of edge k near its corners is out of tangent, when that is the only part (else 0)."""
+        if not held or want[k] == "ANGLE":
+            return 0.0
+        ts, ang = map(np.asarray, _edge_angles(sc, S, sides[k], masters[k], 257))
+        f, off = (ts - ts[0]) / (ts[-1] - ts[0]), ang > SQUARE_G1_TOL
+        part = max((min(x, 1.0 - x) for x in f[off]), default=0.0)
+        return part + 1.0 / 256.0 if off.any() and part < 0.25 else 0.0
     goals = {k: angle_goal(sc, S0, sides[k], masters[k]) for k in want if want[k] == "ANGLE"}
 
     def off_angle(S, k, fs):                    # Tangent Angle: degrees from the angle wanted there
         a, b = goals[k]
         return np.abs((edge_angles(sc, S, sides[k], masters[k], fs) - (a + (b - a) * fs) + 180.0) % 360.0 - 180.0)
-    if not want:
-        return S0, notes
     max_new = int(spec.get("max_new_spans", 10))
     added = {k: 0 for k in want}
     extra = {"u": [], "v": []}
@@ -466,16 +574,17 @@ def square_continuity(sc, S0, curves, spec):
                                                          _edge_uv_line(masters[k], medges[k]), [0.0, 0.0, -1.0],
                                                          [], 0.0)[0])
                     continue
-                if SQUARE_BOUNDS[k] in (spec.get("colinear_off") or ()) and level in ("G1", "G2") \
-                        and spec.get(SQUARE_BOUNDS[k]) == level:
+                if keys[k] in (spec.get("colinear_off") or ()) and level in ("G1", "G2") and spec.get(keys[k]) == level:
                     from .surfopts import skew_align    # Colinear off: the isoparms need not line up with the neighbour's
                     S = snap_knots(skew_align(sc, masters[k], medges[k], S, sides[k], level, max_new,
                                               spec.get("insert_mid", True) is not False)[0])
                     continue
                 S = snap_knots(sc.align_surface(masters[k], medges[k], S, sides[k], level, 1.0)[0])
             except ValueError as e:
-                notes.append(f"boundary {k + 1}: {e}")
+                notes.append(f"{names[k]}: {e}")
                 return S, notes
+        for se, c in rows:
+            S = held_row(S, se, c)[0]
         bad = []
         for k, level in want.items():
             if level == "ANGLE":
@@ -484,19 +593,21 @@ def square_continuity(sc, S0, curves, spec):
                     bad.append((k, ang, 0.0))
                 continue
             _gap, ang, crel = sc.face_edge_continuity(S, sides[k], masters[k], 40)
-            if level != "IMPLIED" and str(k) in nb and is_trim(nb[str(k)][1]):
-                _gap, ang, crel = joint(*nb[str(k)], S, sides[k], 40)      # (on the surface, not on the ribbon)
+            if k in nb and is_trim(nb[k][1]):
+                _gap, ang, crel = joint(*nb[k], S, sides[k], 40)      # (on the surface, not on the ribbon)
             if ang > SQUARE_G1_TOL or (level == "G2" and crel > SQUARE_G2_TOL):
                 bad.append((k, ang, crel))
-        if not bad or all(added[k] >= max_new for k, _a, _c in bad):
+        todo = [k for k, _a, _c in bad if added[k] < max_new]
+        if held:                                    # (a corner that cannot be reached gets no more spans)
+            todo = [k for k in todo if want[k] == "ANGLE" or away(S, k, *_edge_angles(sc, S, sides[k], masters[k], 129)).max() > SQUARE_G1_TOL]
+        if not todo:
             for k, ang, crel in bad:
-                notes.append(f"boundary {k + 1}: {want[k]} not reached "
-                             + (f"in {max_new} new spans " if max_new else "with these spans ")
+                notes.append(f"{names[k]}: {want[k]} not reached "
+                             + (f"within {free:.0%} of the edge from a boundary that is kept in position and does not start tangent there " if (free := corner_part(S, k)) else
+                                f"in {max_new} new spans " if max_new else "with these spans ")
                              + f"({ang:.3g} deg" + (f", curvature {crel * 100:.2g}%" if want[k] == "G2" else "") + ")")
             return S, notes
-        for k, _a, _c in bad:
-            if added[k] >= max_new:
-                continue
+        for k in todo:
             d = "v" if sides[k] in ("U0", "U1") else "u"
             deg = S[1] if d == "v" else S[0]
             kn = list(S[3] if d == "v" else S[2])
@@ -505,7 +616,8 @@ def square_continuity(sc, S0, curves, spec):
                 fs = np.linspace(0.0, 1.0, 33)
                 ts, ang = brk[0] + (brk[-1] - brk[0]) * fs, off_angle(S, k, fs)
             else:
-                ts, ang = _edge_angles(sc, S, sides[k], masters[k])
+                ts, ang = _edge_angles(sc, S, sides[k], masters[k], 129 if held else 33)
+                ang = away(S, k, ts, ang)
             t = float(ts[int(np.argmax(ang))])
             j = max(i for i in range(len(brk) - 1) if brk[i] <= t or i == 0)
             j = min(j, len(brk) - 2)
@@ -5473,13 +5585,13 @@ class SURFCORE_OT_square(_CurveTool, bpy.types.Operator):
     bl_label = "Square"
 
     min_degree: IntProperty(name="Degree", default=3, min=1, max=9, description="Surface degree (Alias: 3)")
-    cont_b1: EnumProperty(name="Boundary 1", items=CONT_ITEMS, default="G0",
+    cont_b1: EnumProperty(name="Boundary 1", items=BOUND_ITEMS, default="G0",
                           description="Continuity to the surface whose edge the first boundary is (Pick > Edge)")
-    cont_b2: EnumProperty(name="Boundary 2", items=CONT_ITEMS, default="G0",
+    cont_b2: EnumProperty(name="Boundary 2", items=BOUND_ITEMS, default="G0",
                           description="Continuity to the surface whose edge the second boundary is")
-    cont_b3: EnumProperty(name="Boundary 3", items=CONT_ITEMS, default="G0",
+    cont_b3: EnumProperty(name="Boundary 3", items=BOUND_ITEMS, default="G0",
                           description="Continuity to the surface whose edge the third boundary is")
-    cont_b4: EnumProperty(name="Boundary 4", items=CONT_ITEMS, default="G0",
+    cont_b4: EnumProperty(name="Boundary 4", items=BOUND_ITEMS, default="G0",
                           description="Continuity to the surface whose edge the fourth boundary is")
     blend_type: EnumProperty(name="Blend Type", default="CUBIC", items=[
         ("LINEAR", "Linear", "The interior from the boundary curves only"),
@@ -6125,13 +6237,13 @@ class SURFCORE_OT_rail(_CurveTool, bpy.types.Operator):
     profiles: IntProperty(name="Generation curves", default=1, min=1, max=10,
                          description="Generation curves picked first; three or more need two rails (the surface runs through each)")
     end_scale: FloatProperty(name="End scale (1 rail)", default=1.0, min=0.0)
-    cont_gen_start: EnumProperty(name="Start Generation", items=CONT_ITEMS, default="G0",
+    cont_gen_start: EnumProperty(name="Start Generation", items=RAIL_ITEMS, default="G0",
                                  description="Continuity to the surface whose edge the first generation curve is")
-    cont_gen_end: EnumProperty(name="End Generation", items=CONT_ITEMS, default="G0",
+    cont_gen_end: EnumProperty(name="End Generation", items=RAIL_ITEMS, default="G0",
                                description="Continuity at the second generation curve (with two)")
-    cont_rail1: EnumProperty(name="Rail 1", items=CONT_ITEMS, default="G0",
+    cont_rail1: EnumProperty(name="Rail 1", items=RAIL_ITEMS, default="G0",
                              description="Continuity to the surface whose edge the first rail is")
-    cont_rail2: EnumProperty(name="Rail 2", items=CONT_ITEMS, default="G0",
+    cont_rail2: EnumProperty(name="Rail 2", items=RAIL_ITEMS, default="G0",
                              description="Continuity to the surface whose edge the second rail is")
     explicit_control: bpy.props.BoolProperty(name="Explicit Control", default=False,
                                              description="Set the degree and spans of the result (Alias option)")
@@ -6150,10 +6262,10 @@ class SURFCORE_OT_rail(_CurveTool, bpy.types.Operator):
     view_vector: FloatVectorProperty(name="View Plane", size=3, default=(1.0, 0.0, 0.0),
                                      description="The vector square to the plane the generation curve turns in (Alias: 1, 0, 0)")
     max_new_spans: IntProperty(name="Max. New Spans", default=10, min=0, max=50,
-                               description="Most spans inserted on each edge to reach its continuity (Colinear off; Alias: 10)")
+                               description="Most spans inserted on each edge to reach its continuity (Alias: 10)")
     insert_mid: bpy.props.BoolProperty(name="Insert at Midpoint", default=False,
                                        description="New spans go into the middle of the span with the largest continuity deviation; off: "
-                                                   "where the deviation is largest (Colinear off; Alias' stored default: off)")
+                                                   "where the deviation is largest (Alias' stored default: off)")
     colinear_gen_start: bpy.props.BoolProperty(name="Colinear Gen. 1", default=True, description=COLINEAR_TIP)
     colinear_gen_end: bpy.props.BoolProperty(name="Colinear Gen. 2", default=True, description=COLINEAR_TIP)
     colinear_rail1: bpy.props.BoolProperty(name="Colinear Rail 1", default=True, description=COLINEAR_TIP)
@@ -6219,9 +6331,10 @@ class SURFCORE_OT_rail(_CurveTool, bpy.types.Operator):
                 sub = row.row(align=True)
                 sub.active = getattr(self, b) in ("G1", "G2")
                 sub.prop(self, "colinear_" + b[5:], toggle=True)
-            if not all(getattr(self, "colinear_" + b[5:]) for b in RAIL_BOUNDS if getattr(self, b) in ("G1", "G2")):
-                lay.prop(self, "max_new_spans")         # (colinear boundaries are met exactly, no spans are added there)
-                lay.prop(self, "insert_mid")
+        used = [getattr(self, b) for b in RAIL_BOUNDS]
+        if not self.explicit_control and ("POSITION" in used or not all(getattr(self, "colinear_" + b[5:]) for b, v in zip(RAIL_BOUNDS, used) if v in ("G1", "G2"))):
+            lay.prop(self, "max_new_spans")             # (colinear boundaries are met exactly, no spans are added there; beside one kept in position they are)
+            lay.prop(self, "insert_mid")
         if self.explicit_control:
             for p in ("deg_gen", "deg_path", "spans_gen", "spans_path"):
                 lay.prop(self, p)
@@ -6285,6 +6398,7 @@ class SURFCORE_OT_rail(_CurveTool, bpy.types.Operator):
                and not self.explicit_control]
         if off:                                     # (older specs: colinear on every boundary)
             spec["colinear_off"] = off
+        if (off or "POSITION" in [spec[key] for key in RAIL_BOUNDS]) and not self.explicit_control:
             if self.max_new_spans != 10:
                 spec["max_new_spans"] = self.max_new_spans
             if self.insert_mid:
@@ -6378,7 +6492,9 @@ class SURFCORE_OT_tube_flange(_CurveTool, bpy.types.Operator):
             from .chainrun import edge_runs
             more = [r for r in edge_runs(context, edges) if len(r) > 1]
             runs, edges = runs + more, [e for e in edges if not any(e == x for r in more for x, _s in r)]
-        if not runs and not edges and (not cs or not ss):
+        from .surfedit import COS_KEY
+        under = {c.name: ss[0] if ss else object_named(json.loads(c.get(COS_KEY, "{}")).get("surface", "")) for c in cs}
+        if not runs and not edges and (not cs or not ss) or None in under.values():
             self.report({'INFO'}, "Pick a curve on a surface and the surface")
             return {'CANCELLED'}
         # as Alias: the tube and the flange are two surfaces
@@ -6399,9 +6515,9 @@ class SURFCORE_OT_tube_flange(_CurveTool, bpy.types.Operator):
                 **({"range": True, "range_start": self.range_start, "range_end": self.range_end} if self.modify_range else {}),
                 **({"explicit": {"explicit": True, "u_degree": self.u_degree, "v_degree": self.v_degree,
                                  "max_spans": self.max_spans}} if self.explicit_control else {})}
-        side = {c.name: _tube_side(sc, curve_world(c), surface_world(ss[0].name)) for c in cs} if ss else {}
-        specs = {(c, p): {"tool": "TFLANGE", "rule": "STATIONS", "curves": [c.name], "surfaces": [ss[0].name], "side": side[c.name],
-                          "part": p, **opts} for c in cs for p in parts if ss}
+        side = {c.name: _tube_side(sc, curve_world(c), surface_world(under[c.name].name)) for c in cs}
+        specs = {(c, p): {"tool": "TFLANGE", "rule": "STATIONS", "curves": [c.name], "surfaces": [under[c.name].name], "side": side[c.name],
+                          "part": p, **opts} for c in cs for p in parts}
         specs.update({(bpy.data.objects[n], p, e): {"tool": "TFLANGE", "rule": "STATIONS", "curves": [], "surfaces": [n], "edge": e,
                                                     "side": 1.0, "part": p, **opts} for n, e in edges for p in parts})
         for run in runs:                        # Chain Select: built through along the run

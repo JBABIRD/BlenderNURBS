@@ -65,8 +65,10 @@ def new_curve(context, name, crv_world, like=None):
 
 
 def _select(context, obs):
+    from . import remember_selection
     for o in context.selected_objects:
         o.select_set(False)
+    remember_selection(context.view_layer)              # (else a curve changed in place counts as unpicked with its display: it was left unpicked)
     for o in obs:
         o.select_set(True)
     if obs:
@@ -3117,11 +3119,11 @@ def start_smooth_later(names):
 
 
 class SURFCORE_OT_curve_fit(bpy.types.Operator):
-    """Fit Curve: a smooth curve along each picked curve, or through the vertices of a picked mesh, by Alias' fitter. As Alias'
-    control window: Curve Name, Curvature (a curvature comb locator on the new curve, off), Deviation (a locator at
-    the largest distance from the source, on), Degree 3, Spans 1, Create History (on); Start / End fit a part of the
-    picked curves, also by dragging the arrows at the fit's ends (one picked curve, with history); run the tool again for the next part. Surfcore's own,
-    not in Alias: Join Curves, one curve through all picked ones"""
+    """Fit Curve: a smooth curve along each picked curve or surface edge (also trim edges), or through the vertices of a picked mesh, by
+    Alias' fitter. As Alias' control window: Curve Name, Curvature (a curvature comb locator on the new curve, off), Deviation (a locator at
+    the largest distance from the source, on), Degree 3, Spans 1, Create History (on). Drag the arrows at a fit's ends (with history; Start /
+    End) to fit a part only; then a click on the rest of the curve fits that part too, a click on another fit of the curve opens that one.
+    Reset deletes the fits of the curve. Surfcore's own, not in Alias: Join Curves, one curve through all picked ones"""
     bl_idname = "surfcore.curve_fit"
     bl_label = "Fit Curve"
     bl_options = {'REGISTER', 'UNDO'}
@@ -3138,10 +3140,15 @@ class SURFCORE_OT_curve_fit(bpy.types.Operator):
     join: BoolProperty(name="Join Curves", default=False,
                        description="One curve through all picked curves, end to end in the order of the picks (not in Alias, "
                                    "where every picked curve gets its own fit)")
-    start: FloatProperty(name="Start", default=0.0, min=0.0, max=1.0, precision=4, subtype='FACTOR',
+    # (Start and End belong to one result: the next run fits the whole curve again)
+    start: FloatProperty(name="Start", default=0.0, min=0.0, max=1.0, precision=4, subtype='FACTOR', options={'SKIP_SAVE'},
                          description="Fit from here on each picked curve (fraction of its parameter range; not with Join Curves)")
-    end: FloatProperty(name="End", default=1.0, min=0.0, max=1.0, precision=4, subtype='FACTOR',
+    end: FloatProperty(name="End", default=1.0, min=0.0, max=1.0, precision=4, subtype='FACTOR', options={'SKIP_SAVE'},
                        description="Fit up to here on each picked curve (fraction of its parameter range; not with Join Curves)")
+    # several curves: the ranges their arrows were dragged to, {"inputs": [["C", curve, start, end] | ["E", surface, edge, start, end]]};
+    # Start and End are those of the curves not listed
+    ranges: StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'})
+    META_KEEP = ("start", "end", "ranges")
 
     def draw(self, context):
         L = self.layout
@@ -3154,15 +3161,23 @@ class SURFCORE_OT_curve_fit(bpy.types.Operator):
         L.prop(self, "join")
         col = L.column(align=True)
         col.active = not self.join
+        if self.ranges and not self.join:
+            theirs = [r[0] for r in fit_ranges(self.ranges)]
+            col.label(text=", ".join(n for n in json.loads(self.sc_inputs or "[]") if n not in theirs) or "The dragged edge")
         col.prop(self, "start")
         col.prop(self, "end")
+        L.operator("surfcore.curve_fit_reset", text="Reset")
 
     def execute(self, context):
         import json
+        from .edges import set_picked
         from .surftools import BUILD_KEY
+        from .trimedge import picked_with
         from .units import mm_per_unit
         pts = []
         cs = picked_curves(context)
+        meshes = [o for o in context.selected_objects if o.type == 'MESH' and not any(k in o for k in ("sc_display", "sc_curve", "sc_surface"))]
+        cs += picked_with(context, cs or meshes)[0]         # (surface name, edge): surface edges, also trim edges
         name = self.curve_name.strip() or "fit_curve"
         if cs:
             t0, t1 = sorted((self.start, self.end))
@@ -3170,42 +3185,50 @@ class SURFCORE_OT_curve_fit(bpy.types.Operator):
             if len(runs[0]) == 1 and t1 - t0 < 1e-6:
                 self.report({'INFO'}, "Fit Curve: Start and End are the same")
                 return {'CANCELLED'}
-            fits, bad = [], []
+            fits, bad, own = [], [], fit_ranges(self.ranges)
             for run in runs:
                 try:
-                    fits.append((run, *fit_from_curves(run, self.degree, self.spans, (t0, t1))))
+                    rng = own.get(fit_key(run[0]), (t0, t1)) if len(run) == 1 else (0.0, 1.0)
+                    fits.append((run, rng, *fit_from_curves(run, self.degree, self.spans, rng)))
                 except (ValueError, np.linalg.LinAlgError) as e:
-                    bad.append(f"{run[0].name}: {e}" if len(runs) > 1 else str(e))
+                    bad.append(f"{fit_key(run[0])[0]}: {e}" if len(runs) > 1 else str(e))
             obs = []
-            for run, c, _dev in fits:
+            for run, rng, c, _dev in fits:
                 ob = new_curve(context, name, c)
-                if self.history:
-                    ob[BUILD_KEY] = json.dumps({"tool": "FIT", "curves": [o.name for o in run], "degree": self.degree,
-                                                "spans": self.spans, "range": [t0, t1]})
-                fit_locators(context, ob, run, (t0, t1) if len(run) == 1 else (0.0, 1.0), self.deviation, self.curvature)
+                n_edges = sum(isinstance(o, tuple) for o in run)
+                if self.history and (len(run) == 1 or not n_edges):         # (joined edges: no history)
+                    ob[BUILD_KEY] = json.dumps({"tool": "FIT", **({"curves": [], "surfaces": [run[0][0]], "edge": run[0][1]} if n_edges else
+                                                                  {"curves": [o.name for o in run]}), "degree": self.degree,
+                                                "spans": self.spans, "range": list(rng) if len(run) == 1 else [t0, t1]})
+                fit_locators(context, ob, run, rng, self.deviation, self.curvature)
                 obs.append(ob)
             if not obs:
                 self.report({'WARNING'}, "Fit Curve: " + "; ".join(bad[:3]))
                 return {'CANCELLED'}
             _select(context, obs)
-            if len(obs) == len(runs) == len(cs) == 1 and self.history:     # Alias: arrow manipulators at both ends of the fit
+            set_picked(context.scene, [])
+            if len(obs) == len(cs) and self.history:        # Alias: arrow manipulators at both ends of each fit
                 from .meshman import made as start_manipulators
                 start_manipulators(self, obs[0])
-            dev = max(f[2] for f in fits) * mm_per_unit(context.scene)
+            dev = max(f[3] for f in fits) * mm_per_unit(context.scene)
             text = ("Fit Curve: " + (f"{len(obs)} curves, " if len(obs) > 1 else "") + f"degree {self.degree}, {self.spans} span(s), "
-                    f"max={dev:.4f} mm" + (", history" if self.history else ""))
+                    f"max={dev:.4f} mm" + (", history" if BUILD_KEY in obs[0] else ""))
+            wide = [(fit_beyond(run[0], rng, c), dev_) for run, rng, c, dev_ in fits if len(run) == 1]
+            wide = max([w for w, dev_ in wide if w > 2.0 * dev_ + fit_tolerance()], default=0.0) * mm_per_unit(context.scene)
+            if wide:                                    # (max is measured from the target to the fit, as Alias' Deviation)
+                text += f"; it runs up to {wide:.1f} mm away from the curve: try more spans or a higher degree"
             if bad:
                 self.report({'WARNING'}, f"{text}; no fit for {'; '.join(bad[:3])}")
+            elif wide:
+                self.report({'WARNING'}, text)
             else:
                 self.report({'INFO'}, text)
             return {'FINISHED'}
-        else:
-            for o in context.selected_objects:
-                if o.type == 'MESH' and not o.get("sc_display"):
-                    M = o.matrix_world
-                    pts += [tuple(M @ v.co) for v in o.data.vertices]
+        for o in meshes:
+            M = o.matrix_world
+            pts += [tuple(M @ v.co) for v in o.data.vertices]
         if len(pts) < self.degree + self.spans:
-            self.report({'INFO'}, "Pick curves, or a mesh with enough vertices (in order)")
+            self.report({'INFO'}, "Pick curves or surface edges (Pick > Edge), or a mesh with enough vertices (in order)")
             return {'CANCELLED'}
         try:
             c, _far = curvefit.fit(curvefit.PointSource(pts), self.degree, self.spans, fit_tolerance())
@@ -3220,14 +3243,105 @@ class SURFCORE_OT_curve_fit(bpy.types.Operator):
         return {'FINISHED'}
 
 
+def fit_key(src):
+    """(name, edge or None) of a target of Fit Curve: a curve object or a picked edge (surface name, edge)."""
+    return src if isinstance(src, tuple) else (src.name, None)
+
+
+def fit_ranges(text):
+    """The option `ranges` as {(name, edge or None): (start, end)}."""
+    try:
+        rows = json.loads(text)["inputs"] if text else []
+    except (ValueError, KeyError):
+        rows = []
+    return {(r[1], r[2] if r[0] == "E" else None): (float(r[-2]), float(r[-1])) for r in rows}
+
+
+def fit_target(src):
+    """The curve (world) that is fitted: a curve object's, or a picked edge's."""
+    if isinstance(src, tuple):
+        from .trimedge import curve
+        return curve(*src)
+    return world(src)
+
+
+def fit_sources(spec):
+    """The targets of a fit's history: curve objects, or the edge (surface name, edge). A missing one raises ValueError."""
+    if spec.get("edge"):
+        if object_named(spec["surfaces"][0]) is None:
+            raise ValueError("the surface is missing")
+        return [(spec["surfaces"][0], spec["edge"])]
+    out = [object_named(n) for n in spec["curves"]]
+    if any(c is None for c in out):
+        raise ValueError("an input curve is missing")
+    return out
+
+
+def fits_of(key):
+    """The fits with history of one target (`fit_key`), each of it alone: [(start, end, object)], along the target."""
+    from .nametable import with_keys
+    from .surftools import BUILD_KEY
+    out = []
+    for o in with_keys((BUILD_KEY,)):
+        if '"FIT"' in o[BUILD_KEY]:
+            sp = json.loads(o[BUILD_KEY])
+            if sp.get("tool") == "FIT" and key == ((sp["surfaces"][0], sp["edge"]) if sp.get("edge") else
+                                                   (sp["curves"][0], None) if len(sp["curves"]) == 1 else None):
+                out.append((*map(float, sp.get("range", (0.0, 1.0))), o))
+    return sorted(out, key=lambda x: x[:2])
+
+
+class SURFCORE_OT_curve_fit_reset(bpy.types.Operator):
+    """Fit Curve's Reset (Alias): all fits of the current target curve are deleted, with their locators; the target is picked. A fit that
+    something else is built from stays"""
+    bl_idname = "surfcore.curve_fit_reset"
+    bl_label = "Reset Fit Curve"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        from .curveman import current_fit
+        from .edges import set_picked
+        from .measure import LOC_KEY
+        from .surftools import history_plan
+        ob = current_fit(context)
+        if ob is None:
+            self.report({'INFO'}, "Reset: pick a curve made by Fit Curve (with history)")
+            return {'CANCELLED'}
+        try:
+            src = fit_sources(json.loads(ob["sc_build"]))[0]
+        except ValueError as e:
+            self.report({'WARNING'}, f"Reset: {e}")
+            return {'CANCELLED'}
+        fits = [o for _a, _b, o in fits_of(fit_key(src))]
+        used = {o.name for o in fits if set(history_plan([o.name])) - {o.name}}
+        gone = {o.name for o in fits} - used
+        for o in list(bpy.data.objects):
+            if o.name not in gone and LOC_KEY in o and gone & set((json.loads(o[LOC_KEY]).get("live") or {}).get("inputs") or ()):
+                bpy.data.objects.remove(o)
+        for n in gone:
+            for c in list(bpy.data.objects[n].children):
+                if c.get("sc_display"):
+                    bpy.data.objects.remove(c)
+            bpy.data.objects.remove(bpy.data.objects[n])
+        if isinstance(src, tuple):
+            _select(context, [])
+            set_picked(context.scene, [src])
+        else:
+            _select(context, [src])
+        self.report({'WARNING'} if used else {'INFO'}, f"Fit Curve: {len(gone)} fit(s) of {fit_key(src)[0]} deleted"
+                    + (f"; {', '.join(sorted(used))} stays, something is built from it" if used else ""))
+        return {'FINISHED'}
+
+
 def fit_locators(context, fit, sources, rng, deviation, curvature):
     """Alias' Fit Curve locators: Deviation (the largest distance from the source, over the fitted range, to the new
     curve; a live locator that follows both) and Curvature (a comb on the new curve)."""
     from .diagnose import make_deviation
     if deviation:
         for src in sources:
+            name, edge = fit_key(src)
             make_deviation(context, f"{fit.name}_deviation",
-                           {"tool": "CC", "inputs": [src.name, fit.name], "length": "TRUE",
+                           {"tool": "CC", "inputs": [name, fit.name], **({"edge": edge} if edge else {}), "length": "TRUE",
                             "opts": {"min": False, "max": True, "mean": False, "comb": False},
                             "t0": float(rng[0]), "t1": float(rng[1])})
     if curvature:
@@ -3254,13 +3368,23 @@ def fit_tolerance():
     return 0.1 / mm_per_unit(bpy.context.scene)
 
 
+def fit_beyond(src, rng, c):
+    """How far the fit c itself goes from the part rng of its target. (Alias' rule measures only from the target to the fit, so a fit
+    of few spans to a strongly bent curve can run far out and back; also in Alias, see FIT_CURVE_2027.md.)"""
+    from .curvefit import Basis, CurveSource
+    F = Basis(c[0], c[1])
+    P = F(np.linspace(F.a[0], F.end, 201)) @ np.array(c[2], float)
+    S = CurveSource(fit_target(src), rng)(np.linspace(0.0, 1.0, 401))
+    return float(np.sqrt(((P[:, None] - S[None]) ** 2).sum(-1).min(1)).max())
+
+
 def fit_from_curves(cs, degree, spans, rng=(0.0, 1.0)):
     """Fit Curve on curves with Alias' fitter (curvefit.py). With one curve the fit gets that curve's parameter range
     (Alias: fit_curve's knots 0 .. 3 for a 3-span source), or the part Start .. End of it (`rng`, fractions; the fit's
     knots then span that part's parameters). Several curves are joined end to end in pick order (not compared).
     Returns (curve, largest distance of the source from it)."""
     if len(cs) == 1:
-        w = world(cs[0])
+        w = fit_target(cs[0])
         c, far = curvefit.fit(curvefit.CurveSource(w, rng), degree, spans, fit_tolerance())
         pts = _range_points(w, *rng)
         a, b = _domain(w)
@@ -3268,7 +3392,7 @@ def fit_from_curves(cs, degree, spans, rng=(0.0, 1.0)):
     else:
         pts = []
         for o in cs:
-            p = _sc().curve_polyline(world(o), 30)
+            p = _sc().curve_polyline(fit_target(o), 30)
             if pts and np.linalg.norm(np.array(p[0]) - np.array(pts[-1])) > np.linalg.norm(np.array(p[-1]) - np.array(pts[-1])):
                 p = list(reversed(p))
             pts += [tuple(q) for q in (p if not pts else p[1:])]
@@ -3303,11 +3427,13 @@ def project_curve_fit(pts, degree, spans, tol=None, uv=None):
 
 
 def update_fit_build(ob, spec):
-    cs = [object_named(n) for n in spec["curves"]]
-    if any(c is None for c in cs):
-        raise ValueError("an input curve is missing")
-    c, _dev = fit_from_curves(cs, spec["degree"], spec["spans"], tuple(spec.get("range", (0.0, 1.0))))
+    c, _dev = fit_from_curves(fit_sources(spec), spec["degree"], spec["spans"], tuple(spec.get("range", (0.0, 1.0))))
     replace_curve(ob, c)
+    if spec.get("edge"):                                # (the locators were measured when the surface moved, before the fit followed)
+        from .curveman import _deviations
+        from .diagnose import remeasure
+        for o in list(_deviations(spec["surfaces"][0], ob.name)):
+            remeasure(bpy.context, o)
 
 
 def geometric_fit(pts, degree, spans, iterations=20):
@@ -3703,6 +3829,10 @@ def update_fillet_build(ob, spec, cuts):
         if given:
             ob[BUILD_KEY] = json.dumps(spec)
         raise
+    if "piece" in spec:                          # (Keep Original: a curve's part up to the fillet)
+        i = spec["piece"]
+        got = trim_to_fillet(a, b, ua, ub, nrm)[i]
+        arc = base[i] if got is None else got[0]
     put_state(ob, _local_state(ob, arc))
     if rt and all(c.mode != 'EDIT' for c in cs):
         cut_curves(cs, spec, trim_to_fillet(a, b, ua, ub, nrm), cuts, last)
@@ -3769,6 +3899,8 @@ class SURFCORE_OT_curve_fillet(_Edit, bpy.types.Operator):
                         description="The fillet's degree: G1 3 to 6, G2 Curvature 5 to 7, G0 Chamfer any; the nearest one the "
                                     "section has is taken (Alias' default 5)")
     trim: BoolProperty(name="Trim", default=False)        # Alias: originals are not trimmed
+    keep_original: BoolProperty(name="Keep Original", default=False,
+                                description="Trim: the two curves stay as they are, new curves are made of the parts that are kept")
     history: BoolProperty(name="Create History", default=True,
                           description="The fillet follows when one of the two curves changes (Alias default); with Trim the "
                                       "curves are trimmed again")
@@ -3792,7 +3924,7 @@ class SURFCORE_OT_curve_fillet(_Edit, bpy.types.Operator):
         rows += {"ARC": ["arc_range"], "G2": ["curvature_side"], "G3": ["curvature_side"]}.get(sec, [])
         if sec in self.DEGREES:
             rows += ["explicit"] + (["degree"] if self.explicit else [])
-        for n in rows + ["trim", "history"]:
+        for n in rows + ["trim"] + (["keep_original"] if self.trim else []) + ["history"]:
             col.prop(self, n)
 
     def execute(self, context):
@@ -3812,9 +3944,12 @@ class SURFCORE_OT_curve_fillet(_Edit, bpy.types.Operator):
             self.report({'WARNING'}, str(e))
             return {'CANCELLED'}
         made = [new_curve(context, "fillet", arc, cs[0])]
+        keep = self.trim and self.keep_original
         pieces = trim_to_fillet(a, b, ua, ub, nrm) if self.trim else [None, None]
+        if keep:                                         # (Alias' Keep Original; a curve that ends at its contact: all of it)
+            made += [new_curve(context, "trim_curve", q if got is None else got[0], o) for o, q, got in zip(cs, (a, b), pieces)]
         history = self.history
-        if history and self.trim and self._ring(cs):
+        if history and self.trim and not keep and self._ring(cs):
             history = False
             self.report({'INFO'}, "Curve Fillet: no history: with Trim, a curve on surface or a curve built from the other "
                                   "one cannot be trimmed again")
@@ -3822,15 +3957,19 @@ class SURFCORE_OT_curve_fillet(_Edit, bpy.types.Operator):
             from .surftools import BUILD_KEY, retrim_stamp
             spec = {"tool": "CURVEFILLET", "curves": [o.name for o in cs], "surfaces": [], **opts, "view": list(self.sc_view),
                     "near": [float(_norm_param(c, _sc().curve_closest(c, p)[0])) for c, p in zip((a, b), near)]}
-            if self.trim:
+            if keep:
+                for i, o in enumerate(made[1:]):
+                    o[BUILD_KEY] = json.dumps({**spec, "keep": True, "piece": i})
+                spec["keep"] = True
+            elif self.trim:
                 spec.update(retrim={o.name: curve_state(o) for o in cs}, retrim_at=retrim_stamp(), cut_ends={})
                 cut_curves(cs, spec, pieces, {}, {o.name: True for o in cs})
             made[0][BUILD_KEY] = json.dumps(spec)
-        else:
+        elif not keep:
             for o, got in zip(cs, pieces):
                 if got is not None:
                     replace_curve(o, got[0])
-        _select(context, made)
+        _select(context, made[:1])
         return {'FINISHED'}
 
     @staticmethod
@@ -4815,44 +4954,6 @@ def combine_curves(a, b, tol, axes=None, rule="ALIAS"):
 
 # --------------------------------------------------------------------------- Align (curve to curve)
 
-def _end_point(crv, end):
-    return np.array(crv[2][-1] if end == "end" else crv[2][0], dtype=float)
-
-
-def align_ends(slave, master, where=None):
-    """(slave_end, master_end): the slave's end nearer to where it was picked (else the end nearer
-    the master), and the master's end nearer to that slave end."""
-    S, M = world(slave), world(master)
-    if where is not None:
-        w = np.array(where, dtype=float)
-        se = "end" if np.linalg.norm(w - _end_point(S, "end")) < np.linalg.norm(w - _end_point(S, "start")) else "start"
-    else:
-        se = min(("start", "end"), key=lambda e: min(np.linalg.norm(_end_point(S, e) - _end_point(M, f))
-                                                     for f in ("start", "end")))
-    p = _end_point(S, se)
-    me = min(("start", "end"), key=lambda f: np.linalg.norm(p - _end_point(M, f)))
-    return se, me
-
-
-def align_curve_to(slave, master, slave_end, master_end, level, tangent_scale):
-    """Align `slave` (at slave_end) to `master` (at master_end) in world space and write it.
-    Returns (far_end_affected, continuity text)."""
-    from . import to_local
-    sc = _sc()
-    M, S = world(master), world(slave)
-    new, _betas, far = sc.align_curve(M, master_end, S, slave_end, level, tangent_scale)
-    old = np.array(S[2], dtype=float)
-    if len(new[2]) != len(old) or np.abs(np.array(new[2]) - old).max() > 1e-12 or list(new[1]) != list(S[1]):
-        replace_curve(slave, new)
-    scn = bpy.context.scene
-    lv, gap, ang, crel = sc.curve_continuity(M, master_end, world(slave), slave_end, scn.surfcore_tol_position,
-                                             scn.surfcore_tol_angle, scn.surfcore_tol_curv / 100.0)
-    from . import REPORT_KEY
-    text = f"{lv}  gap {gap:.1e}  angle {ang:.1e} deg  curvature diff {crel * 100:.3f}%"
-    slave[REPORT_KEY] = text
-    return far, text
-
-
 class SURFCORE_OT_curve_align(_Edit, bpy.types.Operator):
     """Align (Alias Object Edit, curves): move the end CVs of the first picked curve so it meets the second
     (the master) with G0 to G3 continuity; the other CVs stay"""
@@ -4872,37 +4973,8 @@ class SURFCORE_OT_curve_align(_Edit, bpy.types.Operator):
         cs = self.curves(context)
         if not cs:
             return {'CANCELLED'}
-        return run_curve_align(self, context, cs[0], cs[1])
-
-
-def run_curve_align(op, context, slave, master):
-    """Align `slave` to `master` with the options of `op` (continuity, tangent_scale, and history in
-    `history` or `live`); the ends chosen at the first run are kept in op.sc_ends for the options window."""
-    import json
-    from .surftools import BUILD_KEY, _pick_where
-    if op.sc_ends:
-        se, me = json.loads(op.sc_ends)
-    else:
-        se, me = align_ends(slave, master, _pick_where.get(slave.name))
-        op.sc_ends = json.dumps([se, me])
-    try:
-        far, text = align_curve_to(slave, master, se, me, op.continuity, op.tangent_scale)
-    except ValueError as e:
-        op.report({'WARNING'}, f"Align: {e}")
-        return {'CANCELLED'}
-    history = op.history if hasattr(op, "history") else op.live
-    if history:
-        slave[BUILD_KEY] = json.dumps({"tool": "ALIGN", "curves": [master.name], "surfaces": [],
-                                       "slave_end": se, "master_end": me, "level": op.continuity,
-                                       "tangent_scale": op.tangent_scale})
-    elif BUILD_KEY in slave and json.loads(slave[BUILD_KEY]).get("tool") == "ALIGN":
-        del slave[BUILD_KEY]
-    _select(context, [slave])
-    msg = f"Align {op.continuity} ({slave.name} {se} -> {master.name} {me}): {text}"
-    if far:
-        msg += "  [few CVs: the moved CVs also shape the far end, so its curvature changed]"
-    op.report({'INFO'}, msg)
-    return {'FINISHED'}
+        from .curvealign import run
+        return run(self, context, cs[0], cs[1])
 
 
 def mirror_curve(crv, plane):
@@ -4954,10 +5026,8 @@ def update_curve_build(ob, spec, cuts=None):
         update_fit_build(ob, spec)
         return
     if spec["tool"] == "ALIGN":
-        master = object_named(spec["curves"][0])
-        if master is None:
-            raise ValueError("the master curve is missing")
-        align_curve_to(ob, master, spec["slave_end"], spec["master_end"], spec["level"], spec.get("tangent_scale", 1.0))
+        from .curvealign import update
+        update(ob, spec)
         return
     if spec["tool"] in ("PROJECT", "INTERSECT", "ISOANGLE"):     # Project, Intersect, Iso Angle curves with Create History
         from .curvehist import update
@@ -5374,6 +5444,17 @@ def curve_plane_hits(A, origin, normal):
     return hits
 
 
+def distance_at(A, u):
+    """The arc length from the start to the parameter u."""
+    sc = _sc()
+    a, _b = _domain(A)
+    xg, wg = np.polynomial.legendre.leggauss(16)
+    cuts = [a, *sorted({float(t) for t in A[1] if a < t < u}), float(u)]
+    cuts = [x + (y - x) * i / 4 for x, y in zip(cuts, cuts[1:]) for i in range(4)] + [float(u)]
+    return sum(0.5 * (y - x) * sum(w * float(np.linalg.norm(sc.curve_eval(A, float(0.5 * (x + y) + 0.5 * (y - x) * g), 1)[1])) for g, w in zip(xg, wg))
+               for x, y in zip(cuts, cuts[1:]))
+
+
 def param_at_distance(A, dist):
     """Actual parameter at an arc length from the start (None at or beyond the ends)."""
     sc = _sc()
@@ -5442,6 +5523,13 @@ def _map_knots(crv, a, b):
     return (d, [a + (x - k0) * s for x in kn], P, W)
 
 
+def kept_piece(pieces, where):
+    """Curve Section's Trim: which piece stays: the one that was picked (at the point where), else the longest."""
+    if where is None:
+        return max(range(len(pieces)), key=lambda i: _length(pieces[i]))
+    return min(range(len(pieces)), key=lambda i: float(np.linalg.norm(np.array(_sc().curve_closest(pieces[i], tuple(where))[1]) - np.array(where))))
+
+
 class SURFCORE_OT_curve_section(_Edit, bpy.types.Operator):
     """Curve Section: cut (Trim), split (Segment) or slice the picked curves where they cross
     another curve, a surface or the construction plane, or at a parameter or a distance.
@@ -5466,6 +5554,7 @@ class SURFCORE_OT_curve_section(_Edit, bpy.types.Operator):
     distance: FloatProperty(name="Distance", default=0.0, min=0.0, unit='LENGTH',
                             description="Arc length from the start of each curve; 0: the middle of the parameter "
                                         "range (Alias 2027.1's Distance cuts there unless its marker is dragged)")
+    sc_places: bpy.props.StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'})        # where the markers in the view were dragged to
     exact: BoolProperty(name="Exact 3D intersections", default=False,
                         description="Curves must meet in 3D, a surface cuts where the curve passes through it "
                                     "(Alias: perspective views); off: crossings as seen in the view, a surface by "
@@ -5484,6 +5573,15 @@ class SURFCORE_OT_curve_section(_Edit, bpy.types.Operator):
             lay.prop(self, "distance")
         else:
             lay.prop(self, "exact")
+
+    def _places(self):
+        """{curve: fraction of its parameter range}: where the markers were dragged to, unless the option was changed since."""
+        if not self.sc_places or self.criterion == "GEOMETRY":
+            return {}
+        import json
+        d = json.loads(self.sc_places)
+        same = d["criterion"] == self.criterion and abs(d["value"] - (self.parameter if self.criterion == "PARAMETER" else self.distance)) < 1e-9 * max(1.0, abs(d["value"]))
+        return d["at"] if same else {}
 
     def _inputs(self, context):
         from . import is_surface
@@ -5518,10 +5616,12 @@ class SURFCORE_OT_curve_section(_Edit, bpy.types.Operator):
             return {'CANCELLED'}
         tol = max(float(getattr(context.scene, "surfcore_tol_position", 1e-5)), 1e-9)
         sc = _sc()
-        cuts = {}
+        cuts, places = {}, self._places()
         for o in targets:
             A = world(o)
-            if self.criterion == "PARAMETER":           # a fraction of the parameter range (Alias: the middle)
+            if o.name in places:
+                us = [_at(A, places[o.name])]
+            elif self.criterion == "PARAMETER":         # a fraction of the parameter range (Alias: the middle)
                 a, b = _domain(A)
                 us = [a + self.parameter * (b - a)] if 0.0 < self.parameter < 1.0 else []
             elif self.criterion == "DISTANCE":
@@ -5548,7 +5648,7 @@ class SURFCORE_OT_curve_section(_Edit, bpy.types.Operator):
         if not n_cut:
             self.report({'INFO'}, "Curve Section: no sections found")
             return {'CANCELLED'}
-        made = []
+        made, old = [], {n: (A, _pick_where.get(n)) for n, (A, us) in cuts.items() if us}
         if self.mode == "SLICE":
             pts = [tuple(sc.curve_eval(cuts[o.name][0], float(u), 0)[0]) for o in targets for u in cuts[o.name][1]]
             if self.slice_type == "CURVE":
@@ -5595,16 +5695,15 @@ class SURFCORE_OT_curve_section(_Edit, bpy.types.Operator):
                     for pc in pieces[1:]:            # Alias: the first piece stays, the others are "CrvSection"
                         made.append(new_curve(context, "CrvSection", pc, o))
                     continue
-                where = _pick_where.get(o.name)
-                if where is not None:          # the piece that was picked
-                    keep = min(pieces, key=lambda pc: float(np.linalg.norm(
-                        np.array(sc.curve_closest(pc, tuple(where))[1]) - np.array(where))))
-                else:
-                    keep = max(pieces, key=_length)
-                replace_curve(o, keep)
+                replace_curve(o, pieces[kept_piece(pieces, _pick_where.get(o.name))])
                 made.append(o)
         if made:
             _select(context, made)
+        if self.criterion != "GEOMETRY" and made:       # Alias: a marker on each curve, dragged along it
+            from .curveman import note_section
+            from .meshman import made as start_manipulators
+            note_section(self, [(o.name, *old[o.name], _norm_param(cuts[o.name][0], cuts[o.name][1][0])) for o in targets if o.name in old], made)
+            start_manipulators(self, made[0])
         what = {"TRIM": "trimmed", "SEGMENT": "segmented", "SLICE": "sliced"}[self.mode]
         self.report({'INFO'}, f"Curve Section: {len(targets)} curve(s) {what} at {n_cut} section(s)")
         return {'FINISHED'}
@@ -5675,7 +5774,7 @@ class SURFCORE_OT_sort_sections(_Edit, bpy.types.Operator):
 CLASSES = (SURFCORE_OT_sort_sections, SURFCORE_OT_curve_section, SURFCORE_OT_combine_curves, SURFCORE_OT_add_points, SURFCORE_OT_break_inflections,SURFCORE_OT_curve_rebuild, SURFCORE_OT_curve_reverse, SURFCORE_OT_curve_extend, SURFCORE_OT_curve_offset,
            SURFCORE_OT_curve_planarize, SURFCORE_OT_curve_smooth, SURFCORE_OT_curve_break, SURFCORE_OT_curve_join, SURFCORE_OT_curve_break_keypoint,
            SURFCORE_OT_curve_join_keypoint, SURFCORE_OT_curve_attach,
-           SURFCORE_OT_curve_duplicate, SURFCORE_OT_curve_fit, SURFCORE_OT_curve_fillet, SURFCORE_OT_curve_trim,
+           SURFCORE_OT_curve_duplicate, SURFCORE_OT_curve_fit, SURFCORE_OT_curve_fit_reset, SURFCORE_OT_curve_fillet, SURFCORE_OT_curve_trim,
            SURFCORE_OT_curve_insert, SURFCORE_OT_curve_close, SURFCORE_OT_curve_project_tangent,
            SURFCORE_OT_curve_align)
 

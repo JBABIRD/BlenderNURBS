@@ -248,15 +248,8 @@ def _group_picks(g):
 def _units(obs):
     """What is copied: a group whose members are all picked (Pick Object picks whole groups) as a whole, else each
     picked object by itself."""
-    from .picking import group_members, top_group
-    out = []
-    for o in obs:
-        g = top_group(o)
-        if g is not None and all(m.select_get() for m in group_members(g) if not m.get("sc_group")):
-            o = g
-        if o not in out:
-            out.append(o)
-    return out
+    from .picking import picked_units
+    return picked_units(obs)
 
 
 def _euler_xyz(a):

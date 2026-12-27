@@ -125,3 +125,74 @@ def steps():
     yield from drag(free, (free[0], free[1] - 50), 'RIGHTMOUSE')
     ok(pi.point() is not None and (px(pi.point()) - m0).length < 1.0 and rv.view_distance > 1.2 * w, "an orthographic view zooms about it",
        rv.view_distance / w)
+    # the other settings (Alias' help): Locked, Show Jack off, Dolly to Mouse, Dynamic, None
+    prefs, wm = bpy.context.preferences.addons[M].preferences, bpy.context.window_manager
+    p0 = pi.point().copy()
+    q2 = Vector((0.03, 0.08, 0.016))
+    wm.surfcore_poi_locked = True
+    yield from clicks(px(q2))
+    a = px(p0)
+    yield from drag(a, (a[0] + 40, a[1]), 'LEFTMOUSE')
+    ok((pi.point() - p0).length == 0, "Locked: a click on the surface and a drag of the circle leave it", (pi.point() - p0).length)
+    wm.surfcore_poi_locked = False
+    yield from clicks(px(q2))
+    ok((pi.point() - q2).length < 0.0005, "not locked: it goes there again", (pi.point() - q2).length)
+    send('MOUSEMOVE', 'NOTHING', free)
+    yield 0.3
+
+    def view():
+        rv.view_perspective, rv.view_rotation, rv.view_location, rv.view_distance = 'PERSP', Quaternion((0.8, 0.45, 0.15, 0.3)).normalized(), (0.05, 0.05, 0), 0.5
+    view()
+    yield 0.3
+    prefs.poi_jack = False
+    yield from clicks(px(q))
+    shown = pi._state["held"]
+    send('MOUSEMOVE', 'NOTHING', free, **held)
+    send('LEFTMOUSE', 'PRESS', free, **held)
+    yield 0.1
+    send('MOUSEMOVE', 'NOTHING', (free[0] + 30, free[1]), **held)
+    yield 0.2
+    turning = pi._state["held"]
+    send('LEFTMOUSE', 'RELEASE', (free[0] + 30, free[1]), **held)
+    yield 0.2
+    send('MOUSEMOVE', 'NOTHING', free)
+    yield 0.3
+    send('LEFT_SHIFT', 'PRESS', free, shift=True)
+    send('LEFT_ALT', 'PRESS', free, shift=True, alt=True)
+    yield 0.3
+    again = pi._state["held"]
+    send('LEFT_ALT', 'RELEASE', free, shift=True)
+    send('LEFT_SHIFT', 'RELEASE', free)
+    yield 0.3
+    ok(shown and not turning and not again, "Show Point of Interest Jack off: shown when placed, not while turning or with the keys held", shown, turning, again)
+    prefs.poi_jack = True
+    vm3 = lambda m: vm.region_2d_to_vector_3d(region, rv, m)
+    mouse = (round(region.width * 0.7), round(region.height * 0.62))
+    for what, kw in (("Dolly to Mouse", {"dolly_to_point": False, "dolly_to_mouse": True}), ("None", {"poi_mode": "NONE"}), ("Dynamic", {"poi_mode": "DYNAMIC"})):
+        for n, v in kw.items():
+            setattr(prefs, n, v)
+        view()
+        yield 0.3
+        yield from clicks(px(q))                    # (None: places nothing)
+        ok((pi.point() is None) == (what == "None") and (pi._state["held"] and pi.jack(region, rv) is not None) == (what == "Dolly to Mouse"),
+           what + ": a click" + ("" if what == "Dolly to Mouse" else " (no jack)"), pi.point(), pi._state["held"])
+        ray, e0, ahead = vm3(mouse), eye(), rv.view_rotation @ Vector((0, 0, -1))
+        yield from drag(mouse, (mouse[0], mouse[1] + 40), 'RIGHTMOUSE')
+        way = (eye() - e0).normalized()
+        want = ahead if what == "Dynamic" else ray
+        ok((way - want).length < 2e-4 and (eye() - e0).length > 0.01, what + ": the dolly goes along " + ("the view" if what == "Dynamic" else "the line under the cursor"),
+           (way - want).length, (eye() - e0).length)
+        about = Vector((0, 0, 0)) if what == "None" else pi.point().copy()
+        m0, d0 = rv.view_rotation.inverted() @ (about - eye()), rv.view_rotation.copy()
+        yield from drag(free, (free[0] + 90, free[1] + 30), 'LEFTMOUSE')
+        ok((rv.view_rotation.inverted() @ (about - eye()) - m0).length < 1e-5 and rv.view_rotation.rotation_difference(d0).angle > 0.05,
+           what + ": the view turns about " + ("the origin" if what == "None" else "the point"), (rv.view_rotation.inverted() @ (about - eye()) - m0).length)
+        rv.view_perspective = 'ORTHO'
+        yield 0.3
+        w3 = vm.region_2d_to_location_3d(region, rv, mouse, rv.view_location)
+        w = rv.view_distance
+        yield from drag(mouse, (mouse[0], mouse[1] - 40), 'RIGHTMOUSE')
+        if what != "Dynamic":
+            ok((px(w3) - Vector(mouse)).length < 1.0 and rv.view_distance > 1.15 * w, what + ": an orthographic view zooms about the cursor", (px(w3) - Vector(mouse)).length)
+        for n, v in {"poi_mode": "PERSISTENT", "dolly_to_point": True, "dolly_to_mouse": False}.items():
+            setattr(prefs, n, v)

@@ -366,6 +366,14 @@ EVALUATE = [
     ("Visual Clip", "surfcore.visual_clip", {}),
 ]
 
+# Alias' Visualization menu (no palette tab of its own in Alias); beside the diagnostic shades in the Evaluate tab, and in the header's menu
+VISUALIZATION = [
+    ("Apply Shaders", "surfcore.apply_shaders", {}),
+    ("Shader Editor", "surfcore.shader_editor", {}),
+    ("Shader Library", "surfcore.shader_library", {}),
+    ("Default Shader", "surfcore.shader_default", {}),
+]
+
 
 # Alias command name (Menus.json) -> palette label, for marking menus
 ALIAS_IDS = {
@@ -468,6 +476,9 @@ ALIAS_IDS["AngularDeviation"] = "Angular Deviation"
 ALIAS_IDS["DeviationTable"] = "Deviation Table"
 ALIAS_IDS["CrossSectionManager"] = "Cross Section Editor"
 ALIAS_IDS["Contour"] = "Contour"
+ALIAS_IDS["ApplyShaders"] = "Apply Shaders"
+ALIAS_IDS["ShaderEditor"] = "Shader Editor"
+ALIAS_IDS["ToggleShaderLibrary"] = "Shader Library"
 ALIAS_IDS["Horizon"] = "Horizon"
 ALIAS_IDS["TwistRig"] = "Twist Rig"
 ALIAS_IDS["TransformerRig"] = "Transformer Rig"
@@ -660,7 +671,8 @@ SHORT = {
     "Surface to Surface": "Srfsrf", "Curve to Surface": "Crvsrf", "Mesh to Surface": "Mshsrf", "Object to Plane": "Objpln", "Angular Deviation": "Angdev", "Deviation Table": "Dvtbl",
     "Curve Curvature": "Crvcvtr", "Gap Check": "Gapchk", "Surface Continuity": "Srfcon", "Curve Continuity": "Crvcon", "Highlights": "Highlt",
     "Curvature": "Crvatr", "Contour": "Contur", "Horizon": "Hrzon", "Dynamic Section": "Dynsec", "Cross Section Editor": "Xsedit", "Min/Max Curvature": "Mxcrv", "Mass Properties": "Mass", "Check Model": "Ckmod",
-    "Deviation Map": "Dvmap", "Contact Analysis": "Cntct", "Dynamic Measurement": "Dynms", "Visual Clip": "Visclip", "Extend Free": "Extfree", "Revert Lattice Rig": "Revert",
+    "Deviation Map": "Dvmap", "Contact Analysis": "Cntct", "Dynamic Measurement": "Dynms", "Visual Clip": "Visclip", "Apply Shaders": "Apshd", "Shader Editor": "Shded", "Shader Library": "Shdlib",
+    "Default Shader": "Defshd", "Extend Free": "Extfree", "Revert Lattice Rig": "Revert",
     "Commit Lattice Rig": "Commit", "Mirror Display": "Mirdsp", "Wheel Instances": "Wheel", "Make Real Surfaces": "Mkreal", "Mirrored Copy": "Mircpy",
     "4 Point Surface": "4Ptsrf", "Transformer Rig": "Xfrig", "Add Flexible Targets": "Flex", "Add Rigid Targets": "Rigid",
     "Add Free Modifiers": "Freemod", "Add Predefined Modifiers": "Predef", "Add Constraints": "Constr", "Add Clampers": "Clamp",
@@ -914,6 +926,8 @@ class TabEvaluate(_Tab):
         from .icons import icon
         draw_entries(self.layout, context, self.entries)
         self.layout.separator(factor=0.4)
+        draw_entries(self.layout, context, VISUALIZATION)
+        self.layout.separator(factor=0.4)
         col = self.layout.box().column(align=True)
         col.prop(sc_, "surfcore_zebra", icon_value=icon("Zebra stripes"))
         if sc_.surfcore_zebra:
@@ -1070,6 +1084,14 @@ class TabSettings(_Tab):
         col.label(text="Mouse Button Mapping (Shift+Alt + mouse)")
         col.row(align=True).prop(p, "navigate", expand=True)
         col.prop(p, "dolly")
+        col.label(text="Point of Interest (Shift+Alt+click on geometry)")
+        col.row(align=True).prop(p, "poi_mode", expand=True)
+        if p.poi_mode == 'PERSISTENT':
+            col.prop(p, "poi_jack")
+            col.prop(p, "dolly_to_point")
+        if p.poi_mode != 'NONE':
+            col.prop(p, "dolly_to_mouse")
+            col.prop(context.window_manager, "surfcore_poi_locked")
         col = self.layout.column(align=True)
         col.label(text="Tolerances")
         col.prop(sc_, "surfcore_tol_position")
@@ -1091,7 +1113,7 @@ class TabSettings(_Tab):
 
 ALL_TABLES = (PICK, TRANSFORM, CURVES, KEYPOINT, BLEND_CURVE, CURVE_EDIT, OBJECT_EDIT, SYMMETRY_DISPLAY,
               SURFACES, SURFACE_EDIT, SUBDIVISION,
-              MESH, CONSTRUCTION, LOCATORS, EVALUATE)
+              MESH, CONSTRUCTION, LOCATORS, EVALUATE, VISUALIZATION)
 
 TabCurves.children = (TabKeypoint, TabBlendCurve)
 

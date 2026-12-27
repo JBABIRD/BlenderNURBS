@@ -1,20 +1,20 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 315 in all, as of **v0.479.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 319 in all, as of **v0.480.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
 | 🟢 | Built and checked | 301 |
-| 🟩 | Prototype, smoke-tested | 14 |
+| 🟩 | Prototype, smoke-tested | 18 |
 | 🟨 | Built, not in the catalogue | 0 |
 | 🟧 | Partly built | 0 |
 | 🟥 | Not built | 0 |
 
 240 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
-Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Subdivision](#subdivision) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate) · [Menus](#menus)
+Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Subdivision](#subdivision) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate) · [Visualization](#visualization) · [Menus](#menus)
 
 ## Foundations
 
@@ -128,7 +128,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | New CV Curve | 0.431.0 |  | New CV Curve and New Edit Point Curve (Alias defaults, checked against Alias to 4 decimals). v0.431.0 (2026-12-17): New Edit Point Curve at degree 2, 5 and 7 as Alias 2027.1, Chord and Uniform (EP_CURVE_DEGREE_2027.md, 8 curves within 1e-5 mm). |
 | 🟢 | New Edit Point Curve | 0.431.0 |  | New CV Curve and New Edit Point Curve (Alias defaults, checked against Alias to 4 decimals). v0.431.0 (2026-12-17): New Edit Point Curve at degree 2, 5 and 7 as Alias 2027.1, Chord and Uniform (EP_CURVE_DEGREE_2027.md, 8 curves within 1e-5 mm). |
 | 🟩 | New Sketch Curve | 0.470.0 | [SKETCH_2027.md](../alias_check/SKETCH_2027.md) | New Sketch Curve (v0.26.0): workspace tool, drag to draw on the construction plane; fitted with Alias' option defaults (Curve Degree 3, Tolerance 3 mm, Maximum Spans 2; pivot at the first CV): the fewest uniform spans within the tolerance. Alias gave degree 3, 2 spans for an ... |
-| 🟢 | Curve Fillet | 0.443.0 | [FILLET_ARC_2027.md](../alias_check/FILLET_ARC_2027.md) | Curve Fillet: degree 5, 1 span, curves not trimmed by default (checked in Alias); trimming is an option. Since v0.218.0 Alias' section and Center Radius (default 5 mm): CVs within 1e-4 mm of Alias' (alias_check/FILLET_ARC_2027.md). v0.251.0 (Alias 2027 help): Section Type G1 ... |
+| 🟢 | Curve Fillet | 0.480.0 | [FILLET_ARC_2027.md](../alias_check/FILLET_ARC_2027.md) | Curve Fillet: degree 5, 1 span, curves not trimmed by default (checked in Alias); trimming is an option. Since v0.218.0 Alias' section and Center Radius (default 5 mm): CVs within 1e-4 mm of Alias' (alias_check/FILLET_ARC_2027.md). v0.251.0 (Alias 2027 help): Section Type G1 ... |
 | 🟢 | Freeform Curve Blend | 0.265.0 | [FREEFORM_CURVE_BLEND_2027.md](../alias_check/FREEFORM_CURVE_BLEND_2027.md) | Freeform Curve Blend (v0.34.0; v0.165.0 rebuilt after Alias 2027.1, alias_check/FREEFORM_CURVE_BLEND_2027.md): workspace tool: click the first curve, then the second; as in Alias the blend joins the middles of the two curves (parameter 0.5, wherever they are clicked; Blend ... |
 | 🟢 | Circle |  |  | Circle: periodic, degree 5, 12 spans; matches Alias' CVs. |
 | 🟢 | New Curve on Surface | 0.251.0 | [NEW_COS_2027.md](../alias_check/NEW_COS_2027.md) | New Curve on Surface (v0.27.0): workspace tool; click points on a surface, Backspace, Enter. v0.251.0 (Alias 2027 help): middle click = the next point with the last point's U, right click = with its V (smoke test with the ray hit stubbed; the real mouse buttons not tested). ... |
@@ -219,8 +219,8 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Project Tangent | 0.444.0 | [PROJECT_TANGENT_2027.md](../alias_check/PROJECT_TANGENT_2027.md) | Project Tangent (alias_check/PROJECT_TANGENT_2027.md; checked v0.342.0: every option measured in Alias 2027.1 as Alias): Surfcore projects the end tangent into the surface's tangent plane and keeps its length, moving the second CV from the end. Alias 2027.1 does exactly that ... |
 | 🟢 | Curve Planarize | 0.24.0 | [PLANARIZE_2027.md](../alias_check/PLANARIZE_2027.md) | Curve Planarize (v0.24.0, alias_check/PLANARIZE_2027.md): Alias' options (Best / Axis / User Defined Plane / View, Lock Ends on, Principal Plane, Keep Originals on). Best + Lock Ends identical to Alias on two 3D curves (ends, tangent, arc length to 4 decimals). Compared with ... |
 | 🟢 | Curve & COS Trim | 0.443.0 | [CURVE_TRIM_2027.md](../alias_check/CURVE_TRIM_2027.md) | Curve & COS Trim (v0.290.0 checked against Alias 2027.1, alias_check/CURVE_TRIM_2027.md: two curves trimmed at once by a Ctrl-picked line, one curve cut by two lines with a Shift+click keep indicator (two pieces) and Trim Type Range: Alias' CVs and knots (every piece keeps ... |
-| 🟢 | Curve Section | 0.289.0 | [CURVE_SECTION_2027.md](../alias_check/CURVE_SECTION_2027.md) | Curve Section (v0.22.0, alias_check/CURVE_SECTION_2027.md): Alias' option window (Trim / Segment / Slice; Create Curve / Insert Edit Points / Insert Points; Geometry / Parameter / Distance; defaults Trim, Geometry). Geometry: the last picked curve or surface, or the ... |
-| 🟩 | Fit Curve | 0.477.0 | [FIT_CURVE_2027.md](../alias_check/FIT_CURVE_2027.md) | Fit Curve (Alias defaults: degree 3, 1 span). Checked in Alias (alias_check/FIT_CURVE_2027.md): Alias refits a picked curve geometrically (deviation 9.77 mm on the test; Surfcore's chord fit gave 11.92, since v0.56.0 a geometric fit with parameter corrections gives 10.91); ... |
+| 🟢 | Curve Section | 0.480.0 | [CURVE_SECTION_2027.md](../alias_check/CURVE_SECTION_2027.md) | Curve Section (v0.22.0, alias_check/CURVE_SECTION_2027.md): Alias' option window (Trim / Segment / Slice; Create Curve / Insert Edit Points / Insert Points; Geometry / Parameter / Distance; defaults Trim, Geometry). Geometry: the last picked curve or surface, or the ... |
+| 🟩 | Fit Curve | 0.480.0 | [FIT_CURVE_2027.md](../alias_check/FIT_CURVE_2027.md) | Fit Curve (Alias defaults: degree 3, 1 span). Checked in Alias (alias_check/FIT_CURVE_2027.md): Alias refits a picked curve geometrically (deviation 9.77 mm on the test; Surfcore's chord fit gave 11.92, since v0.56.0 a geometric fit with parameter corrections gives 10.91); ... |
 | 🟢 | Sort Sections | 0.430.0 |  | Sort Sections (v0.22.0): picked curves go to the collections X_sections, Y_sections, Z_sections, Other_sections by their constant coordinate. In Alias the tool did nothing with ordinary curves (it probably needs section data), so not compared. 2026-12-13 (Alias 2027.1): ... |
 | 🟢 | Reverse Curve | 0.450.0 | [REVERSE_CURVE_2027.md](../alias_check/REVERSE_CURVE_2027.md) | Reverse Curve (checked in Alias 2027.1, alias_check/REVERSE_CURVE_2027.md): the same result as Alias (CVs reversed, knots mirrored about the domain, the curve changed in place, name kept). Alias' tool waits with Reverse Active / Reverse All buttons; Surfcore reverses the ... |
 
@@ -294,7 +294,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Bevel | 0.242.0 | [BEVEL_2027.md](../alias_check/BEVEL_2027.md) | Bevel (v0.53.0; as Alias 2027.1 since v0.194.0, alias_check/BEVEL_2027.md): Sides Double / Single, Corner Type Arc / Line, Front / Back Cap, Bevel Width 1 mm, Bevel Depth 1 mm, Bevel Extrusion Depth 10 mm. A front bevel from the curve out to the outline offset by the width, ... |
 | 🟢 | Revolve |  |  | Revolve (Alias defaults), |
 | 🟢 | Skin | 0.443.0 | [SKIN_2027.md](../alias_check/SKIN_2027.md) | Skin (checked in Alias): ruled surfaces between neighbouring curves by default; one smooth surface with "Multiple surfaces" off. v0.252.0 (Alias 2027 help): Surface Structure Open (default) / Closed (three or more curves: also a skin from the last curve back to the first; ... |
-| 🟢 | Rail Surface | 0.450.0 | [RAIL_2027.md](../alias_check/RAIL_2027.md) | Rail Surface: one generation curve on one rail, or one or two between two rails. Checked in Alias (alias_check/RAIL_2027.md): one and two rails identical to 4 decimals. Alias' default is 2 rails; Surfcore takes the rail count from the picks. Rational rails (arcs) not checked. ... |
+| 🟢 | Rail Surface | 0.480.0 | [RAIL_2027.md](../alias_check/RAIL_2027.md) | Rail Surface: one generation curve on one rail, or one or two between two rails. Checked in Alias (alias_check/RAIL_2027.md): one and two rails identical to 4 decimals. Alias' default is 2 rails; Surfcore takes the rail count from the picks. Rational rails (arcs) not checked. ... |
 | 🟢 | Extrude |  |  | Extrude, |
 | 🟢 | Profile | 0.450.0 | [PROFILE_2027.md](../alias_check/PROFILE_2027.md) | Profile (v0.19.3; v0.211.0 as Alias 2027.1, alias_check/PROFILE_2027.md): profile curves swept along a path chain, one surface per profile and path curve, inputs' degrees and spans as Alias, U along the path. Five planar paths compared CV by CV: 2 and 3 spans exact ... |
 | 🟢 | Square | 0.450.0 | [REVOLVE_2027.md](../alias_check/REVOLVE_2027.md) | Square. Square v0.266.0 (Alias 2027 help): boundaries may be surface edges (Pick > Edge, mixed with curves in pick order), each with its continuity Boundary 1-4 G0 (default) / G1 / G2 to the surface whose edge it is (a plain curve gets a note); the boundaries are aligned in ... |
@@ -487,6 +487,21 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Isophotes | 0.123.0 | [ISOPHOTES_2027.md](../alias_check/ISOPHOTES_2027.md) | Diagnostic Shade > Isophotes (v0.123.0, alias_check/ISOPHOTES_2027.md; palette Evaluate > Isophotes): thin lines of equal brightness for a light vector, as Alias: lines where n . v = -1 + (2k+1)/Count (Count 8: +-0.125 .. +-0.875), Thickness x the line spacing wide, Sharpness ... |
 | 🟢 | Draft Angle | 0.443.0 | [DRAFT_EVAL_2027.md](../alias_check/DRAFT_EVAL_2027.md) | Diagnostic Shade > Surface Evaluation > Draft Angle (v0.120.0, alias_check/DRAFT_EVAL_2027.md; palette Evaluate > Draft Angle): the draft angle asin(n . d) against the pull direction (default +Z; X / Y / Z / View buttons or typed) colours the surfaces flat as Alias: blue ... |
 | 🟢 | Curvature Evaluation | 0.450.0 | [CURVATURE_EVAL_2027.md](../alias_check/CURVATURE_EVAL_2027.md) | Diagnostic Shade > Curvature Evaluation (v0.119.0, alias_check/CURVATURE_EVAL_2027.md; palette Evaluate > Curvature Evaluation): the surfaces are coloured flat by their curvature with Alias' default radius ramp (11 colours, magenta - blue - cyan - green 'flat' - yellow - ... |
+
+</details>
+
+## Visualization
+
+![Visualization](status/visualization.svg)
+
+<details><summary>Notes</summary>
+
+| | Tool | Version | Alias | Note |
+|---|---|---|---|---|
+| 🟩 | Apply Shaders | 0.480.0 |  | Apply Shaders (v0.480.0): click surfaces, or drag a box, to give them the current shader, by Component (default), Material, Object or Layer; a right click takes the shader from a surface. From Alias' help, not compared. |
+| 🟩 | Shader Editor | 0.480.0 |  | Shader Library, Shader Editor, Default Shader (v0.480.0, user request 2026-12-26; shaderlib.py, shadernodes.py, shaderdrop.py, shaderassets.py; Alias' Visualization menu): 60 automotive Blender materials (Principled BSDF and node groups; no images, scripts, drivers or UV ... |
+| 🟩 | Shader Library | 0.480.0 |  | Shader Library, Shader Editor, Default Shader (v0.480.0, user request 2026-12-26; shaderlib.py, shadernodes.py, shaderdrop.py, shaderassets.py; Alias' Visualization menu): 60 automotive Blender materials (Principled BSDF and node groups; no images, scripts, drivers or UV ... |
+| 🟩 | Default Shader | 0.480.0 |  | Shader Library, Shader Editor, Default Shader (v0.480.0, user request 2026-12-26; shaderlib.py, shadernodes.py, shaderdrop.py, shaderassets.py; Alias' Visualization menu): 60 automotive Blender materials (Principled BSDF and node groups; no images, scripts, drivers or UV ... |
 
 </details>
 

@@ -8,6 +8,9 @@ A group is an empty with `sc_group` and the objects parented to it (as the IGES 
 Object picks a group as a whole. Group puts the picked objects (for objects already in a group: their outermost
 group) into a new group "node" at the origin; Ungroup dissolves the picked objects' outermost groups one level (their
 members move up to the group's parent, staying where they are); Delete Null Nodes removes groups with nothing in them.
+An imported file is a group too (as Alias imports it), but it is not what is meant when some of its objects are picked (user, 2026-12-26): Group makes
+the new group inside the file, at the level all picked objects have in common, Ungroup dissolves the group the picked objects sit in; the file's own
+group only when everything in it is picked.
 Expand Instances ("Creates real geometry in place of instanced objects"): an instance is an empty instancing a
 collection; its objects are copied where it shows them (one level) and, as in Alias 2027.1, the instance stays as a
 plain group holding the copies (Alias: the instance group node is no longer an instance and holds copies of its
@@ -15,22 +18,57 @@ children, named #2). Duplicate Object's instances (menutools.py) become real cop
 """
 import bpy
 
+from bpy.props import StringProperty
+
 from .importing import GROUP_KEY, _parent
+from .picking import FILE_KEY
+
+
+def _file_of(ob):
+    """The node of the imported file that `ob` is in, or None."""
+    p = ob.parent
+    while p is not None and not p.get(FILE_KEY):
+        p = p.parent
+    return p
 
 
 def _roots(obs):
     """The picked objects as Alias sees them: each object's outermost group, else the object (no display children,
-    no group empties picked by themselves twice)."""
-    from .picking import top_group
-    out = []
+    no group empties picked by themselves twice). Inside an imported file: the groups picked as a whole, else the object."""
+    from .picking import owner, picked_units, top_group
+    out, inside = {}, []
     for o in obs:
-        if o.get("sc_display"):
-            o = o.parent or o
-        g = top_group(o)
-        r = g if g is not None else o
-        if r not in out:
-            out.append(r)
-    return out
+        o = owner(o)
+        if o.get(FILE_KEY) or _file_of(o) is not None:
+            inside.append(o)
+        else:
+            g = top_group(o)
+            out[g if g is not None else o] = True
+    for u in picked_units(inside) if inside else ():
+        out[u] = True
+
+    def under(o):
+        p = o.parent
+        while p is not None:
+            if p in out:
+                return True
+            p = p.parent
+        return False
+    return [o for o in out if not under(o)]
+
+
+def _common(obs):
+    """The innermost group that holds all of `obs`, or None."""
+    def up(o):
+        chain, p = [], o.parent
+        while p is not None:
+            if p.get(GROUP_KEY):
+                chain.append(p)
+            p = p.parent
+        return chain
+    chains = [up(o) for o in obs]
+    rest = [set(c) for c in chains[1:]]
+    return next((g for g in chains[0] if all(g in c for c in rest)), None)
 
 
 def alias_name(name):
@@ -50,7 +88,10 @@ def group(context, obs, name="node"):
     roots = _roots(obs)
     if not roots:
         return None
+    around = _common(roots)
     g = new_group(context, alias_name(name))
+    if around is not None:
+        _parent(g, around)
     for c in list(g.users_collection):
         c.objects.unlink(g)
     for c in roots[0].users_collection:
@@ -143,12 +184,13 @@ class SURFCORE_OT_group(bpy.types.Operator):
     bl_idname = "surfcore.group"
     bl_label = "Group"
     bl_options = {'REGISTER', 'UNDO'}
+    group_name: StringProperty(name="Name", default="", options={'SKIP_SAVE'}, description="The new group's name; empty: node, node#2 ... as Alias")
 
     def execute(self, context):
         from . import remember_selection
         picked = _picked(context)
         single = len(_roots(picked)) == 1
-        g = group(context, picked)
+        g = group(context, picked, self.group_name.strip() or "node")
         if g is None:
             self.report({'INFO'}, "Group: pick objects")
             return {'CANCELLED'}
@@ -173,12 +215,20 @@ class SURFCORE_OT_ungroup(bpy.types.Operator):
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
-        from .picking import top_group
-        gs = []
-        for o in _picked(context):
-            g = o if o.get(GROUP_KEY) else top_group(o.parent if o.get("sc_display") and o.parent else o)
-            if g is not None and g not in gs:
-                gs.append(g)
+        from .picking import object_group, owner, picked_units, top_group
+        gs, inside = {}, []
+        for o in map(owner, _picked(context)):
+            if o.get(FILE_KEY) or _file_of(o) is not None:
+                inside.append(o)
+                continue
+            g = o if o.get(GROUP_KEY) else top_group(o)
+            if g is not None:
+                gs[g] = True
+        for u in picked_units(inside) if inside else ():       # (in an imported file: what is picked as a whole, else the group around it)
+            g = u if u.get(GROUP_KEY) else object_group(u, False)
+            if g is not None:
+                gs[g] = True
+        gs = list(gs)
         if not gs:
             self.report({'INFO'}, "Ungroup: pick objects of a group")
             return {'CANCELLED'}

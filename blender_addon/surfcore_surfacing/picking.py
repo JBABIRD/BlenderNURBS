@@ -107,13 +107,76 @@ def top_group(ob):
     return g
 
 
-def group_members(g):
-    """A group and everything in it that can be picked (display children follow their owners). With Pick Object's
+FILE_KEY = "sc_iges_file"           # (cadshare.FILE_KEY: the node of an imported file)
+WHOLE_FILE = False                  # the default of Pick Object's option Whole File
+WHOLE_FILE_TIP = ("A click on a surface of an imported file picks the whole file (as Alias, where the file is the outermost group); "
+                  "off: the group the surface sits in, or the surface alone")
+
+
+def object_group(ob, whole_file=None):
+    """The group Pick Object takes with `ob`: inside an imported file the group the object sits in (Surfcore's own; Alias takes the whole file, its
+    outermost group: alias_check/PICK_OBJECT_LEVELS_2027.md, option Whole File), elsewhere the outermost one. None: the object is in no group, it is
+    picked alone. whole_file None: as the option is set."""
+    if whole_file is None:
+        whole_file = bool(getattr(getattr(bpy.context.scene, "surfcore_pick_opts", None), "whole_file", WHOLE_FILE))
+    if whole_file:
+        return top_group(ob)
+    out, p = [], ob.parent if ob is not None else None
+    while p is not None:
+        if p.get(FILE_KEY):
+            return out[0] if out else None
+        if p.get("sc_group"):
+            out.append(p)
+        p = p.parent
+    return out[-1] if out else None
+
+
+def children_table():
+    """{object: its children}, made once for many questions (Blender's own `children` looks through the whole file every time)."""
+    kids = {}
+    for o in bpy.data.objects.values():
+        if o.parent is not None:
+            kids.setdefault(o.parent, []).append(o)
+    return kids
+
+
+def _below(g, kids):
+    todo, out = list(kids.get(g, ())), []
+    while todo:
+        o = todo.pop()
+        out.append(o)
+        todo.extend(kids.get(o, ()))
+    return out
+
+
+def picked_units(obs):
+    """The objects `obs` as units, in order: the outermost group whose pickable members are all picked stands for them (an imported file's node too,
+    when everything in it is picked), else each object for itself."""
+    kids, full, out = children_table(), {}, {}
+
+    def whole(g):
+        if g not in full:
+            geo = [m for m in _below(g, kids) if not m.get("sc_display") and not m.get("sc_group") and m.visible_get()]
+            full[g] = bool(geo) and all(m.select_get() for m in geo)
+        return full[g]
+    for o in obs:
+        o = owner(o)
+        best, p = o, o if o.get("sc_group") else o.parent
+        while p is not None:
+            if p.get("sc_group") and whole(p):
+                best = p
+            p = p.parent
+        out[best] = True
+    return list(out)
+
+
+def group_members(g, kids=None):
+    """A group and everything in it that can be picked (display children follow their owners; kids: `children_table`, for many groups). With Pick Object's
     Filter Unpickable Layers (Alias: Filter Enabled) the members on Reference and Inactive layers stay out (hidden
     ones always: Blender cannot pick them)."""
     filt = bool(getattr(getattr(bpy.context.scene, "surfcore_pick_opts", None), "filter_unpickable", False))
     out = []
-    for c in g.children_recursive:
+    for c in g.children_recursive if kids is None else _below(g, kids):
         if c.get("sc_display") or not c.visible_get():
             continue
         if filt and (on_reference_layer(c) or _on_inactive_layer(c)):
@@ -546,7 +609,9 @@ def apply_pick(context, obs, how):
     with objects_by_name():                     # one name table for all the display lookups (large models)
         _apply_pick(context, obs, how)
     if how != "REMOVE":
-        from .surftools import note_picked
+        from .surftools import note_new, note_picked
+        if how == "REPLACE":
+            note_new()
         note_picked(obs)
     sync_display_selection(context.view_layer)
 
@@ -888,8 +953,10 @@ class SURFCORE_OT_pick_click(bpy.types.Operator):
         if context.mode != 'OBJECT':
             bpy.ops.object.mode_set(mode='OBJECT')
         if mode == "EDGE":
-            from .edges import edge_at, picked, set_picked
+            from .edges import edge_at, edge_key, note_place, picked, set_picked
+            from .surftools import note_keys
             e = edge_at(context, mouse)
+            note_place(context, e, mouse)
             cur = picked(context.scene)
             if self.how == "REPLACE":
                 cur = [e] if e else []
@@ -902,6 +969,8 @@ class SURFCORE_OT_pick_click(bpy.types.Operator):
             else:
                 cur = [x for x in cur if x != e] if e in cur else cur + [e]
             set_picked(context.scene, cur)
+            if e in cur:                                # (picked again: from now on)
+                note_keys([edge_key(e)])
             return {'FINISHED'}
         if mode == "CHAIN":
             from .importing import chain_from
@@ -945,8 +1014,8 @@ class SURFCORE_OT_pick_click(bpy.types.Operator):
             apply_pick(context, obs, how)
             self.report({'INFO'}, f"Pick Reference: {len(obs)} object(s)")
             return {'FINISHED'}
-        g = top_group(ob) if mode == "OBJECT" else None
-        if g is not None:               # Alias' Pick Object picks the whole top-level group
+        g = object_group(ob) if mode == "OBJECT" else None
+        if g is not None:               # Pick Object picks what is grouped together
             how = self.how
             if how == "TOGGLE":
                 how = "REMOVE" if g.select_get() else "ADD"
@@ -1224,6 +1293,7 @@ class SurfcorePickOptions(bpy.types.PropertyGroup):
     filter_unpickable: BoolProperty(name="Filter Unpickable Layers", default=False,
                                     description="Picking a group leaves out its members on Reference and Inactive "
                                                 "layers (Alias: Filter Enabled; pref mo_pick_layered_object 0: off)")
+    whole_file: BoolProperty(name="Whole File, as Alias", default=WHOLE_FILE, description=WHOLE_FILE_TIP)
     cos_visual: _bool("Visual", "Visual curves on surface (display-only results; Surfcore makes none of these yet)")
     cos_geometry: _bool("Geometry", "Geometry curves on surface (real curves on surface)")
 
@@ -1298,16 +1368,17 @@ class SURFCORE_OT_pick_locator(_OptionsOp, bpy.types.Operator):
 
 
 class SURFCORE_OT_pick_object(_OptionsOp, bpy.types.Operator):
-    """Pick Object: pick objects (a click on a group member picks the whole top-level group)"""
+    """Pick Object: pick objects (a click on a member of a group picks the whole group; Whole File: also an imported file)"""
     bl_idname = "surfcore.pick_object"
     bl_label = "Pick Object"
     bl_options = {'REGISTER', 'UNDO'}
     MODE = "OBJECT"
-    NAMES = ("filter_unpickable",)
+    NAMES = ("filter_unpickable", "whole_file")
 
     filter_unpickable: BoolProperty(name="Filter Unpickable Layers", default=False,
                                     description="Picking a group leaves out its members on Reference and Inactive "
                                                 "layers (Alias: Filter Enabled; default Filter Off)")
+    whole_file: BoolProperty(name="Whole File, as Alias", default=WHOLE_FILE, description=WHOLE_FILE_TIP)
 
 
 class SURFCORE_OT_pick_cos(_OptionsOp, bpy.types.Operator):

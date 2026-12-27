@@ -518,7 +518,8 @@ def has_manips(ob):
 
 
 def _is_curve(ob):
-    return ob is not None and "sc_curve" in ob
+    """What curveman.py has the manipulators of (Curve Section also leaves points)."""
+    return ob is not None and ("sc_curve" in ob or "sc_curve_point" in ob)
 
 
 def _stamp(ob):
@@ -613,6 +614,10 @@ def apply(context, what="Manipulator"):
 def follow(context):
     """After an undo, a redo or an edit elsewhere: take the surface as it stands now. False: it is gone."""
     ob = bpy.data.objects.get(_state["name"])
+    if ob is None:
+        from .curveman import Fit, Fits, fit_again
+        if isinstance(_state["model"], (Fit, Fits)):    # (the click for a further fit undone)
+            ob = fit_again(context)
     stamp = _stamp(ob)
     if stamp is None:
         return False
@@ -648,6 +653,10 @@ def step(context, kind, value, mouse, region, rv3d, shift=False, ctrl=False, alt
     _state.update(sel=key, typed="", note="")
     if key is None:
         return 'PASS'
+    if key[0] in ("REST", "FIT"):              # Fit Curve: the rest of the target, another fit of it
+        _state["sel"] = None
+        model.go(key)
+        return 'USED'
     if hasattr(model, "click") and model.click(key):
         _state["sel"] = None
         apply(context, "Flip Normal" if key[0] == "NORMAL" else "Manipulator")
@@ -888,8 +897,9 @@ def made(op, ob):
 def _on_load(*_args):
     stop()                                     # a file was loaded: the modal operator is gone
     _made.clear()
-    from .curveman import _tangent
+    from .curveman import _section, _tangent
     _tangent.clear()
+    _section.clear()
 
 
 CLASSES = (SURFCORE_OT_mesh_manip,)

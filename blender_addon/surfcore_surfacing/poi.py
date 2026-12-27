@@ -10,7 +10,11 @@ Alias 2027.1, Preferences > Navigation > Point of Interest Persistent with Dolly
   a click on an arrow looks at the point from that arrow's side: the point in the middle of the view, the distance kept, world Z up;
   a drag that starts on the circle moves the point along the geometry.
 What the camera does with it is in navigate.py.
-Surfcore's own: on a curve the jack has one arrow, the tangent; on a mesh only the normal's (not looked at in Alias).
+Alias' other settings, from its help (not tried in Alias; preferences `poi_mode`, `poi_jack`, palette Settings):
+  Dynamic: the point is set the same way but not drawn, so its arrows and circle are no targets; the dolly does not go to it ("Dolly to Point"
+  belongs to Persistent). None: no point; tumble about the scene's origin, zoom to the mouse (navigate.py).
+  Show Point of Interest Jack off: drawn only when it is placed. Locked (this session, not saved): clicks and drags do not change it.
+Surfcore's own: a locked point also stays at Look At; on a curve the jack has one arrow, the tangent; on a mesh only the normal's (not looked at in Alias).
 """
 import math
 
@@ -27,12 +31,20 @@ SHORT = 14.0                        # an arrow seen shorter than this points at 
 GRAB = 8.0                          # a click this near takes a head or the circle
 FACING, AWAY = (0.35, 0.8, 1.0, 1.0), (1.0, 0.95, 0.1, 1.0)
 RED, GREEN, DARK = (0.85, 0.05, 0.05, 1.0), (0.05, 0.6, 0.05, 1.0), (0.05, 0.05, 0.2, 1.0)
-_state = {"at": None, "held": False, "handle": None}      # at: {"p": point, "n" / "u" / "v": unit vectors (those it has)}
+_state = {"at": None, "held": False, "handle": None, "locked": False}      # at: {"p": point, "n" / "u" / "v": unit vectors (those it has)}
+
+
+def setting(name):
+    """A preference of the point of interest and the dolly (Alias' default when there is none)."""
+    try:
+        return getattr(bpy.context.preferences.addons[__package__].preferences, name)
+    except (KeyError, AttributeError):
+        return {"poi_mode": "PERSISTENT", "poi_jack": True, "dolly_to_point": True, "dolly_to_mouse": False}[name]
 
 
 def point():
-    """The Point of Interest, or None."""
-    return None if _state["at"] is None else _state["at"]["p"]
+    """The Point of Interest, or None (also with the setting None)."""
+    return None if _state["at"] is None or setting("poi_mode") == "NONE" else _state["at"]["p"]
 
 
 def put(p, **axes):
@@ -42,8 +54,9 @@ def put(p, **axes):
 
 
 def clear():
-    _state["at"] = None
-    redraw()
+    if not _state["locked"]:
+        _state["at"] = None
+        redraw()
 
 
 def redraw():
@@ -103,7 +116,9 @@ def under(context, mouse):
 
 
 def place(context, mouse):
-    """The point goes where the mouse is; False when nothing is there (it stays)."""
+    """The point goes where the mouse is; False when nothing is there, it is locked or there is none (it stays)."""
+    if _state["locked"] and _state["at"] is not None or setting("poi_mode") == "NONE":
+        return False
     found = under(context, mouse)
     if found is None:
         return False
@@ -120,7 +135,7 @@ def _scale():
 def jack(region, rv3d):
     """{"centre": pixel, "heads": {"n" / "u" / "v": pixel of the arrow's end}} in a view, or None when the point is not in it."""
     at = _state["at"]
-    if at is None:
+    if at is None or setting("poi_mode") != "PERSISTENT":
         return None
     c = view3d_utils.location_3d_to_region_2d(region, rv3d, at["p"])
     if c is None:
@@ -227,12 +242,15 @@ class SURFCORE_OT_view_poi(bpy.types.Operator):
     bl_idname = "surfcore.view_poi"
     bl_label = "Point of Interest"
     bl_options = {'INTERNAL'}
+    placed: bpy.props.BoolProperty(options={'HIDDEN', 'SKIP_SAVE'})
 
     @classmethod
     def poll(cls, context):
-        return _state["at"] is not None and not _state["held"] and context.area is not None and context.area.type == 'VIEW_3D'
+        return _state["at"] is not None and not _state["held"] and setting("poi_mode") == "PERSISTENT" and context.area is not None and context.area.type == 'VIEW_3D'
 
     def invoke(self, context, event):
+        if not setting("poi_jack") and not self.placed:
+            return {'CANCELLED', 'PASS_THROUGH'}
         _state["held"] = True
         redraw()
         context.window_manager.modal_handler_add(self)
@@ -249,19 +267,33 @@ class SURFCORE_OT_view_poi(bpy.types.Operator):
         redraw()
 
 
-def show():
-    """The jack is drawn until Shift or Alt is let go (called by the Shift+Alt tools)."""
+def show(placed=False):
+    """The jack is drawn until Shift or Alt is let go (called by the Shift+Alt tools); placed: the point was just put there."""
     if bpy.ops.surfcore.view_poi.poll():
-        bpy.ops.surfcore.view_poi('INVOKE_DEFAULT')
+        bpy.ops.surfcore.view_poi('INVOKE_DEFAULT', placed=placed)
+
+
+def hide():
+    """A drag starts: with Show Point of Interest Jack off it goes now."""
+    if _state["held"] and not setting("poi_jack"):
+        _state["held"] = False
+        redraw()
 
 
 @persistent
 def _on_load(_dummy=None):
-    _state["at"], _state["held"] = None, False      # (a modal tool ends when a file is opened)
+    _state["at"], _state["held"], _state["locked"] = None, False, False      # (a modal tool ends when a file is opened)
+
+
+def _lock(_self, on):
+    _state["locked"] = bool(on)
 
 
 def register():
     bpy.utils.register_class(SURFCORE_OT_view_poi)
+    bpy.types.WindowManager.surfcore_poi_locked = bpy.props.BoolProperty(
+        name="Locked", get=lambda _self: _state["locked"], set=_lock, options={'SKIP_SAVE'},
+        description="Lock the Point of Interest (Alias' View Panel): Shift+Alt clicks on geometry and drags of its circle do not change it")
     _state["handle"] = bpy.types.SpaceView3D.draw_handler_add(_draw, (), 'WINDOW', 'POST_PIXEL')
     bpy.app.handlers.load_post.append(_on_load)
 
@@ -272,4 +304,6 @@ def unregister():
     if _state["handle"] is not None:
         bpy.types.SpaceView3D.draw_handler_remove(_state["handle"], 'WINDOW')
         _state["handle"] = None
+    if hasattr(bpy.types.WindowManager, "surfcore_poi_locked"):
+        del bpy.types.WindowManager.surfcore_poi_locked
     bpy.utils.unregister_class(SURFCORE_OT_view_poi)

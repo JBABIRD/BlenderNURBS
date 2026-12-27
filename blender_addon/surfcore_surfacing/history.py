@@ -447,6 +447,7 @@ BUILD = "sc_build"
 STITCH = "sc_stitch"                                    # Stitch And Seam: on the group of its pieces
 LINK_KEYS = (BUILD, "sc_sblend", "sc_corner", STITCH)
 PICK_KEYS = ("sc_build", "sc_align")                    # (Align: the history is on the picked object itself)
+OWN_START = {"surfcore.align", "surfcore.curve_align"}  # of these the tools that read the object's CVs from before in that history
 _CUTS = ("retrim", "retrim_at", "retrim_sides", "cut_ends", "edge_line")
 _NOT_OPTIONS = {"rna_type", "sc_options_only", "sc_inputs", "sc_input_edges", "sc_applied", "sc_reopen", "sc_repick", "sc_again", "update", "undo_all"}
 CHANGE_MESHES = ("surfcore.mesh_edge_reconstruct", "surfcore.mesh_theoretical")     # run again they would find other meshes
@@ -556,11 +557,11 @@ def to_call(idname, options):
 def _picks(op, context):
     from .edges import edge_key, picked
     from .prompts import _picked_inputs
-    from .surftools import _pick_order, _pick_where
+    from .surftools import _pick_order, _pick_where, ordered
     obs = [o.name for o in _picked_inputs(context)]
     edges = [list(e) for e in picked(context.scene)]
     keys = set(obs) | {edge_key(e) for e in edges}
-    return {"obs": obs, "edges": edges, "order": [k for k in _pick_order if k in keys],
+    return {"obs": obs, "edges": edges, "order": ordered([k for k in _pick_order if k in keys]),
             "where": {n: [float(x) for x in _pick_where[n]] for n in obs if n in _pick_where}}
 
 
@@ -568,7 +569,7 @@ def _set_picks(context, data):
     from . import remember_selection
     from .edges import set_picked
     from .prompts import _repick
-    from .surftools import _pick_order, _pick_where, note_keys
+    from .surftools import NEW, _pick_order, _pick_where, note_keys
     obs = [o for o in (object_named(n) for n in data.get("obs") or []) if o is not None]
     if obs:
         _repick(context, obs)
@@ -577,9 +578,12 @@ def _set_picks(context, data):
             o.select_set(False)
         remember_selection(context.view_layer)
     set_picked(context.scene, [tuple(e) for e in data.get("edges") or []])
-    if data.get("order"):
+    if set(data.get("order") or ()) - {NEW}:
+        order = list(data["order"])
+        if NEW not in order:                            # (written before v0.478: edges picked before every curve did not count)
+            order.insert(next((i for i, k in enumerate(order) if "sc_curve" in (object_named(k) or ())), 0), NEW)
         del _pick_order[:]
-        note_keys(data["order"])
+        note_keys(order)
     for n in data.get("obs") or []:
         _pick_where.pop(n, None)
     for n, p in (data.get("where") or {}).items():
@@ -670,6 +674,7 @@ def _write(op, obs, idname, picks, run=None, gone=(), also=(), cuts=None):
     if not obs:
         return
     import uuid
+    from .surftools import NEW
     specs = [link_of(o)[1] or {} for o in obs] if run is None and len(obs) > MANY else []
     if specs and not all(s.get("tool") == "ARRAYCOPY" for s in specs) and not any("run" in s or "batch" in s for s in specs):
         # (hundreds of offsets in one run: each one opens for itself; an array, a chain of curves and a cage are one thing)
@@ -677,7 +682,7 @@ def _write(op, obs, idname, picks, run=None, gone=(), also=(), cuts=None):
             mine = _strings(link_of(o)[1] or _json(o, "sc_align") or {}) | {o.name}
             one = {"obs": [n for n in picks["obs"] if n in mine], "edges": [e for e in picks["edges"] if e[0] in mine],
                    "where": {n: p for n, p in picks["where"].items() if n in mine}}
-            one["order"] = [k for k in picks["order"] if k in mine or k.split("|")[0] in mine]
+            one["order"] = [k for k in picks["order"] if k in mine or k == NEW or k.split("|")[0] in mine]
             _write(op, [o], idname, one, uuid.uuid4().hex[:12], cuts={n: c for n, c in (cuts or {}).items() if n in mine})
         return
     data = {"op": idname, "options": tool_options(op), **picks, "run": run or uuid.uuid4().hex[:12],
@@ -717,7 +722,7 @@ def _piece(spec):
         return json.dumps([spec["source"], spec["key"]])
     return json.dumps([spec.get("tool"), spec.get("piece"), spec.get("part"), spec.get("idx"), spec.get("k"),
                        spec.get("curves") if spec.get("tool") != "COPYSURF" else None,
-                       spec.get({"OFFSETWALL": "edge", "TUBOFFCOS": "side", "FILLETFLANGE": "edge", "TFLANGE": "edge", "FILLETCOS": "edge", "ACCEL": "edge"}.get(spec.get("tool"), "")), spec.get("seg")], sort_keys=True)
+                       spec.get({"OFFSETWALL": "edge", "TUBOFFCOS": "side", "FILLETFLANGE": "edge", "TFLANGE": "edge", "FILLETCOS": "edge", "ACCEL": "edge", "FIT": "edge"}.get(spec.get("tool"), "")), spec.get("seg")], sort_keys=True)
 
 
 def family(ob):
@@ -922,7 +927,7 @@ def _run_on(op, context, orig, idname, data):
     still = set() if own else set(was) - frozen         # what is opened is not built again (or deleted) by the way: it gets the
     frozen.update(still)                                # new run's result, or stays as it was
     try:
-        if own:
+        if own and idname not in OWN_START:
             for k in PICK_KEYS:
                 if k in ob and not data["first"]:
                     del ob[k]
@@ -1021,6 +1026,7 @@ def _run_on(op, context, orig, idname, data):
     # (a set fillet deletes and makes surfaces itself when their number is another one now: surftools.sync_set_pieces)
     more += [o.name for o in bpy.data.objects if o.name not in there and TOOL_KEY in o and rec.get("run")
              and (_json(o, TOOL_KEY) or {}).get("run") == rec["run"]]
+    _relocate(context, also, names)
     problems = [o["sc_report"][9:] for o in _named(build) if str(o.get("sc_report", "")).startswith("History: ")]
     for n in kept:
         o = object_named(n)
@@ -1165,6 +1171,17 @@ def _replace_also(old, new):
     return out + [o.name for o in new]
 
 
+def _relocate(context, also, names):
+    """The new run's locators measured the objects it made; those went into the ones there are (names: {new: old})."""
+    from .diagnose import remeasure
+    from .measure import LOC_KEY
+    for o in _named(also):
+        d = _json(o, LOC_KEY)
+        if d and _strings(d.get("live") or {}) & set(names):
+            o[LOC_KEY] = json.dumps({**d, "live": _rename(d["live"], names)})
+            remeasure(context, o)
+
+
 def _relink(o, link):
     """Blend Surface's and the corner fill's history, and what is built from them."""
     from . import follow, make_or_update_corner, make_or_update_sblend, names_in_use
@@ -1213,6 +1230,7 @@ def candidates(ob):
     metadata's or default options with those of the history."""
     from .historymap import from_history
     from .metadata import read
+    from .surftools import NEW
     key, spec = link_of(ob)
     if key is None:
         spec = _json(ob, "sc_build") or _json(ob, "sc_align")
@@ -1224,7 +1242,7 @@ def candidates(ob):
         meta = read(ob)
         base = rec["options"] if rec and rec["op"] == idname else meta["options"] if meta and meta.get("tool") == idname else {}
         order = [f"{i[1]}|{i[2]}" if i[0] == "E" else i[1] for i in (spec or {}).get("inputs") or []] if key == BUILD else []
-        order = order or [f"{e[0]}|{e[1]}" for e in edges] + obs
+        order = [NEW, *(order or [f"{e[0]}|{e[1]}" for e in edges] + obs)]              # (all of them count)
         where = {"obs": obs, "edges": edges, "order": order, "where": at}
         for p in ([{k: rec.get(k) for k in ("obs", "edges", "order", "where")}] if rec and rec["op"] == idname else []) + [where]:
             out.append((idname, {**base, **options}, p))

@@ -89,12 +89,14 @@ def steps():
     ring = [(0.3 + 0.13 * math.cos(2 * math.pi * x), 0.5 + 0.13 * math.sin(2 * math.pi * x)) for x in t[:-1]]
     sheet("dome", dome, [[(0, 0)] + wave + [(0, 1)], ring[::-1]])
     sheet("side", lambda u, v: (210 + 60 * u, 200 * v, 60 - 10 * u))
+    sheet("flat", lambda u, v: (100 * u, 220 + 100 * v, 20), [[(0, 0), (1, 0), (1, 1), (0, 1)], ring[::-1]])
     with bpy.context.temp_override(window=win, area=area, region=region):
         bpy.ops.surfcore.pick_mode('INVOKE_DEFAULT', mode="EDGE")
     S = root.surface_tuple(ob("dome"), world=True)
     names = te.edges_of(ob("dome"))
     cut = next(e for e, uv in te.stretches(ob("dome")) if te.is_trim(e) and len(uv) > 20 and max(q[0] for q in uv) > 0.55)
     hole = next(e for e, uv in te.stretches(ob("dome")) if te.is_trim(e) and len(uv) > 20 and max(q[0] for q in uv) < 0.5)
+    disc = next(e for e, uv in te.stretches(ob("flat")) if te.is_trim(e) and len(uv) > 20)
     gone = Vector(sc.surface_eval(S, [(1.0, 0.5)])[0][0])
     views = {"perspective": ('PERSP', Quaternion((0.85, 0.42, 0.12, 0.28)).normalized()), "top": ('ORTHO', Quaternion((1, 0, 0, 0)))}
     yield 0.8
@@ -132,7 +134,7 @@ def steps():
         yield 0.3
         for s in spots:
             if isinstance(s, str):
-                bpy.context.scene.surfcore_pick_mode = "OBJECT"
+                bpy.context.scene.surfcore_pick_mode = s
                 continue
             yield from click(s)
         if enter:
@@ -151,11 +153,14 @@ def steps():
             yield 0.4
         ok(not any(n in bpy.data.objects for n in run.names), "   Ctrl+Z takes it back", run.names)
 
+    def sheets(names):
+        return sum(root.is_surface(o) for o in bpy.data.objects if o.name not in names)
+
     empty = (region.width * 0.5, 40)
     # (set_planar: the hole's edge is about 1.9 degrees out of flat, Alias and Surfcore since v0.478.0 refuse above 1: alias_check/SET_PLANAR_2027.md)
     for tool, count, spots in (("accelerated_surface", 1, (mid("dome", cut),)), ("accelerated_surface", 2, (mid("dome", cut), empty, mid("dome", hole))),
                                ("fillet_flange", 2, (mid("dome", cut),)), ("tube_flange", 2, (mid("dome", hole),)),
-                               ("set_planar", 0, (mid("dome", hole),)), ("bevel", 5, (mid("dome", hole),)),
+                               ("set_planar", 0, (mid("dome", hole),)), ("set_planar", 1, (mid("flat", disc),)), ("bevel", 5, (mid("dome", hole),)),
                                ("skin", 1, (mid("dome", cut), mid("side", "U0"))),
                                ("blend_surface", 1, (mid("dome", cut), mid("side", "U0")))):
         yield from run(tool, *spots, enter=tool != "blend_surface")
@@ -169,7 +174,52 @@ def steps():
     yield from run("symmetric_fillet_line", mid("dome", cut), "OBJECT", Vector((150, 20, 95)) * k)
     ok(len(run.made) == 1 and picked() == [], "symmetric_fillet_line: the edge, then the wall picked as an object, Enter: 1 surface", run.names, picked())
     yield from undo()
+    # edges and curves in either order, while the tool waits and before it starts; an option changed after that
+    se = sys.modules[M + ".surfedit"]
+    L = [(0.6, float(x)) for x in np.linspace(0, 1, 30)]
+    line = se._make_cos(bpy.context, "line", sc.surface_eval(root.surface_tuple(ob("side"), world=True), L)[0], L, ob("side")).name
+    on = Vector(sc.surface_eval(root.surface_tuple(ob("side"), world=True), [L[9]])[0][0])
+    arc = np.linspace(0, 2 * np.pi, 60)
+    ring_ = ce.new_curve(bpy.context, "ring", sc.curve_fit([((330 + 30 * math.cos(x)) * k, (100 + 30 * math.sin(x)) * k, 30 * k) for x in arc], 3, 12))
+    at = Vector(sc.curve_eval(ce.world(ring_), 0.3 * ce._domain(ce.world(ring_))[1], 0)[0])
+    region.data.view_location = Vector((180, 100, 20)) * k
+    region.data.view_distance = 600 * k
+    yield 0.4
+    ops = bpy.context.window_manager.operators
+    for tool, crv, n in (("accelerated_surface", on, 2), ("fillet_flange", on, 4), ("set_planar", at, 2), ("bevel", at, 10)):
+        edge = mid(*(("flat", disc) if tool == "set_planar" else ("dome", hole)))
+        for order in (("EDGE", edge, "OBJECT", crv), ("OBJECT", crv, "EDGE", edge)):
+            yield from run(tool, *order)
+            ok(len(run.made) == n, f"{tool}: {' then '.join(x.lower() for x in order if isinstance(x, str))}: both are taken", run.names)
+            prop, value = {"accelerated_surface": ("u_degree", 4), "fillet_flange": ("sweep", 1.0), "set_planar": ("chain_select", False), "bevel": ("flip", True)}[tool]
+            if len(run.made) == n:
+                setattr(ops[-1], prop, value)
+                with bpy.context.temp_override(window=win, area=area, region=region):
+                    bpy.ops.ed.undo_redo('EXEC_DEFAULT', True)
+                yield 0.5
+                ok(all(x in bpy.data.objects for x in run.names) and sum(root.is_surface(o) for o in bpy.data.objects) - len(run.names) == sheets(run.names),
+                   "   an option changed: rebuilt from both", len(run.names))
+            yield from undo()
+    for how, n in (("replace", 1), ("ctrl", 2)):
+        for o in bpy.context.view_layer.objects:
+            o.select_set(False)
+        root.remember_selection(bpy.context.view_layer)
+        bpy.context.scene.surfcore_pick_mode = "EDGE"
+        yield from click(mid("dome", hole))
+        bpy.context.scene.surfcore_pick_mode = "OBJECT"
+        yield from click(on, **({"ctrl": True} if how == "ctrl" else {}))
+        have, sel = {o.name for o in bpy.data.objects}, [o.name for o in bpy.context.selected_objects if not o.get("sc_display")]
+        with bpy.context.temp_override(window=win, area=area, region=region):
+            bpy.ops.surfcore.accelerated_surface('INVOKE_DEFAULT', True)
+        yield 0.6
+        run.made = [o for o in bpy.data.objects if o.name not in have and root.is_surface(o)]
+        run.names = [o.name for o in run.made]
+        ok(sel == [line] and len(run.made) == n, f"an edge, then a curve with a {'plain' if n == 1 else 'Ctrl+'} click, then the tool: {n} surface(s)", sel, run.names)
+        for o in run.made:
+            bpy.data.objects.remove(o)
     # Shift+click takes a pick back while a tool waits
+    region.data.view_location, region.data.view_distance = Vector((130, 100, 20)) * k, 480 * k
+    yield 0.4
     yield from run("set_planar", mid("dome", hole), mid("dome", cut), enter=False)
     two = picked()
     yield from click(mid("dome", cut), shift=True)

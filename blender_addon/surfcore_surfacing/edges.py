@@ -152,6 +152,29 @@ def edge_at(context, mouse, isoparms=False, edges=True, trims=False):
     return best
 
 
+def note_place(context, e, mouse):
+    """Remember where on the edge the click was (surftools._pick_where, key edge_key): Align's Attach Point."""
+    if e is None:
+        return
+    from .surftools import _pick_where
+    from .trimedge import points
+    P = points(e[0], e[1], 257)
+    s = [view3d_utils.location_3d_to_region_2d(context.region, context.region_data, Vector(p)) for p in P]
+    best, near, m = PICK_RADIUS_PX * 2.0, None, Vector(mouse)
+    for i, (a, b) in enumerate(zip(s, s[1:])):
+        if a is None or b is None:
+            continue
+        d = b - a
+        f = min(max((m - a).dot(d) / d.length_squared, 0.0), 1.0) if d.length_squared > 0.0 else 0.0
+        far = (a + d * f - m).length
+        if far < best:
+            best, near = far, [float(x + (y - x) * f) for x, y in zip(P[i], P[i + 1])]
+    if near is None:
+        _pick_where.pop(edge_key(e), None)
+    else:
+        _pick_where[edge_key(e)] = tuple(near)
+
+
 def neighbour(context, name, edge, tol):
     """The other visible surface on which this edge lies (within tol), or None."""
     from . import is_surface, sc, surface_tuple, trimedge

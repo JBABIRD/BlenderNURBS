@@ -182,6 +182,8 @@ class SURFCORE_OT_mm_scene(bpy.types.Operator):
         us.system = 'METRIC'
         us.scale_length = 0.001
         us.length_unit = 'MILLIMETERS'
+        from .shadernodes import set_unit
+        set_unit(bpy.data, 1.0)                 # (the patterns of the Shader Library's materials keep their real size)
         for w in context.window_manager.windows:
             for a in w.screen.areas:
                 if a.type == 'VIEW_3D':

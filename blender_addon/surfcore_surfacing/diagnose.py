@@ -474,7 +474,8 @@ def measure(context, live):
     tool, opts = live["tool"], dict(live["opts"])
     sc = _sc()
     if tool == "CC":
-        a, b = world(obs[0]), world(obs[1])
+        from .trimedge import curve
+        a, b = curve(obs[0].name, live["edge"]) if live.get("edge") else world(obs[0]), world(obs[1])   # (Fit Curve on a surface edge)
         if live.get("chains"):                       # Chain Select: each side a run of tangent curves, joined exactly
             a, b = (_chain_curve(sc, ch) for ch in live["chains"])
             if a is None or b is None:

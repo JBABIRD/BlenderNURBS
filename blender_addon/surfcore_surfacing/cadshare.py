@@ -123,7 +123,12 @@ def material_rgb(mat):
     a texture, else the viewport colour."""
     bsdf = _principled(mat)
     col = None
-    if bsdf is not None:
+    node, _s, name = str(mat.get("sc_shader_color", "")).partition("|")      # (Shader Library: the input that holds the paint's colour)
+    node = mat.node_tree.nodes.get(node) if node and mat.node_tree is not None else None
+    inp = next((s for s in node.inputs if name in (s.identifier, s.name) and s.enabled and not s.is_linked), None) if node is not None else None
+    if inp is not None:
+        col = tuple(inp.default_value)[:3]
+    elif bsdf is not None:
         inp = bsdf.inputs.get("Base Color")
         if inp is not None and not inp.is_linked:
             col = tuple(inp.default_value)[:3]

@@ -45,6 +45,7 @@ from . import arrays
 from . import visualclip
 from . import dynsection
 from . import devtable, xsections
+from . import shaderlib
 from . import checkmodel
 from . import devmap
 from . import contact
@@ -62,7 +63,7 @@ from . import mmedit
 from . import extendfree
 from . import navigate
 from . import zebra as zebra_shade
-from . import accelsurf, angdev, ballcorner, bendman, blendedit, cornerblend, cos, curveedit, diagnose, edges, editpoints, evaluate, fflange, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, refmove, shellbool, sketch, srfsubdiv, stitchseam, subdalign, subdsettle, subdsurf, filletradius, profileman, varoffman, twistman, latticerig, transformerrig, rigmask, conformrig, surfedit, symfillet, transformcv, trimtool, tuboffset, units
+from . import accelsurf, angdev, ballcorner, bendman, blendedit, cornerblend, cos, curvealign, curveedit, diagnose, edges, editpoints, evaluate, fflange, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, refmove, shellbool, sketch, srfsubdiv, stitchseam, subdalign, subdsettle, subdsurf, filletradius, profileman, varoffman, twistman, latticerig, transformerrig, rigmask, conformrig, surfedit, symfillet, transformcv, trimtool, tuboffset, units
 from . import fdesign, featuremod, featman, gextrap, objoffset, trimedge, objeditor, objeditman
 from . import handchange, softmod, symmodel, wrapcv, conformman, rigrecord, tubeman, draftman
 from . import planeman
@@ -1501,7 +1502,7 @@ def sync_display_selection(view_layer):
 def box_picked(view_layer, mode, how, old):
     """After a box pick (Blender's, its mode `how`; `old`: the session ids picked before): drop what pick mode `mode` does not pick, and
     take what belongs to the rest (whole groups with Pick Object, Pick Reference's levels). Returns the objects the box had added."""
-    from .picking import group_members, is_reference, matches, owner, reference_set, top_group
+    from .picking import children_table, group_members, is_reference, matches, object_group, owner, reference_set
 
     def objects():
         return [o for o in view_layer.objects.selected if o is not None]      # (None: just deleted, until Blender updates the list)
@@ -1530,8 +1531,10 @@ def box_picked(view_layer, mode, how, old):
         else:
             obs = [o for o in objects() if (mode == "OBJECT" or o.session_uid in new) and not o.get("sc_group")]
             state = True
-        if mode == "OBJECT":        # Alias' Pick Object takes whole top-level groups
-            more = {x for g in {top_group(owner(o)) for o in obs if not is_reference(o)} - {None} for x in group_members(g)}
+        if mode == "OBJECT":        # Pick Object takes whole groups
+            gs = {object_group(owner(o)) for o in obs if not is_reference(o)} - {None}
+            kids = children_table() if len(gs) > 1 else None
+            more = {x for g in gs for x in group_members(g, kids)}
         else:
             more, done = set(), set()
             for o in {owner(o) for o in obs} - {None}:
@@ -2544,7 +2547,13 @@ class SURFCORE_OT_align(bpy.types.Operator):
                                  description="1.0 keeps the slave's own tangent length")
     live: BoolProperty(name="Create History", default=True,
                        description="Re-apply Align whenever the master (or a surface slave) changes")
+    curve_type: EnumProperty(name="Alignment Type", items=curvealign.TYPES, default="UV")
+    attach: FloatProperty(name="Attach Point", default=1.0, min=0.0, max=1.0, precision=4, options={'SKIP_SAVE'},
+                          description="Where the curve meets the master: 0 its start, 1 its end (a curve is met at the nearer end, an edge "
+                                      "where it was clicked)")
     sc_ends: bpy.props.StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'})
+    sc_master: bpy.props.StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'})       # what a curve was aligned to
+    META_KEEP = ("attach",)
 
     @classmethod
     def poll(cls, context):
@@ -2587,7 +2596,17 @@ class SURFCORE_OT_align(bpy.types.Operator):
                     lay.prop_search(self, "picked_vector", context.scene, "objects")
             if not edge:
                 lay.prop(self, "no_cos")
-        lay.prop(self, "tangent_scale")
+        vector = self.sc_master == "SURFACE" or self.sc_master == "EDGE" and self.curve_type == "VECTOR"
+        if self.sc_master == "EDGE":
+            lay.prop(self, "curve_type")
+        if vector:
+            lay.prop(self, "vector")
+            if self.vector == "PICKED":
+                lay.prop_search(self, "picked_vector", context.scene, "objects")
+        elif not surfs:
+            lay.prop(self, "attach", slider=True)
+        if not vector:
+            lay.prop(self, "tangent_scale")
         lay.prop(self, "live")
         if surfs:                                # the edges (curves pick their ends by the pick)
             lay.prop(self, "explicit_control")
@@ -2596,11 +2615,14 @@ class SURFCORE_OT_align(bpy.types.Operator):
             lay.prop(self, "slave_edge")
 
     def execute(self, context):
-        from .curveedit import picked_curves, run_curve_align
+        from . import curvealign
+        from .curveedit import picked_curves
         cs = picked_curves(context)
-        if len(cs) == 2:
-            return run_curve_align(self, context, cs[0], cs[1])
-        self.sc_ends = ""
+        got = curvealign.masters(context, cs)
+        if got is not None:
+            self.sc_master = "CURVE" if got[1] is not None else "EDGE" if got[3] else "SURFACE"
+            return curvealign.run(self, context, *got)
+        self.sc_ends = self.sc_master = ""
         surfs = [o for o in context.selected_objects if is_surface(o)]
         coss = [c for c in cs if "sc_cos" in c]
         if len(surfs) == 1 and len(coss) == 1:
@@ -2613,7 +2635,7 @@ class SURFCORE_OT_align(bpy.types.Operator):
             return self._run_face(context, host, surfs[0], ("COS", 0, se), cos=coss[0].name)
         sel = [o for o in context.selected_objects if is_surface(o)]
         if len(sel) != 2:
-            self.report({'INFO'}, "Align: pick two curves or two surfaces (the one to change first, then the master)")
+            self.report({'INFO'}, "Align: pick two curves, two surfaces, or a curve and a surface edge or surface (the one to change first, then the master)")
             return {'CANCELLED'}
         if not is_surface(context.active_object):
             context.view_layer.objects.active = sel[-1]
@@ -2838,6 +2860,7 @@ class SURFCORE_PT_panel(bpy.types.Panel):
             transformerrig.draw_control(lay, context)
         xsections.draw_control(lay, context)         # (windows of their own in Alias: they stay beside a tool's options)
         devtable.draw_control(lay, context)
+        shaderlib.draw_control(lay, context)
         lay.label(text="Alias palette (tabs below)")
         ob = context.active_object
         if ob is not None and BLEND_KEY in ob:
@@ -2899,6 +2922,17 @@ class SURFCORE_AP_prefs(bpy.types.AddonPreferences):
                ("SLOWING", "Slower near the model", "Not as Alias: the nearer the point looked at, the smaller the steps; the dolly never "
                 "gets past that point, the track keeps that point's depth under the cursor")],
         description="How Shift+Alt+right (dolly) and Shift+Alt+middle (track) move the view")
+    poi_mode: bpy.props.EnumProperty(
+        name="Point of Interest", default="PERSISTENT",
+        items=[("NONE", "None", "No point of interest: the view turns about the scene's origin, dolly and zoom go to the mouse"),
+               ("DYNAMIC", "Dynamic", "Set by a Shift+Alt+click on geometry, not shown"),
+               ("PERSISTENT", "Persistent", "Set by a Shift+Alt+click on geometry, shown while Shift+Alt are held (Alias' default)")],
+        description="The point the view turns about (Alias' Preferences > Navigation)")
+    poi_jack: bpy.props.BoolProperty(name="Show Point of Interest Jack", default=True,
+                                     description="Off: the point is shown only when it is placed, not while the view turns")
+    dolly_to_point: bpy.props.BoolProperty(name="Dolly to Point", default=True, description="The dolly goes to the point of interest")
+    dolly_to_mouse: bpy.props.BoolProperty(name="Dolly to Mouse", default=False, description="The dolly goes to where the mouse is, else to the "
+                                           "middle of the view; Dolly to Point goes first when the point is there")
     palette_columns: bpy.props.IntProperty(
         name="Palette columns", default=2, min=1, max=4,
         description="Tool buttons per row in the Surfacing palette (1 shows the full names)")
@@ -2913,6 +2947,10 @@ class SURFCORE_AP_prefs(bpy.types.AddonPreferences):
         self.layout.prop(self, "palette_columns")
         self.layout.prop(self, "navigate")
         self.layout.prop(self, "dolly")
+        self.layout.prop(self, "poi_mode")
+        self.layout.prop(self, "poi_jack")
+        self.layout.prop(self, "dolly_to_point")
+        self.layout.prop(self, "dolly_to_mouse")
         self.layout.operator("surfcore.mm_reload")
         mmedit.draw_editor(self.layout, context)
 
@@ -3026,6 +3064,7 @@ def register():
     devmap.register()
     shadeviews.register()
     contact.register()
+    shaderlib.register()
     borders.register()
     isoparms.register()
     groups.register()
@@ -3120,6 +3159,7 @@ def unregister():
     isoparms.unregister()
     borders.unregister()
     visualclip.unregister()
+    shaderlib.unregister()
     contact.unregister()
     shadeviews.unregister()
     devmap.unregister()

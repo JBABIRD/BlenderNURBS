@@ -2556,6 +2556,37 @@ def _(ic):
     ic.line(list(q) + [q[0]], (120, 90, 70), 3)
 
 
+def _shader_ball(ic, c, r, col):
+    ic.fill(arcpts(c, r, 0, 360), col, 255)
+    ic.line(arcpts((c[0], c[1]), r * 0.62, 105, 165), (255, 255, 255), max(r * 0.2, 2))
+
+
+@icon("Shader Library")
+def _(ic):
+    for c, col in zip(((17, 17), (47, 17), (17, 47), (47, 47)), ((205, 60, 55), (190, 195, 200), (60, 120, 220), (60, 62, 68))):
+        _shader_ball(ic, c, 12.5, col)
+
+
+@icon("Apply Shaders")
+def _(ic):
+    ic.patch([(4, 36), (26, 58), (60, 44), (36, 26)], iso=1)
+    ic.line([(40, 34), (54, 8)], YEL, 6)
+    _shader_ball(ic, (24, 18), 13, (205, 60, 55))
+
+
+@icon("Shader Editor")
+def _(ic):
+    ic.line(bez((26, 20), (38, 20), (34, 44), (42, 44)), YEL, 3)
+    ic.poly([(4, 8), (27, 8), (27, 32), (4, 32)], FG, 3, fill=DIM, alpha=60)
+    _shader_ball(ic, (48, 44), 13, (60, 120, 220))
+
+
+@icon("Default Shader")
+def _(ic):
+    _shader_ball(ic, (32, 30), 20, (140, 152, 168))
+    ic.line([(12, 58), (52, 58)], DIM, 3, dash=(5, 4))
+
+
 @icon("Curvature combs")
 def _(ic):
     _comb(ic)

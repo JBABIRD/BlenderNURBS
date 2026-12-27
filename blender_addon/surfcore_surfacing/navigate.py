@@ -30,7 +30,9 @@ Camera views keep Blender's own rotate / zoom.
 Measured 2026-12-23, with a Point of Interest (poi.py: a Shift+Alt+left or right click on geometry): the view turns about it, also after a
 track; the dolly in perspective moves the eye on its line to the point, which stays where it is on the screen: the distance times
 1 + (0.01605 per pixel + 0.0004) of each mouse step (- for in), so it never gets past the point; an orthographic view zooms about it at
-the usual rate. The track over the whole view was 0.28 to 0.43 of the distance to the point in five recordings (no rule found): TRACK_POI.
+the usual rate. Its settings from Alias' help, not measured (poi.py): None: turns about the scene's origin, dolly and zoom to the mouse; Dynamic: turns
+about the point, no Dolly to Point; Dolly to Mouse: the dolly goes along the line of sight under the cursor (where the drag began, at the
+usual rate along the view's axis), Dolly to Point first when the point is there. The track over the whole view was 0.28 to 0.43 of the distance to the point in five recordings (no rule found): TRACK_POI.
 """
 
 import math
@@ -39,6 +41,7 @@ import bpy
 from mathutils import Quaternion, Vector
 
 from . import poi
+from . import viewmath as view3d_utils
 
 TWIST_DEG_PER_PX = 28.21 / 200.0
 DOLLY_PER_PX = 0.004                # of the distance at the last Look At
@@ -114,8 +117,31 @@ def look(rv3d):
 
 
 def about(s):
-    """The point the view turns about: the Point of Interest, else the point looked at."""
+    """The point the view turns about: the Point of Interest, else the point looked at (Point of Interest None: the scene's origin)."""
+    if s.get("none"):
+        return Vector((0.0, 0.0, 0.0))
     return s["pivot"] if s.get("poi") is None else s["poi"]
+
+
+def focus(s, rv3d, mouse):
+    """What the next drag's dolly goes to, by the preferences: s["at"] = "POINT", "VIEW" (along its axis) or "MOUSE" (s["ray"], a point of the
+    view plane under the mouse). mouse(): (region, its pixel there)."""
+    kind = poi.setting("poi_mode")
+    s["none"] = kind == "NONE"
+    if s.get("poi") is not None and kind == "PERSISTENT" and poi.setting("dolly_to_point"):
+        s["at"] = "POINT"
+    elif kind == "NONE" or poi.setting("dolly_to_mouse"):
+        s["at"], s["ray"] = "MOUSE", _in_view(rv3d, *mouse())
+    else:
+        s["at"] = "VIEW"
+    return s
+
+
+def _in_view(rv3d, region, mouse):
+    """The point under the mouse in the view's own axes, over the distance to the view plane it lies in (perspective: x, y at depth 1)."""
+    p = view3d_utils.region_2d_to_location_3d(region, rv3d, mouse, rv3d.view_location) - rv3d.view_location
+    p = rv3d.view_rotation.inverted() @ Vector(p)
+    return Vector((p.x, p.y)) / rv3d.view_distance
 
 
 def sit(rv3d):
@@ -154,7 +180,14 @@ def turn(rv3d, q, pivot):
 
 def dolly(rv3d, amount, s, slow=False):
     """The view moved amount pixels in (perspective: along its axis, else its zoom); s: its `look`; slow: see `slowing`."""
-    p = s.get("poi")
+    p, at = s.get("poi"), s.get("at", "POINT")
+    if at != "POINT":
+        p = None
+    if at == "MOUSE":
+        if not rv3d.is_perspective or slow:
+            p = rv3d.view_location + rv3d.view_rotation @ Vector((*(s["ray"] * rv3d.view_distance), 0.0))
+        else:                                       # eye and view aside, so that the eye moves along the line of sight there
+            rv3d.view_location = rv3d.view_location + rv3d.view_rotation @ Vector((*(s["ray"] * DOLLY_PER_PX * s["size"] * amount), 0.0))
     if not rv3d.is_perspective:
         f = max(1.0 - ZOOM_PER_PX * amount, 0.1)
         rv3d.view_distance = s["size"] = rv3d.view_distance * f
@@ -215,7 +248,7 @@ def click(context, mouse):
         forget(rv3d)
         context.area.tag_redraw()
     elif poi.place(context, mouse):
-        poi.show()
+        poi.show(placed=True)
 
 
 class _NavBase:
@@ -240,6 +273,7 @@ class _NavBase:
         self.start = (event.mouse_x, event.mouse_y)
         self.last = self.start
         self.nav, self.slow = mode(context), slowing(context)
+        focus(self.look, rv3d, lambda: (context.region, (event.mouse_region_x, event.mouse_region_y)))
         if self.look["poi"] is not None:
             poi.show()
             self.moves_point = self.places and poi.grabbed(context.region, rv3d, (event.mouse_region_x, event.mouse_region_y)) == "centre"
@@ -251,6 +285,8 @@ class _NavBase:
         if event.type == 'MOUSEMOVE':
             if not self.moved and max(abs(event.mouse_x - self.start[0]), abs(event.mouse_y - self.start[1])) < CLICK_PX:
                 return {'RUNNING_MODAL'}
+            if not self.moved:
+                poi.hide()
             self.moved = True
             if self.moves_point:                    # (a drag that starts on the jack's circle)
                 poi.place(context, (event.mouse_region_x, event.mouse_region_y))

@@ -239,7 +239,7 @@ def _curve_fillet(sp):
     import bpy
     from . import to_world
     from .curveedit import _at, _sc, _state_curve, world
-    o, rt = {"trim": bool(sp.get("retrim")), "sc_view": sp["view"]}, sp.get("retrim") or {}
+    o, rt = {"trim": bool(sp.get("retrim") or sp.get("keep")), "keep_original": bool(sp.get("keep")), "sc_view": sp["view"]}, sp.get("retrim") or {}
     if sp.get("rule") is None:                          # (the radius was the ball's there for these two; G1 Tangent had no Form Factor)
         o.update(offset=sp["radius"], **({"form": 1.0} if sp["section"] == "TANGENT" else {}))
     else:
@@ -341,7 +341,9 @@ SPECIAL = {
     "FILLET": _fillet, "FILLETSET": _fillet, "PROFILE": _profile, "PROFILETOUCH": _profile, "SYMFILLET": _sym_fillet,
     "SYMFILLETLINE": _range_explicit, "BRIDGEFILLET": _range_explicit,
     "SKIN": lambda sp: [{"multiple": len(sp["curves"]) < 3, **_crown(sp)}],
-    "ALIGN": lambda sp: [{"continuity": sp["level"], "sc_ends": f'["{sp["slave_end"]}", "{sp["master_end"]}"]'}],
+    "ALIGN": lambda sp: [{"continuity": sp["level"], "sc_ends": f'["{sp["slave_end"]}", "{sp["master_end"]}"]',
+                          "attach": sp.get("attach", 1.0 if sp["master_end"] == "end" else 0.0), "curve_type": sp.get("type", "UV"),
+                          **({"sc_view": sp["dir"]} if sp.get("vector") == "VIEW" else {})}],
     "VAROFFSET": lambda sp: [dict(zip(("d00", "d10", "d01", "d11"), sp["corners"]))],
     "CORNERBLEND": _corner_blend, "DRAFT": _draft, "TRIM": _trim, "CURVEFILLET": _curve_fillet, "OFFSET_CURVE": _curve_offset, "OFFSET_CHAIN": _curve_offset,
     "TUBOFF": _tubular, "TUBOFFCOS": _cos_offset, "OFFSET": _surface_offset, "OFFSETWALL": _surface_offset, "COMBINE": _combine,
@@ -404,6 +406,8 @@ def from_history(ob, key, spec):
         obs = list(spec.get("curves") or []) + [n for n in spec.get("surfaces") or [] if n not in own] + list(spec.get("meshes") or [])
         if name == "ALIGN":
             obs = [ob.name] + obs
+            if spec.get("surfaces") or "attach" in spec:
+                tool = "surfcore.align"
         elif name == "TUBOFFCOS":                       # (the surface is the curve's own)
             obs = list(spec["curves"])
         try:

@@ -95,6 +95,9 @@ def _ours(m):
 
 def own_material(disp):
     """The material a display carries under a diagnostic shade, None for the plain surface material."""
+    slots = disp.material_slots                 # (given or dropped in Blender while a shade is on: it took the shade's place on the object)
+    if len(slots) and slots[0].link == 'OBJECT' and slots[0].material is not None and not _ours(slots[0].material):
+        return slots[0].material
     m = disp.data.materials[0] if disp.type == 'MESH' and len(disp.data.materials) else None
     return m if m is not None and not _ours(m) else None
 
@@ -116,6 +119,9 @@ def show_material(disp, mat):
             s.link = 'OBJECT'
             s.material = mat
         return
+    if own is not None and mat.name in SURFCORE_MATERIALS[1:] and not _ours(own) and disp.parent is not None:
+        if disp.parent.get(COLOR_MAT_KEY) != own.name:
+            disp.parent[COLOR_MAT_KEY] = own.name                       # (the shade takes its place in the mesh: known by the surface only)
     for s in slots:
         if s.link == 'OBJECT':
             s.material = None

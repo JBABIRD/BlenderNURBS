@@ -46,7 +46,8 @@ NEEDS = {
                             "pick the curves to trim (on the part to keep), Ctrl+click the cutting curves or "
                             "surfaces (without Ctrl: the first pick is trimmed by the others; none: the "
                             "construction plane); Enter: trim"),
-    "surfcore.curve_fit": (1, 0, False, "a smooth curve along each picked curve (or through mesh vertices)", "pick one or more curves"),
+    "surfcore.curve_fit": (1, 0, False, "a smooth curve along each picked curve (or through mesh vertices)",
+                           "pick one or more curves, or surface edges with Pick > Edge"),
     "surfcore.curve_reverse": (1, 0, False, "reverse the direction", "pick one or more curves"),
     "surfcore.curve_join": (2, 0, False, "join curves end to end", "pick the curves to join"),
     "surfcore.curve_attach": (2, 0, False, "attach curves end to end", "pick the curves to attach"),
@@ -185,7 +186,8 @@ NEEDS = {
 ANY_TWO = {"surfcore.deviation": ("distance between two objects (max, mean)",
                                   "pick the first object, then the reference"),
            "surfcore.align": ("the first curve's end or surface's edge meets the second (the master), G0 to G3",
-                              "pick the curve or surface to change (near its end), then the master")}
+                              "pick the curve or surface to change (near its end), then the master (for a curve: a curve, a surface edge "
+                              "or a surface)")}
 
 
 # tools whose input is more than curves and surfaces by number: (enough picked?, what the tool does, what to pick); the
@@ -329,7 +331,7 @@ def need_of(op):
 EDGE_TOOLS = {"surfcore.draft", "surfcore.multi_blend", "surfcore.rail", "surfcore.curve_duplicate", "surfcore.square",
               "surfcore.mesh_project_curve", "surfcore.mesh_project_normal", "surfcore.skin", "surfcore.angular_deviation",
               "surfcore.fillet_flange", "surfcore.tube_flange", "surfcore.subdiv_align_surface",
-              "surfcore.accelerated_surface", "surfcore.symmetric_fillet_line", "surfcore.set_planar", "surfcore.bevel",
+              "surfcore.accelerated_surface", "surfcore.symmetric_fillet_line", "surfcore.set_planar", "surfcore.bevel", "surfcore.curve_fit",
               "surfcore.transformer_rig_constraint", "surfcore.transformer_rig_remove"}          # tools that also take picked surface edges as curves
 EDGE_SIDES = {"surfcore.blend_surface", "surfcore.profile_blend"}       # tools that take a picked edge for its surface
 
@@ -346,6 +348,14 @@ def input_counts(op, context):
     return c, s
 
 
+def _edge_masters(context):
+    """Align with one curve picked: the surface edges picked with it (as its master)."""
+    from .curveedit import picked_curves
+    from .trimedge import picked_with
+    cs = picked_curves(context)
+    return len(picked_with(context, cs)[0]) if len(cs) == 1 and "sc_cos" not in cs[0] else 0
+
+
 def satisfied(op, context):
     n = need_of(op)
     if n is None:
@@ -357,7 +367,7 @@ def satisfied(op, context):
         return _enough(op, context), op in ONE_PICK
     c, s = input_counts(op, context)
     if n[0] is None:                       # any two objects
-        total = c + s
+        total = c + s + (_edge_masters(context) if op == "surfcore.align" and (c, s) == (1, 0) else 0)
         if op == "surfcore.multi_blend" and c == 2 and not s:
             return True, False                 # a hole with two sides: its two edges
         if op == "surfcore.curve_trim" and total == 1 and c == 1:
@@ -484,6 +494,7 @@ def new_tool(context):
 
 NOT_TOOLS = {"surfcore.toggle_cplane", "surfcore.visual_clip", "surfcore.mirror_display",   # display switches
              "surfcore.histviz_graph",      # (a window; chosen again it closes)
+             "surfcore.shader_library", "surfcore.shader_editor",       # (windows too)
              "surfcore.transformer_rig_pick_mask", "surfcore.transformer_rig_pick_mask_set"}                                      # (what the waiting tool picks)
 
 
@@ -764,15 +775,22 @@ def ctrl_click_adds(context, event):
     from .picking import apply_pick, pick_object_at
     mouse = (event.mouse_x - region.x, event.mouse_y - region.y)
     if context.scene.surfcore_pick_mode == "EDGE":
-        from .edges import edge_at, picked, set_picked
+        from .edges import edge_at, edge_key, note_place, picked, set_picked
         with context.temp_override(window=win, area=area, region=region):
             e = edge_at(bpy.context, mouse)
         cur = picked(context.scene)
         if e is not None:
+            if waiting["tool"] == "surfcore.align":     # (the Attach Point)
+                with context.temp_override(window=win, area=area, region=region):
+                    note_place(bpy.context, e, mouse)
             if e not in cur:
                 set_picked(context.scene, cur + [e])
             elif event.shift:
                 set_picked(context.scene, [x for x in cur if x != e])
+            else:                                       # (left from an earlier tool: picked again)
+                from .surftools import NEW, _pick_order, note_keys
+                if edge_key(e) not in _pick_order[_pick_order.index(NEW) + 1 if NEW in _pick_order else 0:]:
+                    note_keys([edge_key(e)])
             return True
         return False                                # empty space: let a box drag start
     with context.temp_override(window=win, area=area, region=region):
@@ -892,6 +910,7 @@ def _remember_inputs(cls):
             return {'CANCELLED'}
         if context.mode != 'OBJECT':          # edit-mode tools work on the picked CVs
             return orig(self, context)
+        from .surftools import note_new, ordered
         # after the options window's undo the objects' matrix_world can be stale (identity) until
         # the depsgraph runs; curves have their origin at the first CV, so world coordinates
         # read from them would be wrong
@@ -906,8 +925,11 @@ def _remember_inputs(cls):
             from .edges import picked
             self.sc_inputs = json.dumps([o.name for o in _picked_inputs(context)])
             edges = picked(context.scene)
-            self.sc_input_edges = json.dumps({"edges": edges, "order": _pick_keys(context)}) if edges else ""
-        return orig(self, context)
+            self.sc_input_edges = json.dumps({"edges": edges, "order": ordered(_pick_keys(context))}) if edges else ""
+        r = orig(self, context)
+        if 'FINISHED' in r:                   # edges that stay picked are no input of the next tool beside newly picked curves
+            note_new()
+        return r
 
     execute.__doc__ = orig.__doc__
     cls.execute = execute

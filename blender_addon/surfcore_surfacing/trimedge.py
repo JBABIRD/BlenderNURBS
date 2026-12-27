@@ -867,14 +867,16 @@ def lies_along(name, P, tol):
 
 
 def picked_with(context, curves):
-    """(the picked edges, how many were left out): of edges and curves picked together those that were picked before every curve
-    are left over from an earlier tool."""
+    """(the picked edges, how many were left out). Edges and curves count in either order (as in Alias), but not edges from before a
+    click that replaced the picks, or from an earlier tool, when curves were picked since."""
     from .edges import edge_key, picked
-    from .surftools import _pick_order
+    from .surftools import NEW, _pick_order
     order = {k: i for i, k in enumerate(_pick_order)}
     edges = [e for e in picked(context.scene) if e[0] in bpy.data.objects]
-    first = min((order.get(c.name, -1) for c in curves), default=-1)
-    out = [e for e in edges if order.get(edge_key(e), -1) >= first]
+    anew = order.get(NEW, -1)
+    if not any(order.get(c.name, -1) > anew for c in curves):
+        return edges, 0
+    out = [e for e in edges if order.get(edge_key(e), -1) >= anew]
     return out, len(edges) - len(out)
 
 
