@@ -36,6 +36,9 @@ pub struct AliasAlign {
     /// about 8 degrees are not turned onto each other, see `by_plane`; a slave with one span goes along the master as a cubic law says that has
     /// the planes' parameters at 1/3 and 2/3, whatever its number of CVs, and with 4 CVs it meets the master at 0.33 and 0.67.
     pub cubic: bool,
+    /// With `cubic`, a slave of degree 4 and up or of several spans (found the same day, alias_check/ALIGN_OPTIONS_2027.md, "More than four CVs"): its edge
+    /// goes onto the master's in small steps, see `by_steps`. The value is the distance (0.0065 mm) above which there is a second round.
+    pub steps: Option<f64>,
     /// Tangent Balance: the factors on the master's derivatives at the start along the whole edge.
     pub tangent_balance: bool,
     /// Partial: only the stretch of the master's edge beside the slave (cut by the planes at the slave's two
@@ -64,6 +67,7 @@ impl Default for AliasAlign {
             influence: 0.0,
             planes: false,
             cubic: false,
+            steps: None,
             tangent_balance: false,
             partial: false,
             lock_position: false,
@@ -241,25 +245,112 @@ fn by_plane(m: &NurbsSurface, vm: f64, (ra, rb): (f64, f64), s: &NurbsSurface, v
     out.windows(2).all(|w| (w[1] > w[0]) == up && w[1] != w[0]).then_some(out)
 }
 
+/// The cubic law of `by_plane` along the slave's edge (0 to 1) as Bernstein coefficients. None: no law, or one that turns back.
+fn cubic_law(m: &NurbsSurface, vm: f64, (ra, rb): (f64, f64), s: &NurbsSurface, vs: f64) -> Option<[f64; 4]> {
+    let (a, b) = s.domain_u();
+    let at = |f: f64| a + (b - a) * f;
+    let u = by_plane(m, vm, (ra, rb), s, vs, &[a, at(1.0 / 3.0), at(2.0 / 3.0), b], true)?;
+    let c = [u[0], (-5.0 * u[0] + 18.0 * u[1] - 9.0 * u[2] + 2.0 * u[3]) / 6.0, (2.0 * u[0] - 9.0 * u[1] + 18.0 * u[2] - 5.0 * u[3]) / 6.0, u[3]];
+    let up = rb > ra;
+    (0..200).all(|i| (cubic_at(&c, (i + 1) as f64 / 200.0) > cubic_at(&c, i as f64 / 200.0)) == up).then_some(c)
+}
+
+fn cubic_at(c: &[f64; 4], f: f64) -> f64 {
+    let g = 1.0 - f;
+    c[0] * g * g * g + c[1] * 3.0 * f * g * g + c[2] * 3.0 * f * f * g + c[3] * f * f * f
+}
+
+/// What Alias' small steps along the edge gave: the places on the slave's edge, their parameters on the master's edge and the edge's CVs.
+struct Steps {
+    ts: Vec<f64>,
+    us: Vec<f64>,
+    edge: Vec<Vec3>,
+}
+
+/// The slave's edge with more than four CVs (degree 3 and up). It is first moved by a cubic in the parameter that brings it onto the master's edge at 0, 1/3,
+/// 2/3 and 1 (where `cubic_law` says). Then, 28 times: each inner CV moves by what the edge misses the master's edge by (to its closest point) at the CV's own
+/// place, that is where its basis function is largest, on a grid of 1/100. If a place is still further than `tol` away, once more. (Slow for the wave
+/// between neighbouring CVs: with degree 5 a third of it is left, which is what Alias' result shows.)
+fn by_steps(m: &NurbsSurface, vm: f64, ends: (f64, f64), s: &NurbsSurface, vs: f64, tol: f64) -> Option<Steps> {
+    let (p, n, ks) = (s.degree_u, s.count_u, &s.knots_u);
+    if p < 3 || n < 5 || s.weights.is_some() {
+        return None;
+    }
+    let law = cubic_law(m, vm, ends, s, vs)?;
+    let (a, b) = s.domain_u();
+    let at = |f: f64| a + (b - a) * f;
+    // the cubic: its values at 0, 1/3, 2/3, 1, then its powers of the parameter (0 to 1)
+    let v: Vec<Vec3> = [0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0].iter().map(|&f| m.point(cubic_at(&law, f), vm) - s.point(at(f), vs)).collect();
+    let c1 = v[0] * -5.5 + v[1] * 9.0 - v[2] * 4.5 + v[3];
+    let c2 = v[0] * 9.0 - v[1] * 22.5 + v[2] * 18.0 - v[3] * 4.5;
+    let c3 = v[0] * -4.5 + v[1] * 13.5 - v[2] * 13.5 + v[3] * 4.5;
+    let q = p as f64;
+    let mut edge: Vec<Vec3> = (0..n)
+        .map(|i| {
+            // (its polar form at the CV's knots: exact in the slave's degree and spans)
+            let mut e = [1.0, 0.0, 0.0, 0.0];
+            for k in &ks[i + 1..=i + p] {
+                let x = (k - a) / (b - a);
+                for j in (1..4).rev() {
+                    e[j] += e[j - 1] * x;
+                }
+            }
+            s.cp(i, 0) + v[0] + c1 * (e[1] / q) + c2 * (e[2] * 2.0 / (q * (q - 1.0))) + c3 * (e[3] * 6.0 / (q * (q - 1.0) * (q - 2.0)))
+        })
+        .collect();
+    let grid: Vec<Vec<f64>> = (0..=100).map(|j| basis_row(ks, p, n, at(f64::from(j) / 100.0), 0)).collect();
+    let peak: Vec<usize> = (0..n).map(|i| (0..=100).fold(0, |best, j| if grid[j][i] > grid[best][i] + 1e-12 { j } else { best })).collect();
+    let mut us: Vec<f64> = peak.iter().map(|&j| cubic_at(&law, j as f64 / 100.0)).collect();
+    (us[0], us[n - 1]) = ends;
+    (edge[0], edge[n - 1]) = (m.point(ends.0, vm), m.point(ends.1, vm));
+    let lim = (ends.0.min(ends.1), ends.0.max(ends.1));
+    let misses = |edge: &[Vec3], us: &mut [f64]| -> Vec<Vec3> {
+        (0..n)
+            .map(|i| {
+                if i == 0 || i + 1 == n {
+                    return Vec3::ZERO;
+                }
+                let x = edge.iter().zip(&grid[peak[i]]).fold(Vec3::ZERO, |r, (c, w)| r + *c * *w);
+                for _ in 0..20 {
+                    let d = m.derivatives(us[i], vm, 2);
+                    let r = d[0][0] - x;
+                    let (f, g) = (r.dot(d[1][0]), d[1][0].norm2() + r.dot(d[2][0]));
+                    let g = if g > 1e-3 * d[1][0].norm2() { g } else { d[1][0].norm2() };
+                    let next = if g > 0.0 { (us[i] - f / g).clamp(lim.0, lim.1) } else { us[i] };
+                    let done = (next - us[i]).abs() <= 1e-13 * (lim.1 - lim.0);
+                    us[i] = next;
+                    if done {
+                        break;
+                    }
+                }
+                m.point(us[i], vm) - x
+            })
+            .collect()
+    };
+    for round in 0..2 {
+        if round > 0 && misses(&edge, &mut us).iter().all(|d| d.norm() <= tol) {
+            break;
+        }
+        for _ in 0..28 {
+            let by = misses(&edge, &mut us);
+            for (c, d) in edge.iter_mut().zip(by) {
+                *c = *c + d;
+            }
+        }
+    }
+    misses(&edge, &mut us);
+    let up = ends.1 > ends.0;
+    us.windows(2).all(|w| (w[1] > w[0]) == up && w[1] != w[0]).then(|| Steps { ts: peak.iter().map(|&j| at(j as f64 / 100.0)).collect(), us, edge })
+}
+
 /// A slave with one span (`cubic`): the places along its edge (0 to 1) and where they go on the master's edge. None: no cubic law, or one that
 /// turns back.
 fn by_cubic(m: &NurbsSurface, vm: f64, (ra, rb): (f64, f64), s: &NurbsSurface, vs: f64, n: usize) -> Option<(Vec<f64>, Vec<f64>)> {
     let (a, b) = s.domain_u();
-    let at = |f: f64| a + (b - a) * f;
-    let u = by_plane(m, vm, (ra, rb), s, vs, &[a, at(1.0 / 3.0), at(2.0 / 3.0), b], true)?;
-    // (its Bernstein coefficients)
-    let c = [u[0], (-5.0 * u[0] + 18.0 * u[1] - 9.0 * u[2] + 2.0 * u[3]) / 6.0, (2.0 * u[0] - 9.0 * u[1] + 18.0 * u[2] - 5.0 * u[3]) / 6.0, u[3]];
-    let law = |f: f64| {
-        let g = 1.0 - f;
-        c[0] * g * g * g + c[1] * 3.0 * f * g * g + c[2] * 3.0 * f * f * g + c[3] * f * f * f
-    };
-    let up = rb > ra;
-    if !(0..200).all(|i| (law((i + 1) as f64 / 200.0) > law(i as f64 / 200.0)) == up) {
-        return None;
-    }
+    let c = cubic_law(m, vm, (ra, rb), s, vs)?;
     let fs: Vec<f64> = if n == 4 { vec![0.0, 0.33, 0.67, 1.0] } else { (0..n).map(|i| i as f64 / (n - 1) as f64).collect() };
-    let us = fs.iter().enumerate().map(|(i, &f)| if i == 0 { ra } else if i + 1 == n { rb } else { law(f) }).collect();
-    Some((fs.into_iter().map(at).collect(), us))
+    let us = fs.iter().enumerate().map(|(i, &f)| if i == 0 { ra } else if i + 1 == n { rb } else { cubic_at(&c, f) }).collect();
+    Some((fs.into_iter().map(|f| a + (b - a) * f).collect(), us))
 }
 
 /// The parameter of the point of the edge v = `v` of `m` closest to `q`.
@@ -537,7 +628,7 @@ const NEAR: f64 = 1e-3;
 
 /// The CVs along the edge (degree `p`, `n` CVs) for the values at the places.
 fn fit_places(knots: &[f64], p: usize, n: usize, ts: &[f64], rows: &[Vec<f64>], vals: Vec<Vec3>) -> Result<Vec<Vec3>, Error> {
-    if n == p + 1 {
+    if n == vals.len() {
         return solve(rows.iter().cloned().zip(vals).collect(), n);
     }
     let l = vals.len() - 1;
@@ -685,7 +776,15 @@ pub fn align_surface_alias(
     let mut round = 0;
     loop {
         let (pu, nu, nv) = (s.degree_u, s.count_u, s.count_v);
-        let law = if o.planes && o.cubic && nu == pu + 1 && nu > 3 { by_cubic(&m, vm, (ra, rb), &s, vs, nu) } else { None };
+        let steps = match o.steps {
+            Some(tol) if o.planes && o.cubic && o.influence == 0.0 && o.refine_tol.is_none() && (k < 2 || !(tips.0 || tips.1)) => by_steps(&m, vm, (ra, rb), &s, vs, tol),
+            _ => None,
+        };
+        let law = match &steps {
+            Some(x) => Some((x.ts.clone(), x.us.clone())),
+            None if o.planes && o.cubic && nu == pu + 1 && nu > 3 => by_cubic(&m, vm, (ra, rb), &s, vs, nu),
+            None => None,
+        };
         let (ts, cuts) = law.map_or_else(|| (places_along(&s.knots_u, pu, nu), None), |x| (x.0, Some(x.1)));
         let rows: Vec<Vec<f64>> = ts.iter().map(|&t| basis_row(&s.knots_u, pu, nu, t, 0)).collect();
         let mut places = Vec::with_capacity(ts.len());
@@ -774,6 +873,16 @@ pub fn align_surface_alias(
             for i in 0..nu {
                 let idx = s.idx(i, j);
                 out.points[idx] = if by_vector { s.points[idx] + cv[i] } else { cv[i] };
+            }
+        }
+        if let Some(x) = &steps {
+            // the edge as the steps left it; the other aligned rows go with it
+            for i in 0..nu {
+                let by = x.edge[i] - out.cp(i, 0);
+                for j in 0..if vector.is_some() { 1 } else { k + 1 } {
+                    let idx = s.idx(i, j);
+                    out.points[idx] = out.points[idx] + by;
+                }
             }
         }
         if let Some(tol) = o.refine_tol {

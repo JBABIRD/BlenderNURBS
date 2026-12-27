@@ -811,6 +811,102 @@ def join_exact(sc, curves):
     return (d, knots, pts, ws if rational else None)
 
 
+class _Run:
+    """A run of curves joined tangentially, over 0 .. 1 with one speed on both sides of every joint (as Alias joins a chain)."""
+
+    def __init__(self, sc, curves):
+        self.sc, self.cs = sc, curves
+        ends = [[np.array(sc.curve_eval(c, c[1][i], 1)[1]) * (c[1][-c[0] - 1] - c[1][c[0]]) for i in (c[0], -c[0] - 1)] for c in curves]
+        w = [1.0]
+        for a, b in zip(ends, ends[1:]):
+            w.append(w[-1] * float(np.linalg.norm(b[0])) / max(float(np.linalg.norm(a[1])), 1e-300))
+        self.breaks = np.concatenate([[0.0], np.cumsum(w)]) / sum(w)
+        T, Q = [], []
+        for i, c in enumerate(curves):
+            f = np.linspace(0.0, 1.0, 513)
+            T.append(self.breaks[i] + f * (self.breaks[i + 1] - self.breaks[i]))
+            Q += [sc.curve_eval(c, float(c[1][c[0]] + x * (c[1][-c[0] - 1] - c[1][c[0]])), 0)[0] for x in f]
+        self.ts, self.pts = np.concatenate(T), np.array(Q)
+        ln = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(self.pts, axis=0), axis=1))])
+        self.length_at = ln / ln[-1]
+
+    def at(self, t):
+        """(point, tangent) at t; the tangent is the same on both sides of a joint."""
+        i = min(max(int(np.searchsorted(self.breaks, t, side="right")) - 1, 0), len(self.cs) - 1)
+        c = self.cs[i]
+        f = min(max((t - self.breaks[i]) / (self.breaks[i + 1] - self.breaks[i]), 0.0), 1.0)
+        p, d = self.sc.curve_eval(c, float(c[1][c[0]] + f * (c[1][-c[0] - 1] - c[1][c[0]])), 1)[:2]
+        return np.array(p), np.array(d) / max(float(np.linalg.norm(d)), 1e-300)
+
+    def across(self, p, d):
+        """Where the plane through p square to d meets the run (nearest to p), None: nowhere."""
+        f = (self.pts - p) @ d
+        best = None
+        for j in np.nonzero(f[:-1] * f[1:] <= 0.0)[0]:
+            a, b = float(self.ts[j]), float(self.ts[j + 1])
+            if b - a < 1e-15:
+                continue
+            fa = float(f[j])
+            for _ in range(60):
+                m = 0.5 * (a + b)
+                fm = float((self.at(m)[0] - p) @ d)
+                if (fm < 0.0) == (fa < 0.0):
+                    a = m
+                else:
+                    b = m
+            t = 0.5 * (a + b)
+            q = float(np.linalg.norm(self.at(t)[0] - p))
+            if best is None or q < best[1]:
+                best = (t, q)
+        return best and best[0]
+
+    def part(self, t0, t1):
+        """The curve between two parameters of one piece."""
+        from .curveedit import _norm_param
+        i = min(max(int(np.searchsorted(self.breaks, 0.5 * (t0 + t1), side="right")) - 1, 0), len(self.cs) - 1)
+        c = self.cs[i]
+        lo, hi = float(c[1][c[0]]), float(c[1][-c[0] - 1])
+        f0, f1 = ((t - self.breaks[i]) / (self.breaks[i + 1] - self.breaks[i]) for t in (t0, t1))
+        if f1 < 1.0 - 1e-9:
+            c = self.sc.curve_split(c, _norm_param(c, lo + f1 * (hi - lo)))[0]
+        if f0 > 1e-9:
+            a, b = float(c[1][c[0]]), float(c[1][-c[0] - 1])
+            c = self.sc.curve_split(c, _norm_param(c, a + f0 / min(f1, 1.0) * (b - a)))[1]
+        return c
+
+
+SAME_PLACE = 0.01       # joints of the two chains this near to each other in the fraction of the length are one (Alias: under 0.003 yes, 0.019 no)
+
+
+def skin_chain_parts(sc, first, second):
+    """Skin with Chain Select as Alias 2027.1 (alias_check/SKIN_2027.md, "Chain Select"): the two chains cut where one of them has a joint,
+    [(curve of the first, curve of the second)], a surface each. Opposite a joint: the other chain's joint at the same fraction of the length,
+    else where the plane square to the chain at its joint meets it; one curve opposite a chain: the same parameter."""
+    A = _Run(sc, first)
+    P, Q = (np.array(sc.curve_eval(c, c[1][c[0]], 0)[0]) for c in (second[0], first[0]))
+    R, S = (np.array(sc.curve_eval(c, c[1][-c[0] - 1], 0)[0]) for c in (second[-1], first[-1]))
+    if np.linalg.norm(P - Q) + np.linalg.norm(R - S) > np.linalg.norm(P - S) + np.linalg.norm(R - Q):
+        from .curveedit import _reverse_curve
+        second = [_reverse_curve(c) for c in reversed(second)]
+    B = _Run(sc, second)
+    ja, jb = [float(t) for t in A.breaks[1:-1]], [float(t) for t in B.breaks[1:-1]]
+    if not ja or not jb:
+        pairs = [(t, t) for t in ja + jb]
+    else:
+        pairs = []
+        for t in list(ja):
+            s = min(jb, key=lambda x: abs(np.interp(x, B.ts, B.length_at) - np.interp(t, A.ts, A.length_at)), default=None)
+            if s is not None and abs(np.interp(s, B.ts, B.length_at) - np.interp(t, A.ts, A.length_at)) < SAME_PLACE:
+                pairs.append((t, s))
+                ja.remove(t)
+                jb.remove(s)
+        pairs += [(t, B.across(*A.at(t))) for t in ja] + [(A.across(*B.at(s)), s) for s in jb]
+    pairs = [(0.0, 0.0), *sorted((p for p in pairs if None not in p), key=sum), (1.0, 1.0)]
+    if len(pairs) - 2 < len(ja) + len(jb) or any(b[0] - a[0] < 1e-6 or b[1] - a[1] < 1e-6 for a, b in zip(pairs, pairs[1:])):
+        raise ValueError("the chains' joints do not lie opposite each other in one order")
+    return [(A.part(a[0], b[0]), B.part(a[1], b[1])) for a, b in zip(pairs, pairs[1:])]
+
+
 def skin_chains(sc, names, curves):
     """Chain Select (Alias help, Skin: "a set of tangent G1 continuous curves ... selected as one input"): for each picked curve the run of
     curves among `curves` (name -> world curve) that go on into it end to end and tangent (chainrun.link's tolerances: 1 deg), as

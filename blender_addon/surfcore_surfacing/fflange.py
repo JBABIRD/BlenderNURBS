@@ -226,6 +226,11 @@ def _mid_radius(shape, corner):
     return float(np.linalg.norm(d1) ** 3 / max(abs(d1[0] * d2[1] - d1[1] * d2[0]), 1e-300))
 
 
+_X = np.linspace(0.0, 1.0, 81)                  # a degree-5 Bezier's first and second derivative there, from the differences of its CVs
+_D1 = np.array([[5.0 * math.comb(4, i) * x ** i * (1.0 - x) ** (4 - i) for i in range(5)] for x in _X])
+_D2 = np.array([[20.0 * math.comb(3, i) * x ** i * (1.0 - x) ** (3 - i) for i in range(4)] for x in _X])
+
+
 class Section:
     """The flat profile of one continuity: contact distance and CVs for a sweep angle."""
 
@@ -282,6 +287,57 @@ class Section:
         k = c + D * tau
         e2 = math.cos(theta) * tau + math.sin(theta) * nu
         return np.array([k + D * (-x * tau + y * e2) for x, y in sh])
+
+    def curved(self, tau, nu, theta, k):
+        """The G2 Curvature section starting with the curvature k of the surface (toward nu), as Surface Fillet's (build.rs,
+        curvature_section_g2: the second arm keeps its length while its end leaves the tangent), as long as the flat one; the form factor
+        such that its smallest radius of curvature is still the center radius (Alias 2027.1). CVs from the contact."""
+        D = self.shape(theta)[1]
+        cos, sin = math.cos(theta), math.sin(theta)
+        ex, ey = D + D * cos, D * sin           # the end; in the plane of tau and nu
+
+        def cvs(form):
+            f = 0.5 * (1.0 + form)
+
+            def inner(a):
+                off = 1.25 * k * a * a
+                on = math.sqrt(max((f * a) ** 2 - off * off, 0.0))
+                b = (1.0 + f) * a
+                return a + on, off, ex - b * cos, ey - b * sin
+
+            def gap(a):
+                px, py, qx, qy = inner(a)
+                return math.hypot(px - qx, py - qy) - form * a
+            lo = 0.5 * D / (1.0 + f + form)
+            hi = 1.05 * lo
+            glo, ghi = gap(lo), gap(hi)
+            for _ in range(30):                 # secant: the gap closes evenly with the arms
+                if abs(ghi - glo) < 1e-300 or abs(ghi) < 1e-13 * D:
+                    break
+                lo, hi, glo = hi, min(max(hi - ghi * (hi - lo) / (ghi - glo), 1e-3 * D), 2.0 * D), ghi
+                ghi = gap(hi)
+            lo = hi
+            px, py, qx, qy = inner(lo)
+            return np.array([(0.0, 0.0), (lo, 0.0), (px, py), (qx, qy), (ex - lo * cos, ey - lo * sin), (ex, ey)])
+
+        def tight(form):
+            """How much smaller than the center radius the smallest radius is (in curvature)."""
+            P = cvs(form)
+            d1, d2 = _D1 @ np.diff(P, axis=0), _D2 @ np.diff(P, 2, axis=0)
+            q = np.abs(d1[:, 0] * d2[:, 1] - d1[:, 1] * d2[:, 0]) / (d1 ** 2).sum(axis=1) ** 1.5
+            i = min(max(int(np.argmax(q)), 1), len(q) - 2)
+            a, m, b = q[i - 1:i + 2]
+            w = a - 2.0 * m + b
+            return (m - (a - b) ** 2 / (8.0 * w) if w < 0.0 else m) * self.cr - 1.0
+        f0, f1 = self.form, self.form * 1.02
+        r0, r1 = tight(f0), tight(f1)
+        for _ in range(20):
+            if abs(r1 - r0) < 1e-300 or abs(r1) < 1e-10:
+                break
+            f0, f1, r0 = f1, min(max(f1 - r1 * (f1 - f0) / (r1 - r0), 0.02), 4.0), r1
+            r1 = tight(f1)
+        P = cvs(f1 if abs(r1) < 1e-6 else self.form)
+        return P[:, :1] * tau + P[:, 1:] * nu
 
     def out(self, cv, c, tau, nu, theta, dv):
         """The section's CVs in the surface's V degree dv (Explicit Control; 5 = cv)."""
@@ -423,7 +479,8 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81, run=None, loops=None, ends
     "lines": [(surface, uv, points)] the contact, "dev"}.
     loops: the surface's trims, when crv is an edge of what they leave: the contact must lie on that part ("gaps": it does not
     everywhere in between). opts "foot" (since 2026-12-27; without it as before): beside a side closed to a point, where the surface cannot be
-    carried on, the fillet ends where the contact has reached the border. ends: where it does along the curve (fractions of its length), when that is known."""
+    carried on, the fillet ends where the contact has reached the border. "ball" (since 2026-12-27; without it as before): the sections as Alias
+    2027.1 on curved surfaces (rolled_section). ends: where it does along the curve (fractions of its length), when that is known."""
     kind = opts.get("continuity", "G1_CIRCULAR")
     sec = Section(sc, kind, opts.get("radius", 10.0), opts.get("center_radius", 5.0), opts.get("form", 0.5))
     theta = math.radians(opts.get("sweep", 90.0))
@@ -595,6 +652,182 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81, run=None, loops=None, ends
             d0 = -d0
         return min(max(math.atan2(float(d0 @ up), -float(d0 @ sd)) - part_draft, 1e-3), math.pi - 1e-3)
 
+    e0, e1 = site.at(0.0), site.at(Lc)          # a closed edge goes on round its seam
+    round_ = float(np.linalg.norm(np.subtract(e0[0], e1[0]))) <= 1e-6 * Lc and float(
+        np.linalg.norm(np.cross(e0[1], e1[1]))) <= 1e-3 * float(np.dot(e0[1], e1[1]))
+
+    def generator(s):
+        """The wall at the station s (also a little past the ends): a point of the curve, its tangent and the wall's line through it."""
+        if round_:
+            s = s % Lc
+        x = min(max(s, 0.0), Lc)
+        p, t, n, sd = frame(x)
+        up = n * upsign
+        a = wall_angle
+        if draft_vec is None:
+            g = up * math.cos(a) - sd * math.sin(a)
+        else:
+            g = draft_vec if float(draft_vec @ up) >= 0.0 else -draft_vec
+            g = g / np.linalg.norm(g)
+            if a:                               # turned about the curve, away from the fillet
+                e = np.cross(t, g) if float(np.cross(t, g) @ sd) < 0.0 else -np.cross(t, g)
+                g = g * math.cos(a) + e * math.sin(a) + t * float(t @ g) * (1.0 - math.cos(a))
+        return p + (s - x) * t, t, g, sd
+
+    def along(s, c):
+        """The place on the curve whose foot c is (from s on)."""
+        for _ in range(8):
+            p, t, _g, _sd = generator(s)
+            d = float((c - p) @ t)
+            s += d
+            if abs(d) < eps:
+                break
+        return s
+
+    def section(c, tau, nu, th):
+        """The section's CVs; Alias' G2 Curvature starts with the surface's curvature."""
+        if kind != "G2_CURVATURE" or not opts.get("ball"):
+            return sec.cvs(c, tau, nu, th)
+        e, k = 0.02 * d90, 0.0
+        for x in (-e, e):
+            q = site.foot(c + x * tau)[0] - c
+            k += float(q @ nu) / max(float(q @ tau) ** 2, 1e-300)
+        return c + sec.curved(tau, nu, th, k)
+
+    def tube_sweep(s, more):
+        """Tube Flange, Parting line (Alias 2027.1): the sweep with which the flange's surface, which starts along the tube's end, has the Draft Angle to
+        the pull vector. G1 Tangent and G2 Curvature take the sweep of a circular tube of the Center radius (G1 Tangent: not recorded).
+        more: how often the tube's end line is improved."""
+        p, t, n, sd = frame(s)
+        th = sweep_at(t, n, sd)
+        if not more:
+            return th
+        h = 2e-3 * Lc
+        arc = sec if kind == "G1_CIRCULAR" else Section(sc, "G1_CIRCULAR", opts.get("center_radius", 5.0), 0.0, 0.5)
+        ends = []
+        for x in (max(s - h, 0.0), min(s + h, Lc)):
+            q, _t, up, away = frame(x)
+            ends.append(arc.cvs(q, -away, up * upsign, tube_sweep(x, more - 1))[-1])
+        run_ = ends[1] - ends[0]
+        z = pull_vec / np.linalg.norm(pull_vec)
+
+        def tilt(a):
+            m = np.cross(run_, math.sin(a) * upsign * n - math.cos(a) * sd)
+            return math.asin(max(-1.0, min(1.0, float(m @ z) / max(float(np.linalg.norm(m)), 1e-300))))
+        a0, a1 = th, th + 1e-3
+        f0, f1 = tilt(a0), tilt(a1)
+        want = part_draft if f1 < f0 else -part_draft
+        for _ in range(20):
+            if abs(f1 - f0) < 1e-300 or abs(f1 - want) < 1e-12:
+                break
+            a0, a1, f0 = a1, a1 - (f1 - want) * (a1 - a0) / (f1 - f0), f1
+            f1 = tilt(a1)
+        return a1 if abs(a1 - th) < 0.5 else th     # (else the pull runs along the curve)
+
+    def rolled_section(s):
+        """Alias 2027.1's station (alias_check/FILLET_FLANGE_2027.md): a ball between the surface and the wall, the wall being the
+        surface of its lines through the curve; the section stands in the plane of the ball's two contacts, the ball as large as the section
+        needs to touch the wall. Shift Method: the contact then moves in that plane along the surface until the end of the fillet or of the
+        flange is over the curve, unless the section would cross the wall there. (contact, tau, nu, sweep, CVs); None: no such ball."""
+        nonlocal real
+        h_ = min(1e-3 * Lc, 0.05 * d90)
+        (p, _t, g, sd), (p0, _t0, g0, _s0), (p1, _t1, g1, _s1) = (generator(x) for x in ((s, s - h_, s + h_) if round_ else (s, max(s - h_, 0.0), min(s + h_, Lc))))
+        up = upsign * site.foot(p, own=True)[1]
+
+        def secant(f, a0, a1, stop):
+            r0, r1 = f(a0), f(a1)
+            for _ in range(40):
+                if abs(r1[0] - r0[0]) < 1e-300 or abs(r1[0]) < stop:
+                    break
+                a0, a1, r0 = a1, a1 - r1[0] * (a1 - a0) / (r1[0] - r0[0]), r1
+                r1 = f(a1)
+            return r1
+
+        def side_of(nc):
+            return nc if float(nc @ up) >= 0.0 else -nc
+
+        def foot_of(q, nu, c):
+            nonlocal real                       # (whether the contact is a foot)
+            real = float(np.linalg.norm(np.cross(q - c, nu))) <= 1e-3 * d90
+
+        def turned(nu, plane, m):
+            tau = np.cross(nu, plane)
+            tau = tau / np.linalg.norm(tau)
+            return -tau if float(tau @ m) > 0.0 else tau
+
+        def swept(tau, nu):
+            if pull_vec is None:
+                return theta
+            x, y = float(pull_vec @ tau), float(pull_vec @ nu)
+            if math.hypot(x, y) <= 1e-9:
+                return theta
+            return min(max(math.atan2(abs(y), x if y >= 0.0 else -x) - part_draft, 1e-3), math.pi - 1e-3)
+
+        def ball(r):
+            def f(h):
+                m = np.cross(g, (p1 + h * g1) - (p0 + h * g0))
+                m = m / np.linalg.norm(m)
+                if float(m @ sd) < 0.0:
+                    m = -m
+                C = p + h * g + r * m
+                c, nc = site.foot(C)
+                nu = side_of(nc)
+                return float((C - c) @ nu) - r, c, nu, m, C
+            off, c, nu, m, C = secant(f, r, r * 1.01, eps)
+            foot_of(C, nu, c)
+            plane = np.cross(nu, m)
+            plane = plane / np.linalg.norm(plane)
+            return off, c, nu, m, C, plane, turned(nu, plane, m)
+
+        def touching(r):
+            off, c, nu, m, C, plane, tau = ball(r)
+            low = -_bez_max(section(c, tau, nu, 0.5 * math.pi), lambda q: -float((q - C) @ m)) + r
+            return low, off, c, nu, m, plane, tau
+        if kind == "G1_CIRCULAR":
+            off, c, nu, m, _C, plane, tau = ball(d90)
+        else:
+            low, off, c, nu, m, plane, tau = secant(touching, d90, d90 * 1.01, 1e-7 * d90)
+            if abs(low) > 1e-3 * d90:
+                return None
+        if abs(off) > 1e-3 * d90:
+            return None
+        th = swept(tau, nu)
+        if shift == "OFF":
+            return c, tau, nu, th, section(c, tau, nu, th)
+        c0, tau0, was = c, tau, real
+
+        def moved(x):
+            """The contact x nearer to the wall in the plane, and how far the end then is from the wall."""
+            q = c0 + x * tau0
+            for _ in range(20):
+                c, nc = site.foot(q)
+                a, b = float((c - c0) @ plane), float((c - c0) @ tau0) - x
+                q = q - a * plane - b * tau0
+                if abs(a) + abs(b) < eps:
+                    break
+            nu = side_of(nc)
+            foot_of(q, nu, c)
+            tau = turned(nu, plane, m)
+            th = swept(tau, nu)
+            cv = section(c, tau, nu, th)
+            e = cv[-1]
+            if shift != "FILLET":
+                e = e + L * (math.cos(th) * tau + math.sin(th) * nu)
+            p, _t, g, sd = generator(along(s, c))
+            w = np.cross(np.cross(nu, tau), g)
+            w = w / np.linalg.norm(w)
+            w = w if float(w @ sd) > 0.0 else -w
+            return float((e - p) @ w), c, tau, nu, th, cv, p, w
+        far, c, tau, nu, th, cv, p, w = secant(moved, 0.0, 0.01 * d90, eps)
+        if abs(far) > 1e-3 * d90:
+            return None
+        if -_bez_max(cv, lambda q: -float((q - p) @ w)) < -1e-4 * d90:      # it would cross the wall: Off
+            real = was
+            nu = side_of(site.foot(c0)[1])
+            th = swept(tau0, nu)
+            return c0, tau0, nu, th, section(c0, tau0, nu, th)
+        return c, tau, nu, th, cv
+
     def station(s):
         if variable:
             vary(s)
@@ -602,12 +835,18 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81, run=None, loops=None, ends
         if tube:
             up = n * upsign
             tau = -sd
-            th = sweep_at(t, n, sd)
-            cv = sec.cvs(p, tau, up, th)
+            th = tube_sweep(s, 2) if opts.get("ball") and pull_vec is not None else sweep_at(t, n, sd)
+            cv = section(p, tau, up, th)
             e = cv[-1]
             d2 = math.cos(th) * tau + math.sin(th) * up
             uv0, _dS = site.onto(p, own=True)
             return sec.out(cv, p, tau, up, th, dv), (e, e + d2 * L), uv0, p, True
+        r = rolled_section(s) if opts.get("ball") else None
+        if r is not None:
+            c, tau, nu, th, cv = r
+            d2 = math.cos(th) * tau + math.sin(th) * nu
+            uv0, dS = site.onto(c)
+            return sec.out(cv, c, tau, nu, th, dv), (cv[-1], cv[-1] + d2 * L), uv0, c, dS < 1e-6 * (1.0 + Lc) and (real or not opts.get("foot"))
         alpha, m = wall(t, n, sd)
         th = sweep_at(t, n, sd)
         dl = delta if (draft_vec is None and th == theta) else shift_delta(alpha, th)
@@ -763,7 +1002,7 @@ def opts_of(spec):
                                  "fillet_flip", "wall_flip", "explicit", "u_degree", "v_degree", "max_spans",
                                  "wall_type", "wall_angle", "draft_angle", "draft_vector", "flange_type",
                                  "parting_angle", "pull_vector", "range", "range_start", "range_end",
-                                 "draft_dir", "pull_dir", "variable", "end_value", "foot", "tip")
+                                 "draft_dir", "pull_dir", "variable", "end_value", "foot", "tip", "ball")
             if k in spec}
 
 
@@ -772,7 +1011,8 @@ def run_build(sc, run, spec, _more, _loops):
     if spec["tool"] == "TFLANGE":
         o = {"continuity": "G1_CIRCULAR", "radius": spec["radius"], "sweep": spec["sweep"], "length": spec["length"],
              "flange": spec["length"] > 0, "tube": True, "fillet_flip": spec["tube_side"] < 0, "wall_flip": spec.get("flip", False),
-             **(spec.get("explicit") or {}), **{k: v for k, v in opts_of(spec).items() if k.startswith(("flange_type", "parting", "pull", "range"))}}
+             **(spec.get("explicit") or {}), **{k: v for k, v in opts_of(spec).items()
+                                                if k.startswith(("flange_type", "parting", "pull", "range", "continuity", "center_radius", "form", "ball"))}}
     else:
         o = opts_of(spec)
     r = fillet_flange(sc, None, None, {**o, "surface_type": spec.get("surface_type")}, _tol(), run=run)
@@ -849,6 +1089,8 @@ class SURFCORE_OT_fillet_flange(bpy.types.Operator):
     picked_vector: bpy.props.StringProperty(name="Picked Vector",
                                             description="Draft / Pull Vector Picked: the name of a construction vector")
     sc_view: bpy.props.FloatVectorProperty(size=3, default=(0.0, 0.0, 0.0), options={'HIDDEN', 'SKIP_SAVE'})
+    wall_rule: bpy.props.StringProperty(default="ALIAS2027", options={'HIDDEN', 'SKIP_SAVE'})      # (the ball between surface and wall; "": before v0.485)
+    META_KEEP = ("wall_rule",)
     shift: EnumProperty(name="Shift Method", items=[
         ("OFF", "Off", "The fillet where a 90-degree one would touch the wall along the normal through the curve"),
         ("FILLET", "Fillet Only", "The fillet's end over the curve"),
@@ -981,6 +1223,8 @@ class SURFCORE_OT_fillet_flange(bpy.types.Operator):
                 "wall_type": self.wall_type, "wall_angle": self.wall_angle, "draft_angle": self.draft_angle,
                 "draft_vector": self.draft_vector, "flange_type": self.flange_type,
                 "parting_angle": self.parting_angle, "pull_vector": self.pull_vector, "foot": True, "tip": True, **variable_opts(self)}
+        if self.wall_rule:
+            opts["ball"] = True
         try:
             for key, choice, used in (("draft_dir", self.draft_vector, self.wall_type == "DRAFT"),
                                       ("pull_dir", self.pull_vector, self.flange_type == "PARTING")):

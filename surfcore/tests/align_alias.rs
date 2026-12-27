@@ -264,6 +264,28 @@ fn two_curved_edges() {
     }
 }
 
+/// More than four CVs on a curved master (`steps`): Alias' edge rows of P5 and Eb5, which were not used to find the rule.
+#[test]
+fn many_cvs_on_a_curved_edge() {
+    let text = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../alias_check/align_curved_2027.json")).unwrap();
+    let list = |name: &str, key: &str| -> Vec<(f64, f64)> {
+        let pair = text.lines().find(|l| l.contains(&format!("\"{name}\": {{"))).unwrap();
+        let from = &pair[pair.find(&format!("\"{key}\": [[")).unwrap() + key.len() + 6..];
+        from[..from.find("]]").unwrap()].split("], [").map(|p| p.split_once(", ").map(|(a, b)| (a.parse().unwrap(), b.parse().unwrap())).unwrap()).collect()
+    };
+    for (name, tol) in [("P5", 0.02), ("Eb5", 0.02)] {
+        let plate = |e: Vec<(f64, f64)>, y: f64, dy: f64| net(e.len(), |i, j| (e[i].0, y + dy * j as f64, e[i].1));
+        let (s, m) = (plate(list(name, "slave_edge_xz"), 50.0, 80.0 / 3.0), plate(list(name, "master_edge_xz"), 40.0, -80.0 / 3.0));
+        let worst = |steps: Option<f64>| {
+            let r = align_surface_alias(&m, Edge::V0, &s, Edge::V0, &AliasAlign { planes: true, cubic: true, steps, ..Default::default() }).unwrap().result;
+            list(name, "edge_row").iter().enumerate().map(|(i, w)| r.cp(i, 0).distance(v((w.0, 40.0, w.1)))).fold(0.0, f64::max)
+        };
+        let (now, before) = (worst(Some(0.0065)), worst(None));
+        println!("{name}: {now:.4}, before {before:.4}");
+        assert!(now < tol && before > 0.9);
+    }
+}
+
 /// Continuity of the result with the master, the slave's own structure and its far rows kept.
 #[test]
 fn continuity_holds() {

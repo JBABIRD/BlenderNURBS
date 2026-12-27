@@ -87,7 +87,7 @@ fillet's u runs along the line, v across; v0 = the contact on the first surface)
 Surfcore v0.139.0 (symfillet.section_cvs with the surfaces' curvature vectors; Curvature option): corner A
 Side 1 within 0.0003 mm, corner B Side 2 within 0.0004 mm (smoke test "Symmetric Fillet Curvature as
 Alias"). Not measured: Both sides and Side 1 on corner B, Side 2 on corner A (Surfcore: the unmatched side
-keeps its CVs on the tangent line), G3 with curvature (Surfcore leaves G3 as before).
+keeps its CVs on the tangent line). G3 with curvature: measured 2026-12-27, at the end.
 
 ## G1 Circular (Alias 2027.1, 2026-12-14)
 
@@ -148,3 +148,23 @@ Surfcore v0.335.0: symfillet.section_cvs_n, symmetric_fillet_line(rng=, explicit
 The V Degree field takes 3 to 6 with G1, 5 to 7 with G2; G3 has no field. "G1 circular" takes the Form Factor: its section is Surface Fillet's
 G1 Tangent (V 3, 4, 5, 6 exact). G2 with V 6 exact. Surfcore raised the
 degree-5 section to every other degree before (V 3 and 4 were built as 5).
+
+## Curved surfaces, G3 with curvature, where the fillet ends (2027.1, 2026-12-27, symmetric_fillet_curved_2027.json: 7 fillets)
+
+A curved plate's edge as the tangent line, a curved wall leaning 27 to 31 degrees; Section Type, Curvature and Form Factor varied. Degree 5 x 5 (G3 5 x 7).
+- G1 Circular, G2 Curvature with both sides, Side 1, Side 2: the sections as above, end rows within 0.0006 mm without any change.
+- **Where it ends**: at the place where the ball's contact reaches the second surface's border (here 1.53 mm after the edge's start; the fillet's own knots still count the edge's length).
+  Surfcore ran on past the wall to the end of the line.
+- **G3 Curvature takes the surfaces' curvature too** (Curvature Side 1 / 2 as for G2): the arms keep their lengths a (1, (2 + f) / 3, (1 + 2 f) / 3), f across; the third CV
+  leaves the tangent line by 7/6 k a^2; the fourth so that the curvature changes along the section as the surface's does (the plane cut through the normal).
+  Found on s4; s5 (Form Factor 0.8, Side 2) and s6 (1.2, Side 1), other plates, were recorded afterwards.
+
+largest distance of the end rows' CVs, mm | before | now
+--- | --- | ---
+s0 to s3 (G1, G2) | 1.70 | 0.0006
+s4 (G3) | 1.70, other end 0.053 | 0.0016
+s5 (G3, 0.8, Side 2) | 0.072 | 0.0012
+s6 (G3, 1.2, Side 1) | 0.185 | 0.0011
+
+The whole surfaces lie within 0.0097 mm of Alias'. Open: Alias' spans (2 or 3 where Surfcore needs 1); the last 0.0016 mm of the fourth CV; a second surface with a trim edge at that place, the
+line's surface ending first, chains over several walls (built with the same rule, not recorded). History keys `"touch": "B"`, `"g3": true`; older histories keep their shape.

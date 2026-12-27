@@ -399,17 +399,24 @@ def _extended(sc, S, amount):
     return X
 
 
-def offset_lines(sc, S, fr, radius, toff, noff):
+def one_mm(spec):
+    """What the tolerances below are measured against: 1 mm in scene units. Histories without the key "mm" (before 2026-12-27) have one scene unit there: in a metre scene
+    the lines then end where they are within 0.001 mm of the surface, 0.01 to 0.03 mm beside its edge; in a millimetre scene both are the same."""
+    from .units import mm_per_unit
+    return 1.0 / mm_per_unit() if spec.get("mm") else 1.0
+
+
+def offset_lines(sc, S, fr, radius, toff, noff, one=1.0):
     """Where the tube meets the surface, on both sides: {+1 / -1: (uv polyline on S, points)}. Each line is
     the stretch of stations whose point lies on S, its ends refined to S's edges. radius: one, or a function of the arc
-    length (Variable Radius)."""
+    length (Variable Radius). one: see `one_mm`."""
     ss, C, T, Sd, Nn = fr
     L = float(ss[-1] - ss[0])
     radius_at = radius if callable(radius) else None
     largest = float(np.max(radius_at(ss))) if radius_at else radius
     X = _extended(sc, S, 2.0 * largest + 0.1 * L)
     O = C + toff * Sd + noff * Nn
-    eps = 1e-6 * (1.0 + L + largest)
+    eps = 1e-6 * (one + L + largest)
     pointed = getattr(sc, "has_point", lambda _S: False)(S)         # (histories with the key "tip")
 
     def point(side, s):
@@ -431,7 +438,7 @@ def offset_lines(sc, S, fr, radius, toff, noff):
                 if nw < 1e-300:
                     break
                 pn = o + radius * w / nw
-                if np.linalg.norm(pn - p) < 1e-9 * (1.0 + radius):
+                if np.linalg.norm(pn - p) < 1e-9 * (one + radius):
                     p = pn
                     break
                 p = pn
@@ -445,9 +452,9 @@ def offset_lines(sc, S, fr, radius, toff, noff):
             w = q2 - o
             ahead = float(w @ t)
             w -= t * ahead
-            if radius_at and abs(ahead) > 1e-5 * (1.0 + radius):        # a station past S's edge: another radius than at the edge
+            if radius_at and abs(ahead) > 1e-5 * (one + radius):        # a station past S's edge: another radius than at the edge
                 return (u0, v0), q, False
-            if abs(np.linalg.norm(w) - radius) < 1e-5 * (1.0 + radius):
+            if abs(np.linalg.norm(w) - radius) < 1e-5 * (one + radius):
                 u0, v0, _dS = sc.surface_closest(S, tuple(map(float, q2)))
                 q, on = q2, True
         if on and pointed and side * float((q - o) @ d) <= 0.0:      # S narrows to a point: the other side's place
@@ -647,7 +654,7 @@ def _run_frames(run):
 def run_build(sc, run, spec, _more, _loops):
     """Tubular Offset along a chain of curves (chainrun.result): {"pieces": {(member, 0): tube or groove}, "lines": {(side,
     surface, number): (uv polyline, points)}, "cuts": the gap on every surface}."""
-    r, toff, noff, tol, kind = spec["radius"], spec["toff"], spec["noff"], spec["tol"], spec["kind"]
+    r, toff, noff, tol, kind, one = spec["radius"], spec["toff"], spec["noff"], spec["tol"], spec["kind"], one_mm(spec)
     per, L = spec.get("periodic") if kind == "TUBE" else None, run.length
     frame = _run_frames(run)
     pieces, dev = {}, 0.0
@@ -671,7 +678,7 @@ def run_build(sc, run, spec, _more, _loops):
             pieces[None if p.member is None else p.member.idx, 0] = p.surface(cols, dv, kv)
             dev = max(dev, p.dev)
     run.grow(2.0 * r + abs(toff) + 0.1 * L)
-    eps = 1e-6 * (1.0 + L + r)
+    eps = 1e-6 * (one + L + r)
 
     def solve(q_of, o, t, p):
         """The point of the surface(s) at the radius from the axis in the plane across it."""
@@ -683,10 +690,10 @@ def run_build(sc, run, spec, _more, _loops):
             if nw < 1e-300:
                 break
             pn = o + r * w / nw
-            if np.linalg.norm(pn - p) < 1e-10 * (1.0 + r):
+            if np.linalg.norm(pn - p) < 1e-10 * (one + r):
                 break
             p = pn
-        return q, abs(nw - r) < 1e-5 * (1.0 + r)
+        return q, abs(nw - r) < 1e-5 * (one + r)
 
     pointed = any(getattr(sc, "has_point", lambda _S: False)(S) for S in run.set.S)
 
@@ -733,12 +740,12 @@ def run_build(sc, run, spec, _more, _loops):
 
 # --------------------------------------------------------------------------- history
 
-def offset_frames(sc, S, crv, ext, radius, toff=0.0):
+def offset_frames(sc, S, crv, ext, radius, toff=0.0, one=1.0):
     """Stations for the offset lines: 1 mm past an end that lies inside the surface (as the tube); where the
     curve ends at (within 1 mm of) S's edge, far enough on for the lines to reach the edge, where they
     are cut."""
     fr0 = frames_on_surface(sc, S, crv, ext, n=3)
-    eps = 1e-6 * (1.0 + radius + float(fr0[0][-1]))
+    eps = 1e-6 * (one + radius + float(fr0[0][-1]))
     du, dv, ku, kv = S[:4]
     (u0, u1), (v0, v1) = (ku[du], ku[-du - 1]), (kv[dv], kv[-dv - 1])
 
@@ -782,7 +789,8 @@ def spec_lines(sc, S, crv, spec):
     if len(spec.get("radii") or ()) >= 2:
         at = radius_function(spec, float(_sample_curve(sc, crv)[2][-1]))
         r = max(p[1] for p in spec["radii"])
-    return offset_lines(sc, S, offset_frames(sc, S, crv, spec["ext"], r, toff), at, toff, noff)
+    one = one_mm(spec)
+    return offset_lines(sc, S, offset_frames(sc, S, crv, spec["ext"], r, toff, one), at, toff, noff, one)
 
 
 def compute_build(sc, crv, S, spec):
@@ -981,7 +989,7 @@ class SURFCORE_OT_tube(bpy.types.Operator):
         if self.chain_select:
             from .chainrun import picked_runs
             runs, crvs = picked_runs(context, crvs, surfs, True)
-            opts = {"radius": self.radius, "toff": self.tangent_offset, "noff": self.normal_offset, "ext": ext, "tol": tol,
+            opts = {"radius": self.radius, "toff": self.tangent_offset, "noff": self.normal_offset, "ext": ext, "tol": tol, "mm": True,
                     "periodic": [self.v_degree, self.v_spans, self.seam_angle] if self.periodic and self.surface == "TUBE" else None}
             for run in runs:
                 try:
@@ -1007,7 +1015,7 @@ class SURFCORE_OT_tube(bpy.types.Operator):
                 ext_t = 0.0 if per else rail_ext(sc, cw)    # Alias: 0.5 % of the curve; periodic: none
                 fr = frames_free(sc, cw, ext_t) if S is None else frames_on_surface(sc, S, cw, ext_t)
                 spec = {"curves": [crv.name], "surfaces": [so.name] if so else [], "radius": radius,
-                        "toff": self.tangent_offset, "noff": self.normal_offset, "ext": ext, "tol": tol, "tip": True}
+                        "toff": self.tangent_offset, "noff": self.normal_offset, "ext": ext, "tol": tol, "tip": True, "mm": True}
                 if len(radii) > 1:
                     spec["radii"] = [list(p) for p in radii]
                 tube_ob = None

@@ -10,6 +10,7 @@
     python dev/release.py --live-smoke         smoke tests in the running Blender instead of a window of their own
 
     python dev/release.py --smoke-parts 3      in how many Blenders each smoke test (metres, millimetres) is split
+    python dev/release.py --smoke-at-once 3    no more than so many of them at a time (the others wait)
 
 Stages: check, build, security, deploy, smoke, package, drive, board, github.
 On GitHub a published release replaces the ones before it (user decision 2026-12-22): github takes their packages out of releases/.
@@ -467,7 +468,7 @@ def st_smoke(a, local):
         parts = smoke_parts(max(1, a.smoke_parts))
         say(f"  {sum(map(len, parts))} blocks of checks in {len(parts)} part(s), each in metres and millimetres")
         start = SMOKE_LOG.stat().st_size if SMOKE_LOG.exists() else 0
-        with ThreadPoolExecutor(1 + 2 * len(parts)) as pool:
+        with ThreadPoolExecutor(a.smoke_at_once or 1 + 2 * len(parts)) as pool:
             ex = pool.submit(run_smoke, "test_exchange.py", local, edition="surfcore_exchange", own_temp=True)
             runs = {script: [pool.submit(run_smoke, script, local, own_temp=True, only=q, label=f" part {i + 1}/{len(parts)}")
                              for i, q in enumerate(parts)] for script in ("smoke_test.py", "smoke_test_mm.py")}
@@ -677,6 +678,7 @@ def main():
     ap.add_argument("--push", action="store_true", help="commit and push to GitHub")
     ap.add_argument("-m", "--message", help="commit message for the github stage")
     ap.add_argument("--live-smoke", action="store_true", help="run the smoke tests in the running Blender")
+    ap.add_argument("--smoke-at-once", type=int, default=0, help="no more Blenders than this at a time (short of memory: --smoke-parts 5 --smoke-at-once 3)")
     ap.add_argument("--smoke-parts", type=int, default=3, help="Blenders for each smoke test (metres, millimetres)")
     ap.add_argument("--scene", help="refuse the smoke test (--live-smoke) unless this scene is active")
     a = ap.parse_args()

@@ -50,11 +50,12 @@ def _dot(X, Y):
 class Edge:
     """One side: what its surface does at t in 0..1 along the edge. D[k] = d^k out of the surface across the edge, E = d along it."""
 
-    def __init__(self, sc, M, edge, turned=False):
+    def __init__(self, sc, M, edge, turned=False, part=(0.0, 1.0)):
         self.sc, self.M, self.e, self.turned = sc, M, edge, turned
         across_u = edge[0] == "U"
         self.deg, k = (M[1], M[3]) if across_u else (M[0], M[2])
-        self.k0, self.k1 = float(k[self.deg]), float(k[-self.deg - 1])
+        k0, k1 = float(k[self.deg]), float(k[-self.deg - 1])
+        self.k0, self.k1 = k0 + (k1 - k0) * part[0], k0 + (k1 - k0) * part[1]           # (Flow Control Default: a part of the edge)
         o, d = (M[2], M[0]) if across_u else (M[3], M[1])
         self.at_, self.sign = (float(o[d]), -1.0) if edge[1] == "0" else (float(o[-d - 1]), 1.0)
         t = [(float(x) - self.k0) / (self.k1 - self.k0) for x in k]
@@ -65,7 +66,7 @@ class Edge:
         P = np.array(M[6], dtype=np.float64).reshape(M[4], M[5], 3)
         P = P.transpose(1, 0, 2) if across_u else P             # (lines across the edge)
         near = 1e-9 * float(np.linalg.norm(np.ptp(P.reshape(-1, 3), axis=0)))
-        tips = [float(np.linalg.norm(np.ptp(P[i], axis=0))) <= near for i in (0, -1)]
+        tips = [float(np.linalg.norm(np.ptp(P[i], axis=0))) <= near and part[i] == -i for i in (0, -1)]
         self.tips = {float(t): None for t, x in zip((0, 1), tips[::-1] if turned else tips) if x}
         self.sharp = set()                      # tips where the curvature across the edge has no limit
 
@@ -158,9 +159,32 @@ def arms(A, B, ga, gb, sa, sb, ff=None):
     return 3.0 * la / np.linalg.norm(A[:, 1], axis=1), 3.0 * lb / np.linalg.norm(B[:, 1], axis=1)
 
 
+def flow_angles(X, ends, ts):
+    """Flow Control as Alias 2027.1 (alias_check/FREEFORM_BLEND_2027.md): how far (radians, about the surface's normal) the sections are turned from the
+    surfaces' own lines across the two edges. X = (A, EA, B, EB) at ts (the first and last are the ends). Default: along the chord laid into the tangent
+    plane; Connect Ends: both in the plane through the chord and the mean of the two normals; Edge Align: not turned. Default at both ends: every section by
+    itself; else the angles run evenly from end to end."""
+    A, EA, B, EB = X
+    c = B[:, 0] - A[:, 0]
+    N = [_unit(np.cross(EA, A[:, 1])), _unit(np.cross(EB, -B[:, 1]))]
+    out = []
+    for D, M, to in ((A, N[0], c), (B, N[1], -c)):
+        own, x = [], _unit(D[:, 1])
+        for how in ("DEFAULT", "CONNECT"):
+            z = to - _dot(to, M)[:, None] * M
+            if how == "CONNECT":
+                w = np.cross(M, np.cross(c, N[0] + N[1]))
+                w = w * np.where(_dot(w, to) < 0.0, -1.0, 1.0)[:, None]
+                z = np.where((np.linalg.norm(w, axis=1) > 1e-6 * np.linalg.norm(c, axis=1))[:, None], w, z)
+            own.append(np.arctan2(_dot(np.cross(x, z), M), _dot(x, z)))
+        at = [0.0 if how == "EDGE" else own[how == "CONNECT"][i] for how, i in zip(ends, (0, -1))]
+        out.append((M, own[0] if tuple(ends) == ("DEFAULT", "DEFAULT") else at[0] + (at[1] - at[0]) * ts))
+    return out
+
+
 def _hold(Q, D, E, g, b1, b2, lean=None, straight=False):
     """The CVs 2 and 3 of the sections Q set for G2 / G3 to the surface; b2 None: from the raised cubic (its part along the tangent stays).
-    lean: (how far the section's first derivative leans along the edge, in E; the mixed derivatives; the lean of beta2).
+    lean: (how far the section's first derivative leans along the edge, in E; the mixed derivatives; the lean of beta2, or None and the first derivative).
     straight: the edge runs into a surface's tip, the lines across it go round that in ever smaller circles: without their turn within the surface.
     Returns beta2."""
     n = Q.shape[1] - 1
@@ -174,8 +198,13 @@ def _hold(Q, D, E, g, b1, b2, lean=None, straight=False):
     f = n * (n - 1)
     b, two = b1[:, None], b1[:, None] ** 2 * d2
     if lean is not None:
-        s, X, s2 = lean[0][:, None], lean[1], lean[2][:, None]
+        s, X = lean[0][:, None], lean[1]
         two = two + 2.0 * b * s * X[:, 0] + s * s * X[:, 1]
+        if lean[2] is None:                     # Flow Control: along the section as the raised cubic, nothing sideways within the tangent plane
+            h = _unit(lean[3])
+            Q[:, 2] = (_dot(two, N)[:, None] * N) / f + _dot(Q[:, 2] - 2.0 * Q[:, 1] + Q[:, 0], h)[:, None] * h + 2.0 * Q[:, 1] - Q[:, 0]
+            return b2
+        s2 = lean[2][:, None]
     if straight:
         two = _dot(two, N)[:, None] * N
     if b2 is None:
@@ -247,15 +276,16 @@ def _hull(side, P, deg):
 
 
 def build(sc, A, ea, B, eb, la, lb, ta=1.0, tb=1.0, trims=(False, False), tol=1e-5, angle=0.1, explicit=None, form_factor=None,
-          old=False):
+          old=False, flow=None, parts=((0.0, 1.0), (0.0, 1.0))):
     """The blend (V0 on A, V1 on B) and notes. A, B: non-rational surfaces, or the ribbon of a trim edge (trims). tol: scene units, angle: degrees.
+    flow: Flow Control's (start, end), "EDGE", "DEFAULT" or "CONNECT" (G1 and G2, natural edges); parts: the part of each edge that is used.
     old: as v0.474.0 built it (rule "ALIAS2027B"): the tangents straight along the surfaces' own, the inner row beside a G0 edge off by up to 2 mm."""
     ga, gb = ORDER[la], ORDER[lb]
-    a, b = Edge(sc, A, ea), Edge(sc, B, eb)
+    a, b = Edge(sc, A, ea, part=parts[0]), Edge(sc, B, eb, part=parts[1])
     ends = np.array([0.0, 1.0])
     pa, pb = a.at(ends, 1)[0][:, 0], b.at(ends, 1)[0][:, 0]
     if np.linalg.norm(pa[0] - pb[0]) + np.linalg.norm(pa[1] - pb[1]) > np.linalg.norm(pa[0] - pb[1]) + np.linalg.norm(pa[1] - pb[0]):
-        b = Edge(sc, B, eb, True)
+        b = Edge(sc, B, eb, True, parts[1])
     natural = not any(trims)
     deg = 3 if not natural else max(a.deg, b.deg, 2)
     # (each side's knots, a double one twice; a ribbon's own knots mean nothing)
@@ -273,7 +303,7 @@ def build(sc, A, ea, B, eb, la, lb, ta=1.0, tb=1.0, trims=(False, False), tol=1e
             if apart[int(t)] > tol and (g >= 3 or g == 2 and t in s.sharp):
                 raise ValueError("a side of the blend ends in a point of its surface, where " + ("the curvature has no limit: G1 at most" if t in s.sharp
                                                                                                else "its curvature is not the same all round: G2 at most"))
-    if natural and form_factor is None and not any(tips):
+    if natural and form_factor is None and not any(tips) and not flow:
         ha, hb = (_hull(s, s.inner, s.deg) for s in (a, b))
         X0 = [s.at(ends) for s in (a, b)]
         b0 = arms(X0[0][0], X0[1][0], ga, gb, ta, tb)
@@ -332,6 +362,20 @@ def build(sc, A, ea, B, eb, la, lb, ta=1.0, tb=1.0, trims=(False, False), tol=1e
         (DA, EA), (DB, EB) = a.at(ts), b.at(ts)
         if min(np.linalg.norm(DA[:, 1], axis=1).min(), np.linalg.norm(DB[:, 1], axis=1).min()) < 1e-300:
             raise ValueError("a side of the blend has no direction across its edge somewhere")
+        if flow:
+            lead = []
+            for (M, x), D in zip(flow_angles((DA, EA, DB, EB), flow, ts), (DA, DB)):
+                u = _unit(D[:, 1])
+                lead.append(u * np.cos(x)[:, None] + np.cross(M, u) * np.sin(x)[:, None])
+            la, lb = reach(lead[0], -lead[1], DB[:, 0] - DA[:, 0], ga, gb, form_factor)
+            own, how = [], []
+            for s, D, E, W in ((a, DA, EA, lead[0] * (3.0 * la * (ta if form_factor is None else 1.0))[:, None]),
+                               (b, DB, EB, lead[1] * (3.0 * lb * (tb if form_factor is None else 1.0))[:, None])):
+                aa, ab, bb, x, y = _dot(D[:, 1], D[:, 1]), _dot(D[:, 1], E), _dot(E, E), _dot(W, D[:, 1]), _dot(W, E)
+                det = np.maximum(aa * bb - ab * ab, 1e-300)
+                own.append((x * bb - y * ab) / det)
+                how.append((W, (y * aa - x * ab) / det, s.mixed(ts), None, W))
+            return sections(DA, EA, DB, EB, ga, gb, own, even=form_factor is not None, tangent=how)[0], (DA, EA), (DB, EB)
         if linear:
             mix = lambda v, h: None if v is None else v[0] + (v[1] - v[0]) * h(ts)          # noqa: E731
             if old:

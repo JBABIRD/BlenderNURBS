@@ -166,11 +166,11 @@ fn align_surface(master: SurfT, master_edge: &str, slave: SurfT, slave_edge: &st
 #[pyfunction]
 #[pyo3(signature = (master, master_edge, slave, slave_edge, continuity="G0", tangent_scale=1.0, influence=0.0, tangent_balance=false,
                     partial=false, lock_position=false, blend_rows=0, blend_factor=1.0, skew_start=false, skew_end=false, vector=None,
-                    refine_tol=0.0, data=Vec::new(), trims=Vec::new(), planes=false, cubic=false))]
+                    refine_tol=0.0, data=Vec::new(), trims=Vec::new(), planes=false, cubic=false, steps=0.0))]
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn align_alias(master: SurfT, master_edge: &str, slave: SurfT, slave_edge: &str, continuity: &str, tangent_scale: f64, influence: f64,
                tangent_balance: bool, partial: bool, lock_position: bool, blend_rows: usize, blend_factor: f64, skew_start: bool,
-               skew_end: bool, vector: Option<P3>, refine_tol: f64, data: Vec<(f64, f64)>, trims: Loops, planes: bool, cubic: bool)
+               skew_end: bool, vector: Option<P3>, refine_tol: f64, data: Vec<(f64, f64)>, trims: Loops, planes: bool, cubic: bool, steps: f64)
                -> PyResult<(SurfT, (f64, f64, f64), bool, Vec<(f64, f64)>, f64)> {
     let (m, s) = (to_surface(master)?, to_surface(slave)?);
     let o = surfcore::align_alias::AliasAlign {
@@ -179,6 +179,7 @@ fn align_alias(master: SurfT, master_edge: &str, slave: SurfT, slave_edge: &str,
         influence,
         planes,
         cubic,
+        steps: if steps > 0.0 { Some(steps) } else { None },
         tangent_balance,
         partial,
         lock_position,

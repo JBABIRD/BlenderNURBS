@@ -1492,8 +1492,48 @@ pub fn project_curve_pieces(c: &NurbsCurve, s: &NurbsSurface, dir: Option<Vec3>,
         .collect()
 }
 
+/// A traced intersection: (point, (u, v) on a, (u, v) on b).
+type Traced = Vec<(Vec3, (f64, f64), (f64, f64))>;
+
 /// Intersection curves of two surfaces: each a list of (point, (u, v) on a, (u, v) on b).
-pub fn intersect_surfaces(a: &NurbsSurface, b: &NurbsSurface, steps: usize) -> Vec<Vec<(Vec3, (f64, f64), (f64, f64))>> {
+///
+/// A curve that runs along a line of the search grid lies in the triangles on both sides of it and could break into pieces there that
+/// overlap by thousandths of a mm. A curve can only end at an edge of one of the surfaces (or where they touch): with an end inside both,
+/// the search runs again on up to two shifted grids, and their curves are taken when fewer of them end like that.
+pub fn intersect_surfaces(a: &NurbsSurface, b: &NurbsSurface, steps: usize) -> Vec<Traced> {
+    let mut best = intersect_on_grid(a, b, steps, 0.0);
+    let mut loose = loose_ends(a, b, steps, &best);
+    for shift in [0.137, 0.291] {
+        if loose == 0 {
+            break;
+        }
+        let other = intersect_on_grid(a, b, steps, shift);
+        let n = loose_ends(a, b, steps, &other);
+        if n < loose {
+            (best, loose) = (other, n);
+        }
+    }
+    best
+}
+
+/// How many ends of open curves lie inside both surfaces, more than a quarter of a grid cell from every edge.
+fn loose_ends(a: &NurbsSurface, b: &NurbsSurface, steps: usize, curves: &[Traced]) -> usize {
+    let inner = |s: &NurbsSurface, q: (f64, f64)| {
+        [(q.0, s.domain_u()), (q.1, s.domain_v())].iter().all(|&(x, (lo, hi))| (x - lo).min(hi - x) > 0.25 * (hi - lo) / steps as f64)
+    };
+    curves.iter().filter(|c| c.len() >= 2).map(|c| {
+        let (p, q) = (&c[0], &c[c.len() - 1]);
+        let len: f64 = c.windows(2).map(|w| w[0].0.distance(w[1].0)).sum();
+        if p.0.distance(q.0) <= 1e-6 * len {
+            return 0;                       // closed
+        }
+        [p, q].iter().filter(|e| inner(a, e.1) && inner(b, e.2)).count()
+    }).sum()
+}
+
+/// `intersect_surfaces` on one grid: its inner lines moved by `shift` of a cell.
+fn intersect_on_grid(a: &NurbsSurface, b: &NurbsSurface, steps: usize, shift: f64) -> Vec<Traced> {
+    let at = |i: usize| if i == 0 || i == steps { i as f64 / steps as f64 } else { (i as f64 + shift) / steps as f64 };
     let tri = |s: &NurbsSurface| -> (Vec<Vec3>, Vec<(f64, f64)>, Vec<[usize; 3]>) {
         let (u0, u1) = s.domain_u();
         let (v0, v1) = s.domain_v();
@@ -1501,7 +1541,11 @@ pub fn intersect_surfaces(a: &NurbsSurface, b: &NurbsSurface, steps: usize) -> V
         let mut uv = Vec::new();
         for i in 0..=steps {
             for j in 0..=steps {
-                let (u, v) = (u0 + (u1 - u0) * i as f64 / steps as f64, v0 + (v1 - v0) * j as f64 / steps as f64);
+                let (u, v) = if shift == 0.0 {
+                    (u0 + (u1 - u0) * i as f64 / steps as f64, v0 + (v1 - v0) * j as f64 / steps as f64)
+                } else {
+                    (u0 + (u1 - u0) * at(i), v0 + (v1 - v0) * at(j))
+                };
                 p.push(s.point(u, v));
                 uv.push((u, v));
             }

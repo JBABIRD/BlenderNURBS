@@ -118,3 +118,40 @@ So with no vector picked the pull direction is Z (the view here was a top view, 
 Surfcore v0.331.0: Flange Type Parting line, pull vector X / Y / Z (default Z): per station the sweep is the angle
 from the surface to the pull vector tilted by the draft; both cases within 1e-5 mm (smoke test).
 
+
+## Curved surfaces (Alias 2027.1, 2026-12-27, fillet_flange_curved_2027.json: 15 surfaces along the edge of curved plates)
+
+The wall is the surface of its lines through the curve: along the surface's normals there (Type Normal, turned about the curve by Angle), or along the
+Draft Vector (turned by Draft Angle). At every station:
+
+- A ball touches the surface and the wall (exact to 0.00001 mm for G1 Circular). The section stands in the plane through the ball's centre and its two
+  contacts; this plane is not square to the curve (up to 7.5 degrees off on these plates).
+- G1 Tangent and G2 Curvature: the ball is as large as the 90-degree section in that plane needs to touch the wall.
+- G2 Curvature: the section starts with the surface's curvature (Surface Fillet's rule, build.rs curvature_section_g2) and ends without any. It keeps the flat
+  section's contact distance; its form factor is changed so that the smallest radius of curvature is still the Center radius (0.0002 mm on b0).
+- Shift Method: the contact moves along the surface in the ball's plane, the section stays square to the surface there, until the end of the fillet (Fillet Only) or
+  of the flange (Flange+Fillet) is over the curve: on the line of the wall through the curve's point whose foot the contact is. If the section
+  would then cross the wall, it stays where the ball touches (Off).
+- Parting line: the sweep is measured at the contact, not at the curve.
+- It runs from where the contact comes onto the surface to where the wall ends (or the contact leaves the surface).
+
+Found on a0 to a5 (a5 only for the wall's tilt) and b0 / b1 (G2 Curvature); a6 and b2 to b7 were predicted.
+
+| | before | now |
+|---|---|---|
+| a0 defaults | 0.198 | 0.020 |
+| a1 G1 Tangent / b7 with sweep 60, Off | 0.048 / 0.091 | 0.021 / 0.021 |
+| a2 G2 Curvature / b2 with sweep 60 | 0.317 / 0.796 | 0.080 / 0.028 |
+| a3 sweep 60, length 20 | 2.52 | 0.036 |
+| a4 the same, Fillet Only | 0.52 | 0.028 |
+| a5 Angle 20 / b4 with sweep 60 | 0.195 / 0.67 | 0.016 / 0.020 |
+| a6 Draft, Z, 0 degrees / b3 15 degrees, sweep 60 | 1.36 / 0.63 | 0.004 / 0.076 |
+| b0, b1 G2 on parabolas (no fit along) | 0.093, 1.26 | 0.0002, 0.0009 |
+| b5 Parting line / b6 Wall Flip | 0.72 / 0.97 | 0.018 / 0.044 |
+
+(largest distance of Alias' two surfaces from Surfcore's, mm.) What is left is mostly Alias' own fit along the edge: its first and last rows are met within 0.0002 to
+0.005 mm for G1 Circular, in between its one span is up to 0.02 mm off its own sections.
+
+Open: the parameter along the edge (the same place is at a parameter up to 0.03 off; Alias' knots end at about 0.99 x the edge's length), Alias' number of
+spans (Draft, Wall Flip: 7 to 12 there, 1 to 3 here), G1 Tangent ends 0.5 mm before the wall does, X / Y vectors on curved surfaces.
+Key `"ball": true` (`fflange.rolled_section`); histories without it keep their old sections.

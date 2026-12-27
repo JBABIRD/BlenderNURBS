@@ -605,6 +605,13 @@ def accept_values(wm):
         w.screen.areas[0].tag_redraw()
 
 
+def pending(wm):
+    """An option was changed in the options window and the tool is about to run again with it."""
+    op, live = current(wm)
+    snap = _st["snap"]
+    return op is not None and live and snap is not None and snap[0] == _key(op) and snap[1] != _values(op)
+
+
 def _redo(wm):
     win = main_window(wm)
     area = next((a for a in win.screen.areas if a.type == 'VIEW_3D'), None) if win else None

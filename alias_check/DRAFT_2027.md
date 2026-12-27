@@ -136,4 +136,34 @@ Not found:
 - The side a positive angle tilts to from an edge: on patches along the axes always toward -X / -Y, whichever end of u or v the edge is and whichever way
   u and v run; on patches turned by 30, 60, 100, 135, 240, 300 degrees toward the patch, by 150 and 200 away from it. Not the pick's place either.
   Surfcore keeps tilting away from the patch; Flip Angle gives the other side.
-Still not compared: Radial, Intersect Flanges, manipulators.
+Still not compared: the manipulators.
+
+## Radial (Alias 2027.1, 2026-12-27, draft_radial_2027.json: 8 surfaces from curves in space)
+
+Radial keeps the tangent planes of 3D Rotation (the surface's normal at the angle to the plane normal to the pull, everywhere) and lays the rulings in them square to the curve. With the
+curve rising at s against that plane, the ruling leans sideways by asin(sin(angle) / cos(s)). A curve in a plane normal to the pull: no difference. Length as it is, along the ruling.
+- **Refit off**: degree 3 x 1, the spans halved as without Radial. Surfcore's option Radial: 0.0015 mm (two curves), 0.027 (a strongly bent one, Alias has one span less).
+- **Refit on** (Alias' default as soon as Radial is on): the same rulings, but degree 3 x 2, more spans towards the ends (6 to 19), the middle row up to 0.05 mm off the straight
+  line. Its rule was not found; Surfcore has no Refit and is 0.002 to 0.29 mm from it at the same parameters.
+Without Radial Surfcore was 2 to 5.7 mm from these.
+
+## The side of free curves (Alias 2027.1, 2026-12-27, draft_sides_2027.json: 44 single curves, 8 chains; +20 degrees, pull Z)
+
+Surfcore tilted every curve to the left of its direction. Alias:
+- a straight curve: the left (8 of 8, both directions of four lines);
+- else the turn from the first to the last tangent about the normal of the best plane through the curve (normal on the pull's side): a turn to the left tilts to the right
+  and the other way round, i.e. to the outside of the bend. Reversing the curve changes nothing. Not the enclosed area (wrong for 3 of 11 flat S-shaped curves). Under 1 degree: the left;
+- curves that meet end to end in one run: the whole chain counts as one curve and tilts to one side (8 of 8 chains).
+Eight curves in space were recorded after the rule was fixed: 7 right. Of all: 49 of 52; wrong: two curves in space ("h0", "w0") and an arc in a plane along the pull
+(there is no left or right turn; four recorded, no order seen). Closed curves were not recorded: the left as before.
+New drafts have `side_rule` in their options (Query Edit); older ones keep their side.
+
+## Intersect Flanges (Alias 2027.1, 2026-12-27, draft_flanges_2027.json: 8 cases, lines and curves in space, leaning apart and into each other)
+
+- **Trim Convert** (default): the far edge of one flange, carried on, meets the other flange's surface at the height v (0 at the curve, 1 at its far edge). The flange for which v <= 1
+  ends there; the corner line is the straight line from the corner to this point, and the other flange's far end is this line carried on by 1 / v (it is then up to 0.02 mm off
+  that flange's own far edge). So both end edges lie on one line. Exact to 0.000001 mm at three corners, two of them not used to find it. Surfcore ended each flange where its
+  own edge meets the other (0.1 mm off). Degree and knots stay; the far row is fitted (0.004 to 0.025 mm from Surfcore's).
+- **Trim**: flanges that lean into each other are the plain drafts, trimmed. Those that lean apart are carried on by half of their length (parameter range), first at the
+  start, then at the end by half of the longer one (knots -0.5 .. 1.75), then trimmed. Surfcore carried them on only as far as needed.
+History key `"miter_rule": "ALIAS2027"`; without it as before. With a crown and as a Single Surface not recorded (Surfcore's own way, as before).

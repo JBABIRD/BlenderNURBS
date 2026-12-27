@@ -626,7 +626,9 @@ def follow(context):
             load(ob.name)
         except (ValueError, np.linalg.LinAlgError):
             return False
-        write_options(context, ob, _options(ob))
+        from .floatopts import pending
+        if not pending(context.window_manager):          # (an option changed just now stands: the tool runs again with it)
+            write_options(context, ob, _options(ob))
     return True
 
 

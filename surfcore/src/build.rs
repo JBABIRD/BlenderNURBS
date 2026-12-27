@@ -2594,6 +2594,10 @@ fn center_sections(ae: &NurbsSurface, be: &NurbsSurface, fix: Option<&CenterFix>
     (0..sk.len()).map(|k| center_form(fix.section, ae, be, center_size(fix.pts, sk[k], ring), moved[k], radii[k], contacts[k], uvs[k])).collect()
 }
 
+/// How near to the Center Radius (as a share of it) [`move_onto`]'s balls must come round a closed ring: where there is such a fillet they settle to 1e-8,
+/// where there is none they stay over 1e-3.
+const CENTER_SETTLED: f64 = 5e-4;
+
 /// The ball centres `centers` (a centre line) each moved in its normal plane onto the ball of radius `law(sk[k], na, nb)` that
 /// touches `ae` and `be`: (centres, radii, contacts, their uv). `inner`: Center Radius is corrected from the stations between s 0 and 1 only.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
@@ -2635,8 +2639,10 @@ fn move_onto(ae: &NurbsSurface, be: &NurbsSurface, centers: &[Vec3], ring: bool,
     // changes with the ball there, so the factors are found again for the balls they give
     let mut q = center_factors(ae, be, fix, sk, &first.0, &first.1, inner);
     let mut out = first;
+    let mut settled = false;
     for _ in 0..8 {
         if q.iter().all(|p| (p.1 - 1.0).abs() < 1e-12) {
+            settled = true;
             break;
         }
         // (round a pipe with the same radius at both ends: the factors go on over the seam)
@@ -2646,10 +2652,16 @@ fn move_onto(ae: &NurbsSurface, be: &NurbsSurface, centers: &[Vec3], ring: bool,
         out = move_once(ae, be, centers, ring, sk, &fixed, rmin, side_a, side_b)?;
         let more = center_factors(ae, be, fix, sk, &out.0, &out.1, inner);
         let left = more.iter().map(|p| (p.1 - 1.0).abs()).fold(0.0, f64::max);
+        settled = more.len() == q.len() && left < CENTER_SETTLED;
         if more.len() != q.len() || q.iter().zip(&more).any(|(x, y)| (x.0 - y.0).abs() > 1e-9) || left < 1e-6 {
             break;
         }
         q.iter_mut().zip(&more).for_each(|(x, y)| x.1 *= y.1);
+    }
+    // (round a pipe, near the largest Center Radius there is room for: the balls run away from station to station, and what came out folded or did not
+    // close. Pipe R 20 out of a pipe R 50: right up to 4 mm, folds from 4.2 mm on; whether it was refused hung on the last digits, 2026-12-27)
+    if ring && !settled {
+        return Err(Error::Invalid("the ball does not fit between the surfaces with this Center Radius (try the other sides)".into()));
     }
     Ok(out)
 }

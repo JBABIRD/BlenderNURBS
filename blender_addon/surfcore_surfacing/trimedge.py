@@ -1261,7 +1261,7 @@ ROLLED = ("FILLETFLANGE", "TFLANGE", "ACCEL")           # (their natural edges f
 def on_trims_of(spec):
     """The surfaces whose trim edges a history (sc_build, or a Freeform Blend's link) uses."""
     srf = spec.get("surfaces") or []
-    out = [it[1] for it in spec.get("inputs") or [] if it[0] == "E" and is_trim(it[2])]
+    out = [it[1] for it in spec.get("inputs") or [] if not isinstance(it, str) and it[0] == "E" and is_trim(it[2])]       # (Array's are plain names)
     out += [srf[it[1]] for it in spec.get("items") or [] if it[0] == "E" and is_trim(it[2])]
     out += [n for j in spec.get("joint") or [] for x in ("spec", "link") if x in j for n in on_trims_of(j[x])]      # (Chain Select's neighbours)
     if isinstance(spec.get("edge"), str) and srf and (is_trim(spec["edge"]) or spec.get("tool") in ROLLED):

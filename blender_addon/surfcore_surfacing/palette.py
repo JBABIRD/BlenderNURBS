@@ -609,7 +609,7 @@ class SURFCORE_OT_alias_dispatch(bpy.types.Operator):
                 mod, fn = op.split(".")
                 if self.options:
                     props = {**props, **json.loads(self.options)}
-                return getattr(getattr(bpy.ops, mod), fn)('INVOKE_DEFAULT', **props)
+                return getattr(getattr(bpy.ops, mod), fn)('INVOKE_DEFAULT', True, **props)      # (True: with an undo step and its options window)
         return {'CANCELLED'}
 
 

@@ -133,6 +133,12 @@ the degree 5 helpers gives them; Surfcore's 3 x 3 is 0.40 mm (mean 0.09) from Al
 Surfcore / Alias, largest distance: 5 x 5 0.12 (ratio 0.7), 0.04 (0.4), 0.05 (0.5), 0.28 (1.0), 0.62 mm (0.9 / 0.5); 7 x 7 0.16; 3 spans 0.12.
 The span layout for Curvature was not worked on.
 
+Tried again on 2026-12-27 on the same nets (the four free CVs in the middle and the two beside the 4th edge, which only slide along the line T to B), without a rule:
+- the inner CVs from the outer ones by a Coons patch: with cubic blending 0.25 to 3.2 mm off; with six free weights fitted to all five nets 0.004 to 0.11 mm, not exact, so not a rule;
+- the least of a sum of squared derivatives (all orders up to 3 each way, any weights): none has its least at Alias' nets;
+- the automatic net (14 x 7) sampled as the target: the 5 x 5 net is 0.19 mm from it, and its places along the sides are others.
+Still likely: a fit to a target surface that is not shown.
+
 ## A 60 degree corner and a curved primary (2026-12-17)
 
 From request surfaces_5 (parts described in the json). `ball_corner_more_2027.json`.

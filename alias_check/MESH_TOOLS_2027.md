@@ -461,3 +461,5 @@ Cancel to return mesh to previous condition." The shared vertex is doubled (A: 5
 Surfcore was not changed for this.
 
 Compared afterwards (2026-12-27, the same two meshes): Surfcore's Mesh Boundaries gives the same curves, 25 and 9 CVs for A and 29 for B.
+
+**User decision 2026-12-27 (from v0.485.0, a departure from Alias on purpose):** Mesh Boundaries makes one closed curve for each hole there (A: 25, 5 and 5 CVs; B: 25 and 5).

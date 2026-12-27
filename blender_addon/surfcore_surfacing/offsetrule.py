@@ -267,3 +267,33 @@ def next_break(breaks, ts, us, e, R, dev, tol, small, gap, length=None, min_leng
         if s is not None:
             return top, s
     return top, None
+
+
+def too_tight(sc, S, distance, loops=None, inside=None):
+    """Where the surface S bends tighter toward the side of an offset than the offset's distance (a number, or the four at the corners U0 V0, U1 V0, U0 V1, U1 V1): the
+    exact offset turns over there, folds back on itself, and no fit of it can be right. (radius of curvature, distance, point) of the tightest place inside the trim `loops`
+    (`inside((u, v), loops)`), else None."""
+    (du, dv, ku, kv), at = S[:4], []
+    for d, k in ((du, ku), (dv, kv)):
+        ks = sorted({float(x) for x in k[d:len(k) - d]})
+        n = max(4, -(-32 // max(len(ks) - 1, 1)))
+        t = np.unique(np.concatenate([np.linspace(a, b, n + 1) for a, b in zip(ks, ks[1:])]))
+        e = 1e-3 * (ks[-1] - ks[0])                 # (a side may be a point: just beside it)
+        at.append(np.clip(t, ks[0] + e, ks[-1] - e))
+    U, V = (x.ravel() for x in np.meshgrid(*at, indexing="ij"))
+    if np.ndim(distance):
+        a, b = (U - at[0][0]) / np.ptp(at[0]), (V - at[1][0]) / np.ptp(at[1])
+        D = (1 - a) * (1 - b) * distance[0] + a * (1 - b) * distance[1] + (1 - a) * b * distance[2] + a * b * distance[3]
+    else:
+        D = np.full(len(U), float(distance))
+    uv = [(float(u), float(v)) for u, v in zip(U, V)]
+    K = np.array([sc.surface_curvature(S, uv, kind) for kind in ("PMAX", "PMIN")], dtype=np.float64)
+    bend = np.where(np.isfinite(K), K, 0.0) * D
+    worst = bend.max(axis=0)
+    k = bend.argmax(axis=0)
+    for i in np.argsort(-worst, kind="stable"):
+        if not worst[i] > 1.0 + 1e-6:
+            return None
+        if not loops or inside is None or inside(uv[i], loops):
+            return 1.0 / abs(float(K[k[i], i])), abs(float(D[i])), np.array(sc.surface_eval(S, [uv[i]])[0][0])
+    return None

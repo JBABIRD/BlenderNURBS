@@ -77,3 +77,14 @@ curve when that holds there (s = 1), else s makes the last leg exactly that long
 On a curved bicubic patch (accelerated_form_2027.json, G2, f 0.5 and 1) the end rows are within 0.08 mm, the inner rows within 0.28 mm (0.2 of it along the
 edge: Alias spreads the start line's CVs evenly there; not looked into). Surfcore: accelsurf.reach, history rule "ALIAS2027B".
 Before: up to 5.4 mm off.
+
+## The inner rows on a curved patch (looked into 2026-12-27; not built)
+
+From the recordings above (accelerated_form_2027.json f 0.5 and 1, and the curved plate with f 5), at the two end rows:
+- The CVs leave the surface at O toward the **last CV** p + h n (within 0.0002 degrees), not toward p (up to 0.32 degrees apart).
+- The ratio f^(-1/g) holds for the CVs' distances **in space**, curvature lift included (1.41421, 1.00000, 1 / 2.23607), not for their places along the tangent.
+- Open: the whole row's length is 19.9209 / 20.0479 where a flat plate has 20 (the same for f 0.5 and 1; 19.9982 on the curved plate). Not the distance or the tangent places of p
+  or of the last CV, nor p seen square to its own normal.
+- Between the ends the end line runs evenly along the picked edge (as Surfcore), the start line evenly along the patch's own v: its CVs are 0.22 mm further along the edge.
+Tried with the first two: end rows 0.10 -> 0.05 mm, but the surfaces' distance stayed (largest 0.017 -> 0.018 and 0.024 -> 0.027 mm), because the spacing along the edge
+is what is left. So Surfcore keeps its rule: its surface is within 0.024 mm of Alias' on this patch, the CVs within 0.35 mm.

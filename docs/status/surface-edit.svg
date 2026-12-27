@@ -27,15 +27,15 @@
 <g><title>Shell Unstitch: Built and checked, v0.294.0</title><rect x='492' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='502' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Shell Unstitch</text>
 <text x='502' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.294.0 · Alias</text></g>
-<g><title>Shell Subtract: Built and checked, v0.296.0</title><rect x='732' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
+<g><title>Shell Subtract: Built and checked, v0.485.0</title><rect x='732' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='742' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Shell Subtract</text>
-<text x='742' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.296.0 · Alias</text></g>
-<g><title>Shell Intersect: Built and checked, v0.296.0</title><rect x='972' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='742' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.485.0 · Alias</text></g>
+<g><title>Shell Intersect: Built and checked, v0.485.0</title><rect x='972' y='82' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='982' y='99' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Shell Intersect</text>
-<text x='982' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.296.0 · Alias</text></g>
-<g><title>Shell Union: Built and checked, v0.296.0</title><rect x='12' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
+<text x='982' y='114' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.485.0 · Alias</text></g>
+<g><title>Shell Union: Built and checked, v0.485.0</title><rect x='12' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='22' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Shell Union</text>
-<text x='22' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.296.0 · Alias</text></g>
+<text x='22' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.485.0 · Alias</text></g>
 <g><title>Planarize Hull: Built and checked, v0.397.0</title><rect x='252' y='130' width='232' height='40' rx='6' fill='#1a9850'/>
 <text x='262' y='147' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='13' font-weight='600' fill='#ffffff'>Planarize Hull</text>
 <text x='262' y='162' font-family='Segoe UI, Helvetica, Arial, sans-serif' font-size='10.5' fill='#ffffff' opacity='0.85'>Built and checked · v0.397.0 · Alias</text></g>

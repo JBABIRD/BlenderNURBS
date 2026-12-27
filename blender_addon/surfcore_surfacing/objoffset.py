@@ -910,6 +910,7 @@ class SURFCORE_OT_object_offset(bpy.types.Operator):
         from .curveedit import _cos_surface, new_curve, picked_curves, view_axis, world
         from .surfedit import COS_KEY, _select, copy_cos_to, domain, picked_surfaces, surface_cos
         from .importing import TRIM_KEY
+        from . import REPORT_KEY
         from .surftools import BUILD_KEY, make_or_update, surface_world
         from .units import mm_per_unit
         cs = picked_curves(context)
@@ -975,6 +976,8 @@ class SURFCORE_OT_object_offset(bpy.types.Operator):
                     del ob[BUILD_KEY]
                 set_opposite(ob, opposite(o))       # Alias: along the geometric normal, shown from the original's side
                 made.append(ob)
+                if ob.get(REPORT_KEY):
+                    notes.append(f"{ob.name}: {ob[REPORT_KEY]}")
                 (u0, u1), (v0, v1) = domain(surface_world(ob.name))
                 for c in list(left):
                     uv = np.asarray(json.loads(c[COS_KEY])["uv"], dtype=np.float64)

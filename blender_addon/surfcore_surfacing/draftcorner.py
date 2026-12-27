@@ -2,8 +2,9 @@
 """Multi-Surface Draft: Intersect Flanges and Modify Range.
 
 Alias' help: Intersect Flanges "to handle corner conditions when two flange surfaces meet", the flanges extended and trimmed to their
-intersection, with the choice Trim or Trim Convert; corners are where the input curves share end points. Built in the plain geometric
-sense, not compared with Alias: each flange runs on past its end (its last span continued), is met with its neighbour running on
+intersection, with the choice Trim or Trim Convert; corners are where the input curves share end points. Compared with Alias 2027.1 for
+ruled flanges on one side (alias_check/DRAFT_2027.md, "Intersect Flanges"; `alias` below, history key "miter_rule"); with a crown, as a Single
+Surface and in older histories in the plain geometric sense: each flange runs on past its end (its last span continued), is met with its neighbour running on
 likewise, and ends at the line where they meet (a gap is closed, an overlap cut). Trim: the extended surface with a trim boundary
 there. Trim Convert: an untrimmed surface with the flange's degree and spans, its end edge between the corner and the place where the
 far edges meet, straight on a straight flange, with a crown bent along with it (exact for straight flanges; else the deviation is
@@ -127,9 +128,48 @@ def meeting_line(A, end_a, B, end_b, vs, start=0.0):
     return out
 
 
-def intersect_flanges(sc, S, partners, convert, tol, middle=False):
+def _far_end(A, end_a, B, end_b):
+    """Where the far edge of flange A ends as in Alias' Trim Convert: the flange whose far edge (continued) meets the other one within its height
+    sets a straight line from the corner; the other one's far end is this line carried on by 1 / that height. (A's parameter, the point.)"""
+    def meet(P, u, Q, w):
+        x, h = np.array([u, w, 1.0]), np.array([1e-6 * (P.b - P.a), 1e-6 * (Q.b - Q.a), 1e-6])
+        size = float(np.linalg.norm(np.ptp(np.vstack([P.P.reshape(-1, 3), Q.P.reshape(-1, 3)]), axis=0)))
+        for _ in range(40):
+            J = np.column_stack([(P.at(y[0], 1.0) - Q.at(y[1], y[2]) - P.at(z[0], 1.0) + Q.at(z[1], z[2])) / (2.0 * h[i])
+                                 for i, (y, z) in enumerate((x + e, x - e) for e in np.diag(h))])
+            try:
+                step = np.linalg.solve(J, Q.at(x[1], x[2]) - P.at(x[0], 1.0))
+            except np.linalg.LinAlgError:
+                raise ValueError("the flanges do not meet at the corner") from None
+            x = x + step
+            if np.abs(step / h).max() < 1e-4:
+                break
+        if not np.isfinite(x).all() or x[2] <= 0.0 or np.linalg.norm(P.at(x[0], 1.0) - Q.at(x[1], x[2])) > 1e-8 * size:
+            raise ValueError("the flanges do not meet at the corner")
+        return x
+    u0, w0 = (A.a, A.b)[end_a], (B.a, B.b)[end_b]
+    x = meet(A, u0, B, w0)
+    if x[2] <= 1.0 + 1e-9:
+        return float(x[0]), A.at(x[0], 1.0)
+    y = meet(B, w0, A, u0)
+    c = A.at(u0, 0.0)
+    X = c + (B.at(y[0], 1.0) - c) / y[2]
+    u, h = float(x[0]), 1e-5 * (A.b - A.a)      # A's far edge nearest to it
+    for _ in range(40):
+        p, q, r = A.at(u - h, 1.0), A.at(u, 1.0), A.at(u + h, 1.0)
+        d1, d2 = (r - p) / (2.0 * h), (r - 2.0 * q + p) / (h * h)
+        g = float(d1 @ d1 + (q - X) @ d2)
+        s = float((q - X) @ d1) / (g if g > 0.1 * float(d1 @ d1) else float(d1 @ d1))
+        u -= s
+        if abs(s) < 1e-10 * (A.b - A.a):
+            break
+    return u, X
+
+
+def intersect_flanges(sc, S, partners, convert, tol, middle=False, alias=False):
     """The flange S ended at its neighbours: partners = [(surface, its end 0 / 1) or None, at S's start and end]; middle: the
-    curve runs along the middle of S (Double Sided, Single Surface). (surface, trim loops or None, note)."""
+    curve runs along the middle of S (Double Sided, Single Surface); alias: ruled flanges as Alias 2027.1 ends them.
+    (surface, trim loops or None, note)."""
     from .curveedit import basis_matrix
     A = Flange(S)
     straight = A.P.shape[1] == 2
@@ -142,7 +182,16 @@ def intersect_flanges(sc, S, partners, convert, tol, middle=False):
     lo, hi = (ln if ln is not None else np.full(len(vs), (A.a, A.b)[e]) for e, ln in enumerate(lines))
     if float((hi - lo).min()) < 1e-3 * (A.b - A.a):
         raise ValueError("the flanges are longer than the corners leave room for")
-    wide = A.widened(float(lo.min()), float(hi.max()))
+    alias = alias and straight and not middle
+    ends = [float(lo.min()), float(hi.max())]
+    if alias and not convert:                   # Alias carries an end that is too short on by half the surface's own length, start first
+        a, b = A.a, A.b
+        while a > ends[0]:
+            a -= 0.5 * (b - a)
+        while b < ends[1]:
+            b += 0.5 * (b - a)
+        ends = [a, b]
+    wide = A.widened(*ends)
     v0, v1 = float(wide[3][0]), float(wide[3][-1])
     if not convert:
         up, f = v0 + (v1 - v0) * vs, np.linspace(0.0, 1.0, 33)[1:-1]
@@ -159,7 +208,13 @@ def intersect_flanges(sc, S, partners, convert, tol, middle=False):
         if a == A.a and b == A.b and v == 0.0:
             rows[:, j] = A.P[:, 0]
             continue
+        if alias and v == 1.0:
+            (a, pa), (b, pb) = ((_far_end(A, e, Flange(p[0]), p[1]) if p and lines[e] is not None else ((A.a, A.b)[e], None))
+                                for e, p in enumerate(partners))
         T = np.array([A.at(a + (b - a) * (t - A.a) / (A.b - A.a), v) for t in ts])
+        if alias and v == 1.0:                  # (what the end is off the edge fades out toward the other end)
+            f = ((ts - A.a) / (A.b - A.a))[:, None]
+            T = T + (0.0 if pa is None else (pa - T[0]) * (1.0 - f)) + (0.0 if pb is None else (pb - T[-1]) * f)
         rows[0, j], rows[-1, j] = T[0], T[-1]
         if n > 2:
             rows[1:-1, j] = np.linalg.lstsq(B[:, 1:-1], T - np.outer(B[:, 0], T[0]) - np.outer(B[:, -1], T[-1]), rcond=None)[0]
@@ -169,6 +224,80 @@ def intersect_flanges(sc, S, partners, convert, tol, middle=False):
     uv = [(float(u), float(v)) for u in np.linspace(A.a, A.b, 21) for v in np.linspace(new[3][0], new[3][-1], 5 if straight else 9)]
     dev = max(sc.surface_closest(wide, tuple(q))[2] for q in sc.surface_eval(new, uv)[0])
     return new, None, f"Trim Convert: deviation {dev:.3g}" if dev > tol else ""
+
+
+def draft_sides(sc, curves, pull, tol):
+    """The side a positive draft angle tilts to from free curves, as Alias 2027.1 (alias_check/DRAFT_2027.md, "The side"): +1 the left of the curve's
+    direction seen against the pull, -1 the right. Curves that meet end to end tilt to one side, away from the way the chain turns: the normal
+    of the best plane through it (on the pull's side) and the turn from its first to its last direction about it tell. Straight ones and closed
+    ones: the left."""
+    pull = np.asarray(pull, dtype=np.float64)
+    partner, _sign = corner_partners(curves, tol)
+    out, done = [1.0] * len(curves), set()
+
+    def walk(i, e):
+        """The chain from curve i, entered at its end e: [(curve, runs along)]; None: closed."""
+        way, first = [], i
+        while True:
+            way.append((i, e == 0))
+            p = partner[i][1 - e]
+            if p is None:
+                return way
+            i, e = p
+            if i == first:
+                return None
+    for i in range(len(curves)):
+        if i in done:
+            continue
+        back = walk(i, 1)
+        if back is None:                        # (closed: every curve as it is)
+            done.update(j for j, _f in walk_closed(partner, i))
+            continue
+        way = [(j, not f) for j, f in reversed(back)]
+        j, f = way[-1]
+        p = partner[j][1 if f else 0]
+        if p is not None:
+            way += walk(*p) or []
+        done.update(j for j, _f in way)
+        if way[0][0] != min(j for j, _f in way):     # (told along the first curve picked)
+            k = next(f for j, f in way if j == min(q for q, _f in way))
+            if not k:
+                way = [(j, not f) for j, f in reversed(way)]
+        Q, T, L = [], [], []
+        for j, f in way:
+            c = curves[j]
+            ts = np.linspace(c[1][c[0]], c[1][-c[0] - 1], 101)
+            E = [sc.curve_eval(c, float(t), 1) for t in (ts if f else ts[::-1])]
+            q = np.array([e[0] for e in E])
+            Q.append(0.5 * (q[1:] + q[:-1]))
+            L.append(np.linalg.norm(np.diff(q, axis=0), axis=1))
+            T += [np.array(E[0][1]) * (1.0 if f else -1.0), np.array(E[-1][1]) * (1.0 if f else -1.0)]
+        a, b = T[0], T[-1]
+        size = float(np.linalg.norm(a) * np.linalg.norm(b))
+        if size < 1e-300:
+            continue
+        Q, L = np.vstack(Q), np.concatenate(L)
+        mid = (Q * L[:, None]).sum(0) / L.sum()
+        n = np.linalg.eigh((Q - mid).T @ ((Q - mid) * L[:, None]))[1][:, 0]
+        turn = float(np.cross(a, b) @ n) / size
+        s = turn * float(n @ pull) / max(float(np.linalg.norm(pull)), 1e-300)
+        if s > 1e-6 and abs(turn) > 0.01745:    # (1 degree: recorded curves in space went left at 0.8, right at 1.3)
+            for j, f in way:
+                out[j] = -1.0 if f else 1.0
+        else:
+            for j, f in way:
+                out[j] = 1.0 if f else -1.0
+    return out
+
+
+def walk_closed(partner, i):
+    """The curves of a closed chain, from curve i on."""
+    out, j, e = [], i, 0
+    while True:
+        out.append((j, e == 0))
+        j, e = partner[j][1 - e]
+        if j == i:
+            return out
 
 
 def corner_partners(curves, tol):

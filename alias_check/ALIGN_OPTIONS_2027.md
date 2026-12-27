@@ -108,9 +108,37 @@ A side closed to a point has no part in it (Ppm, Pps as P within 0.02 mm).
 
 Used to find it: Ta and Tb for the first point, Ea, Eu and Tc3 for the second. P, Pback, sA, sC, B1 to B4 (the turn and the law), Tc0 to Tc2 and the recordings of 2026-12-18 only score it.
 
-**Open: 6 CVs on a curved master.** The numbers in the last two rows are distances of CVs; the edge itself is 0.02 to 0.12 mm off the master in Alias. Alias' edge touches the master at about 0.2, 0.4, 0.6, 0.8
-(Eb5), 0.21, 0.455, 0.70, 0.87 (P5) or 0.255, 0.53, 0.785 (sB): it is fitted by distance with the CVs free to slide along the edge. Tried without success: least squares at 6 to 101 places, the places
-moved to the closest points again and again, planes across the first cubic, the smallest change of the CVs from the raised cubic (0.5 to 2 mm).
+(The last two rows: solved in the next section.)
+
+## More than four CVs, several spans (2026-12-27, later; history key "steps")
+
+Pairs G1 to GA, H1 to Hg, K1 to K6 of align_curved_2027.json (in one plane, G0) and I1 to I8 (curved in space, G0 to G2). Explicit Control on. Alias does not solve for the edge, it steps towards it:
+
+1. Start: the slave's own edge plus a cubic in the parameter t that brings it onto the master's edge at t = 0, 1/3, 2/3 and 1, at the master's parameters of the law above (exact in the slave's degree and
+   spans).
+2. Each inner CV has its place: where its basis function is largest, on a grid of 1/100 (degree 5: 0.2, 0.4 ...; degree 3 with a knot at 0.4: 0.2, 0.45, 0.75). One step: every inner CV moves by
+   (closest point on the master's edge - the edge's point) at its own place.
+3. 28 steps. If a place is then still more than about 0.0065 mm off, 28 more.
+
+The steps get rid of the wave between neighbouring CVs only slowly; what is left of it is Alias' result (its edge 0.01 to 0.15 mm off the master). Largest distance of a CV of the edge row, mm:
+
+| | links without the key | now |
+|---|---|---|
+| degree 5, one round: G1, G2, G7, G8, Hb, Hg | 0.09 to 2.4 | 0.0004 to 0.010 |
+| degree 5, two rounds: G3, G6, H2, H7, Ha, Hc, Hf | 0.2 to 3.1 | 0.0025 to 0.053 |
+| Hd (exactly at the limit: Alias stops after one round, Surfcore goes on) | 2.3 | 0.083 |
+| **held back: P5, Eb5** | 0.97, 2.4 | 0.0022, 0.016 |
+| degree 4: G4, H1, H6 / GA (strong S) | 0.04 to 1.3 / 4.6 | 0.013 to 0.025 / 0.19 |
+| degree 6 to 9: He, G5 / G9, H3, H4, H5, H8, H9 | 0.10 to 0.12 / 0.4 to 1.9 | 0.001 to 0.009 / 0.05 to 0.18 |
+| degree 3 with 2 or 3 spans: K3, K2, K6 | 0.8 to 1.6 | 0.015, 0.065, 0.20 |
+| **in space, not used for the rule: I7, I3, I4 (6 CVs), I5, I6 (3 spans)** | 0.35, 1.15 | 0.009, 0.013 |
+
+Open:
+- Degree 6 and up: Alias seems to do 4 to 6 rounds in some pairs (then 0.001 to 0.02 mm); when it stops is not found.
+- Degree 2 with 2 spans (K1, K4, K5, F5; 0.4 to 7 mm): Alias keeps the CVs beside the ends on the master's end tangents. No rule; Surfcore's way is unchanged.
+- The second and third rows at G1 and G2 on edges curved in space (I1 to I6): 0.12 to 0.28 mm off with more than four CVs (0.33 before, 1.3 with 3 spans), 0.22 and 0.44 with four (unchanged). Alias' second row
+  is tangent within 0.02 degree and keeps the length across to 0.3 %; its rule is not found.
+- Explicit Control off: Alias puts the knots of D1 to D5 elsewhere (0.02 to 0.06 mm); not worked on. Position Influence above 0 keeps the way from before.
 
 ## Not built or not compared
 

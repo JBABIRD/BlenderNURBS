@@ -610,7 +610,7 @@ class SURFCORE_OT_conform_rig(bpy.types.Operator):
         try:
             flat = Flat(sc, S)
         except (ValueError, np.linalg.LinAlgError) as e:
-            self.report({'ERROR'}, f"Conform Rig: {about} cannot be flattened ({e})")
+            self.report({'WARNING'}, f"Conform Rig: {about} cannot be flattened ({e})")
             return {'CANCELLED'}
         if dest is not None and self.keep_originals:
             from .arrays import duplicate

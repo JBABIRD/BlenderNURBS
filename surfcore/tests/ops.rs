@@ -435,3 +435,38 @@ fn surface_offset_at_a_pole() {
         }
     }
 }
+
+/// Two flat faces crossing exactly along a line of the search grid (three quarters up the second one), turned by a matrix
+/// in single precision as Blender's: one curve from edge to edge (before 2026-12-27 now and then two or three pieces that overlapped by 0.002 mm).
+#[test]
+fn intersection_along_a_grid_line_is_one_curve() {
+    let k = vec![0.0, 0.0, 1.0, 1.0];
+    let (mut x, mut broken) = (7u64, 0);
+    let mut next = || {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (x >> 33) as f64 / (1u64 << 31) as f64
+    };
+    for _ in 0..400 {
+        let (p, q, r) = (6.3 * next(), 6.3 * next(), 6.3 * next());
+        let turned = |v: [f64; 3]| {
+            let (a, b) = (v[0] * p.cos() - v[1] * p.sin(), v[0] * p.sin() + v[1] * p.cos());
+            let (a, c) = (a * q.cos() - v[2] * q.sin(), a * q.sin() + v[2] * q.cos());
+            let (b, c) = (b * r.cos() - c * r.sin(), b * r.sin() + c * r.cos());
+            [(1.6 * a) as f32 as f64, (1.6 * b) as f32 as f64, (1.6 * c) as f32 as f64]
+        };
+        let m = [turned([1.0, 0.0, 0.0]), turned([0.0, 1.0, 0.0]), turned([0.0, 0.0, 1.0])];         // the object's matrix, by columns
+        let turn = |v: [f64; 3]| {
+            let c = |i: usize, o: f64| m[0][i] * v[0] + m[1][i] * v[1] + m[2][i] * v[2] + o;
+            Vec3::new(c(0, 40.3), c(1, 25.7), c(2, -60.1))
+        };
+        let flat = |c: [[f64; 3]; 4]| NurbsSurface::new(1, 1, k.clone(), k.clone(), 2, 2, c.iter().map(|&v| turn(v)).collect(), None).unwrap();
+        let top = flat([[-50.0, -40.0, 10.0], [-50.0, 40.0, 10.0], [50.0, -40.0, 10.0], [50.0, 40.0, 10.0]]);
+        let wall = flat([[10.0, -60.0, -20.0], [10.0, 60.0, -20.0], [10.0, -60.0, 20.0], [10.0, 60.0, 20.0]]);
+        let got = intersect_surfaces(&top, &wall, 40);
+        let len = |c: &Vec<(Vec3, (f64, f64), (f64, f64))>| c[0].0.distance(c[c.len() - 1].0);
+        if got.len() != 1 || (len(&got[0]) - 128.0).abs() > 0.8 {        // (a quarter of a cell: the callers carry ends on to the edge)
+            broken += 1;
+        }
+    }
+    assert_eq!(broken, 0, "of 400");
+}

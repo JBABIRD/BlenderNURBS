@@ -190,6 +190,17 @@ def freeform_blend(sc, MA, ea, MB, eb, link, tol):
             ra[i] = ra[0] + wa * fa
             pa = curve_part(sc, ca, *ra)
         qa, qb = _ends(sc, pa), _ends(sc, pb)
+    if link.get("flow_rule") and 0 < min(ka, kb) and max(ka, kb) < 3 and (start, end) != ("EDGE", "EDGE"):      # as Alias 2027.1 (histories since 2026-12-27)
+        from . import trimedge
+        near = [_Side(sc, MA, ea, *ra, False), _Side(sc, MB, eb, *rb, rev)]
+        for s in near:
+            s.narrows(True, True)               # (an edge into a surface's point, or beside one, keeps the rule below; one of no length is refused)
+        if not trimedge.is_trim(link["edge_a"]) and not trimedge.is_trim(link["edge_b"]) and not link.get("run") and not any(s.unit for s in near):
+            from .blendrule import build
+            from .fflange import _tol
+            S, said = build(sc, MA, ea, MB, eb, link["la"], link["lb"], link.get("ta", 1.0), link.get("tb", 1.0), tol=_tol(), angle=trimedge._tolerances()[1],
+                            explicit=link.get("explicit"), form_factor=link.get("form_factor"), flow=(start, end), parts=(ra, rb))
+            return S, ra, rb, notes + said
     A, B = _Side(sc, MA, ea, *ra, False), _Side(sc, MB, eb, *rb, rev)
     n = max(ka + kb + 1, 3)
     order = max(ka, kb, 1)

@@ -662,7 +662,8 @@ def align_start(slave, link):
 
 def do_align_alias(slave, master, link):
     """Align with Alias' rule and options (link["rule"] == "ALIAS"; opts "planes" since 2026-12-27: where the slave's edge goes on the master's, older
-    links keep the fraction of arc length; "cubic": two curved edges as Alias, links without it keep their shape) and write the slave; `link` gets the slave's CVs
+    links keep the fraction of arc length; "cubic": two curved edges as Alias, "steps": the same
+    for slaves with more than four CVs along the edge; links without them keep their shape) and write the slave; `link` gets the slave's CVs
     from before and after, so that the next update starts from the same ones. Returns (betas, far, contact uv, gap)."""
     from .surfedit import polynomial_surface
     M, loops, data, edge = polynomial_surface(surface_tuple(master, True)), [], [], link["master_edge"]
@@ -678,6 +679,7 @@ def do_align_alias(slave, master, link):
         edge, data = "TRIM", loops[min(link.get("loop", 0), len(loops) - 1)]
     S = align_start(slave, link)
     o = dict(link.get("opts") or {})
+    o["steps"] = 0.0065 / mm_per_unit(bpy.context.scene) if o.get("steps") else 0.0      # (Alias: a second round over 0.0065 mm)
     if link.get("vector"):                       # Vector: its direction now
         o["vector"] = tuple(link["dir"])
         if link["vector"] == "PICKED":
@@ -2259,7 +2261,7 @@ class SURFCORE_OT_blend_curve(bpy.types.Operator):
     def execute(self, context):
         curves = [o for o in context.selected_objects if is_curve(o)]
         if len(curves) != 2:
-            self.report({'ERROR'}, "Select exactly two curves")
+            self.report({'WARNING'}, f"{self.bl_label}: pick exactly two curves")
             return {'CANCELLED'}
         a, b = curves
         if context.active_object in curves and context.active_object is a:
@@ -2277,7 +2279,7 @@ class SURFCORE_OT_blend_curve(bpy.types.Operator):
             finally:
                 _busy = False
         except ValueError as e:
-            self.report({'ERROR'}, str(e))
+            self.report({'WARNING'}, f"{self.bl_label}: {e}")
             return {'CANCELLED'}
         if not self.live:
             del bl[BLEND_KEY]
@@ -2316,6 +2318,7 @@ class SURFCORE_OT_blend_surface(bpy.types.Operator):
                              description="Above 1 tighter into the corner, below 1 rounder toward the edge (Alias: 1.0)")
     flow_start: EnumProperty(name="Start", items=BLEND_FLOW, default="EDGE", description="How the blend's start edge meets the boundaries")
     flow_end: EnumProperty(name="End", items=BLEND_FLOW, default="EDGE", description="How the blend's end edge meets the boundaries")
+    flow_rule: bpy.props.StringProperty(default="ALIAS2027", options={'HIDDEN', 'SKIP_SAVE'})     # ("": blends of v0.484.0 and older)
     modify_range: BoolProperty(name="Modify Range", default=False,
                                description="Use only a part of the boundaries (not with Edge Align at Start or End)")
     primary_start: FloatProperty(name="Primary Start", default=0.0, min=0.0, max=1.0, description="Start on side 1 (Alias: 0)")
@@ -2386,8 +2389,8 @@ class SURFCORE_OT_blend_surface(bpy.types.Operator):
             if len(surfs) < 2:
                 self.report({'INFO'}, "Blend Surface: pick two surfaces or two edges")
                 return {'CANCELLED'}
-            b = context.active_object
-            a = next(o for o in surfs if o != b)
+            b = context.active_object if context.active_object in surfs else next(o for o in reversed(prompts._picked_inputs(context)) if o in surfs)
+            a = next(o for o in surfs if o != b)                # (a box pick leaves no active object, or one that is not picked)
         if "AUTO" in (ea, eb):
             ea, eb = trimedge.facing(a, b, ea, eb)
         link = {"a": a.name, "edge_a": ea, "b": b.name, "edge_b": eb, "la": self.continuity_a,
@@ -2399,6 +2402,8 @@ class SURFCORE_OT_blend_surface(bpy.types.Operator):
                 link["crown"] = cr
         if (self.flow_start, self.flow_end) != ("EDGE", "EDGE"):
             link["flow"] = [self.flow_start, self.flow_end]
+            if self.flow_rule:
+                link["flow_rule"] = "ALIAS2027"
             link["narrow"] = True               # (near a surface's point: directions of unit length, freeform._Side.narrows)
         rng = [[round(self.primary_start, 6), round(self.primary_end, 6)], [round(self.secondary_start, 6), round(self.secondary_end, 6)]]
         if self.modify_range and "EDGE" not in (self.flow_start, self.flow_end) and rng != [[0.0, 1.0], [0.0, 1.0]]:
@@ -2451,7 +2456,7 @@ class SURFCORE_OT_blend_surface(bpy.types.Operator):
                     from .freeform import joint_angle
                     turn = joint_angle([surface_tuple(bl, True) for bl in made], joints)
         except ValueError as e:
-            self.report({'ERROR'}, str(e))
+            self.report({'WARNING'}, f"{self.bl_label}: {e}")
             for bl in made:                     # (all or nothing)
                 d = display_child(bl)
                 if d is not None:
@@ -2493,7 +2498,7 @@ class SURFCORE_OT_corner_fill(bpy.types.Operator):
         try:
             quads = make_or_update_corner([b.name for b in blends], None, blends[0].users_collection)
         except ValueError as e:
-            self.report({'ERROR'}, str(e))
+            self.report({'WARNING'}, f"{self.bl_label}: {e}")
             return {'CANCELLED'}
         finally:
             _busy = False
@@ -2639,8 +2644,8 @@ class SURFCORE_OT_align(bpy.types.Operator):
         if len(sel) != 2:
             self.report({'INFO'}, "Align: pick two curves, two surfaces, or a curve and a surface edge or surface (the one to change first, then the master)")
             return {'CANCELLED'}
-        if not is_surface(context.active_object):
-            context.view_layer.objects.active = sel[-1]
+        if context.active_object not in sel:                    # (a box pick leaves the active object as it was)
+            context.view_layer.objects.active = next(o for o in reversed(prompts._picked_inputs(context)) if o in sel)
         master = context.active_object
         slave = next(o for o in context.selected_objects if is_surface(o) and o != master)
         rv3d = getattr(context, "region_data", None)
@@ -2666,7 +2671,8 @@ class SURFCORE_OT_align(bpy.types.Operator):
         tol = float(getattr(context.scene, "surfcore_tol_position", 1e-5))
         link = {"rule": "ALIAS", "master": master.name, **where, "level": self.continuity, "tangent_scale": self.tangent_scale,
                 "ends": ends, "refine_tol": 0.0 if self.explicit_control else tol,
-                "opts": {"influence": self.influence if self.use_influence else 0.0, "planes": True, "cubic": True, "tangent_balance": self.tangent_balance,
+                "opts": {"influence": self.influence if self.use_influence else 0.0, "planes": True, "cubic": True, "steps": True,
+                         "tangent_balance": self.tangent_balance,
                          "partial": self.partial and not self.lock_position, "lock_position": self.lock_position,
                          "blend_rows": self.blend_rows if self.blending else 0, "blend_factor": self.blend_factor,
                          "skew_start": skew[0], "skew_end": skew[1]}}
@@ -2700,7 +2706,7 @@ class SURFCORE_OT_align(bpy.types.Operator):
                 del slave[LINK_KEY]
             rebuild_display(slave)
         except ValueError as e:
-            self.report({'ERROR'}, str(e))
+            self.report({'WARNING'}, f"{self.bl_label}: {e}")
             return {'CANCELLED'}
         finally:
             _busy = False
@@ -2779,7 +2785,7 @@ class SURFCORE_OT_align(bpy.types.Operator):
                 pts = sc.surface_eval(surface_tuple(master, True), [tuple(q) for q in contact])[0]
                 made = _make_cos(context, f"{master.name} align", pts, contact, master)
         except ValueError as e:
-            self.report({'ERROR'}, str(e))
+            self.report({'WARNING'}, f"{self.bl_label}: {e}")
             return {'CANCELLED'}
         finally:
             _busy = False

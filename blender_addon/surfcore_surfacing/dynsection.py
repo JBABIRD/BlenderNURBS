@@ -190,45 +190,42 @@ def sections(ds, obs=None):
 
 def _snap_end(S, o, n, p):
     """A section end near the surface's boundary moved exactly onto it: the root of the plane equation along that
-    boundary edge (the marched end can lie off the edge by a few hundredths of a mm)."""
+    boundary edge (the marched end can lie off the edge by a few hundredths of a mm). Next to a corner both edges are
+    tried and the nearest root counts (until 2026-12-27 the first edge: a section across the corner lost its length, its ends up to
+    0.5 mm off, in metre scenes, where the limit was 10 mm)."""
     sc = _sc()
     du, dv, ku, kv = S[0], S[1], S[2], S[3]
     (u0, u1), (v0, v1) = (ku[du], ku[-du - 1]), (kv[dv], kv[-dv - 1])
     u, v, _d = sc.surface_closest(S, tuple(map(float, p)))
-    eu, ev = 1e-3 * (u1 - u0), 1e-3 * (v1 - v0)
-    fixed = None
-    for val, lo, hi, e, which in ((u, u0, u1, eu, "u"), (v, v0, v1, ev, "v")):
-        if abs(val - lo) < e:
-            fixed = (which, lo)
-        elif abs(val - hi) < e:
-            fixed = (which, hi)
-        if fixed:
-            break
-    if fixed is None:
-        return p
+    p = np.asarray(p, dtype=float)
+    size = float(np.linalg.norm(np.ptp(np.asarray(S[6], dtype=float), axis=0))) or 1.0
+    best = None
+    for val, lo, hi, along, t, (lo_t, hi_t) in ((u, u0, u1, False, v, (v0, v1)), (v, v0, v1, True, u, (u0, u1))):
+        edge = lo if abs(val - lo) < 1e-3 * (hi - lo) else hi if abs(val - hi) < 1e-3 * (hi - lo) else None
+        if edge is None:
+            continue
 
-    def at(t):
-        uv = (fixed[1], t) if fixed[0] == "u" else (t, fixed[1])
-        q = np.array(sc.surface_eval(S, [uv])[0][0], dtype=float)
-        return q, float((q - o) @ n)
-    t = v if fixed[0] == "u" else u
-    lo_t, hi_t = (v0, v1) if fixed[0] == "u" else (u0, u1)
-    h = 1e-7 * (hi_t - lo_t)
-    for _ in range(40):
-        q, f = at(t)
-        _q2, f2 = at(min(t + h, hi_t) if t + h <= hi_t else t - h)
-        df = (f2 - f) / (h if t + h <= hi_t else -h)
-        if abs(df) < 1e-300:
-            break
-        t2 = min(max(t - f / df, lo_t), hi_t)
-        if abs(t2 - t) < 1e-15 * (hi_t - lo_t):
+        def at(t):
+            q = np.array(sc.surface_eval(S, [(t, edge) if along else (edge, t)])[0][0], dtype=float)
+            return q, float((q - o) @ n)
+        h = 1e-7 * (hi_t - lo_t)
+        for _ in range(40):
+            f = at(t)[1]
+            step = h if t + h <= hi_t else -h
+            df = (at(t + step)[1] - f) / step
+            if abs(df) < 1e-300:
+                break
+            t2 = min(max(t - f / df, lo_t), hi_t)
+            if abs(t2 - t) < 1e-15 * (hi_t - lo_t):
+                t = t2
+                break
             t = t2
-            break
-        t = t2
-    q, f = at(t)
-    if abs(f) > 1e-6 * (1.0 + np.linalg.norm(q)) or np.linalg.norm(q - np.asarray(p)) > 1e-2 * (1.0 + np.linalg.norm(q)):
-        return p                                    # no root on that edge near the end: keep the marched point
-    return tuple(map(float, q))
+        q, f = at(t)
+        d = float(np.linalg.norm(q - p))
+        if abs(f) <= 1e-7 * size and d <= 1e-2 * size and (best is None or d < best[0]):
+            best = (d, q)
+    # no root on an edge near the end: the marched point stays
+    return tuple(map(float, p if best is None else best[1]))
 
 
 # --------------------------------------------------------------------------- section curves (Geom)

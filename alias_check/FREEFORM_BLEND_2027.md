@@ -133,3 +133,28 @@ Largest distance of the surfaces, v0.474.0 / now (mm): G1 / G0 0.5 / 0.0006, G0 
 all others on natural edges without Form Factor under 0.01 (a1 G1 / G1: every CV within 1e-5). CVs: a2 G1 / G1 0.27 / 0.04, a2 G2 / G1 0.64 / 0.18.
 Open: G3 / G3 (0.6 to 0.7: beta2 is raised on both sides so that both third CVs move by the same length, 0.81, 0.44, 0.94 and 0 mm at the four ends; what sets
 it is not found; it is not a least sum of squared differences of any order), G3 / G1 where the tangents turn along the edge (0.10), trim edges with G2 (0.12).
+
+## Flow Control (Alias 2027.1, 2026-12-27, freeform_flow_2027.json: nine blends between two edges with slanted side lines)
+
+- Start / End **Default**: the edge that runs further is shortened to the foot of the other one's end (square to the shortened edge; Alias stops up to 0.018 mm from the exact foot). The
+  handles lie along the chord of the two ends laid into each surface's tangent plane: square to the edge on the shortened side only.
+- **Connect Ends**: nothing shortened; both handles lie in the plane through the chord and the mean of the two unit normals (0.0000 deg on both ends).
+- **Edge Align**: along the surface's own lines, as before.
+- Between the ends: the angle between handle and own line (about the normal) runs evenly from end to end in the edge's parameter; with Default at both ends every section takes the chord of
+  its own points. The handles are as long as an arc's at every section (not linear along the hull, as with Edge Align at both ends). One least-squares fit; spans halved as before.
+- G2: the second derivative keeps its part along the handle from the raised cubic and the surface's part along the normal; sideways in the tangent plane it is 0.
+- **Interior**: Connect and Edge Align gave the same surfaces as Free (one natural edge on each side).
+
+largest distance, mm | before | now
+--- | --- | ---
+Default, G1 (surface) | 0.91 | 0.018
+Connect Ends (surface) | 1.34 | 0.0000 (every CV 0.0002)
+Connect Ends / Default | 1.34 | 0.018
+Default, G2 / G1 (surface) | 1.27 | 0.018
+Connect Ends, G2 / G2 (every CV) | not measured | 0.0002
+Default / Edge Align, G2 / G2 (surface) | 0.98 | 0.30
+
+Worked out on Default and Connect Ends with G1 and Default with G2 / G1. Kept aside: Connect Ends / Default and Connect Ends with G2 / G2 fit whole; Default / Edge Align with G2 / G2
+fits in degree, spans, edges and handle rows (0.001), but **not in the third CVs** (up to 1.5 mm, mostly along the handle at the Edge Align end): open. Degrees and spans are now
+Alias' (before: up to two degrees more). History key `flow_rule`. G0 and G3 sides, trim edges, runs with Chain Select and edges beside a surface's point keep the old rule (not recorded);
+Modify Range and Form Factor with these flows follow from the rule and are not recorded either. Between the ends G2 is as exact as the few spans allow (exact at the ends).

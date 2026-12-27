@@ -169,6 +169,118 @@ def two_rail_sections(profs, ra, rb, ts, W, blend, nonprop):
     return np.array(out)
 
 
+def lagrange(xs, x):
+    """each node's share at x"""
+    return np.array([np.prod([(x - b) / (a - b) for j, b in enumerate(xs) if j != i]) for i, a in enumerate(xs)])
+
+
+def build_many(sc, profiles, rails, nonprop=False, parallel=False, blend=0.5):
+    """Three and more generation curves (Alias' 2+, alias_check/RAIL_2027.md "Three and more generation curves"): the surface from the first to the last
+    of them along rail 1, a knot at every generation curve; between them each one's shape in the rails' frame, mixed by the polynomial through
+    all of them over rail 1's length. One rail, rails of degree 1 or 2, and five or more curves (Alias' mix is not known there, this is the
+    nearest): the two neighbours'.
+    None: not to be built so."""
+    from .curveedit import basis_matrix
+    from .surfopts import compatible_pair, curve_part
+    from .surftools import compatible_rails
+    if any(c[3] is not None for c in list(profiles) + list(rails)):
+        return None
+
+    def basis(k, p, t):
+        return np.asarray(basis_matrix(list(k), p, np.asarray(t, dtype=np.float64)), dtype=np.float64)
+    full = [_Curve(sc, r) for r in rails]
+
+    def ends(c):
+        return [np.array(sc.curve_eval(c, x, 0)[0]) for x in _domain(c)]
+    at = []
+    for c in profiles:
+        a, b = ends(c)
+        if len(full) == 1:                      # the end that lies on the rail
+            u, v = full[0].closest(a), full[0].closest(b)
+            at.append((u if np.linalg.norm(full[0](u) - a) <= np.linalg.norm(full[0](v) - b) else v,))
+        else:
+            at.append((full[0].closest(a), full[1].closest(b)))
+    order = sorted(range(len(profiles)), key=lambda i: at[i][0])
+    at, profiles = [at[i] for i in order], [profiles[i] for i in order]
+    if any(b[j] - a[j] < 1e-4 for a, b in zip(at, at[1:]) for j in range(len(full))):
+        return None
+    lo, hi = at[0], at[-1]
+    rails = [curve_part(sc, r, a if a > 1e-9 else 0.0, b if b < 1.0 - 1e-9 else 1.0) for r, a, b in zip(rails, lo, hi)]
+    at = [(p[0] - lo[0]) / (hi[0] - lo[0]) for p in at]
+    rails = list(compatible_rails(sc, *rails)) if len(rails) == 2 else rails
+    r = [_Curve(sc, c) for c in rails]
+    for _again in range(2):                     # every curve on the knots of all
+        for i in range(1, len(profiles)):
+            profiles[0], profiles[i] = compatible_pair(sc, profiles[0], profiles[i])
+    P = [np.array(c[2], dtype=np.float64) for c in profiles]
+    if len({x.shape for x in P}) != 1:
+        return None
+    pd, pk, rd, rk = profiles[0][0], unit_knots(profiles[0]), rails[0][0], unit_knots(rails[0])
+    at[0], at[-1] = 0.0, 1.0
+    for i, u in enumerate(at):
+        x = min(rk, key=lambda k: abs(k - u))
+        if abs(x - u) < 1e-6:
+            at[i] = x
+        else:
+            rk = sorted(rk + [u])
+    ts, W = sites(rk, rd), greville(pk, pd)
+    ln = r[0].lengths(at + list(ts))
+    nodes, along = ln[:len(at)], ln[len(at):]
+    scale = max(float(nodes[-1]), 1e-300)
+    def shares(x, near):
+        if not near:
+            return lagrange(nodes / scale, x / scale)
+        i = min(max(int(np.searchsorted(nodes, x, side="right")) - 1, 0), len(nodes) - 2)
+        s = float(share((x - nodes[i]) / (nodes[i + 1] - nodes[i]), blend))
+        return np.array([1.0 - s if j == i else s if j == i + 1 else 0.0 for j in range(len(nodes))])
+    held = {j: i for i, u in enumerate(at) for j, t in enumerate(ts) if abs(t - u) < 1e-9}
+    if len(r) == 1:
+        moved = []                              # each curve carried along the rail both ways
+        for Q, u in zip(P, at):
+            row = [None] * len(ts)
+            for js in ([j for j in range(len(ts)) if ts[j] >= u], [j for j in range(len(ts) - 1, -1, -1) if ts[j] < u]):
+                if js:
+                    for j, S in zip(js, one_rail_sections(Q, r[0], [ts[j] for j in js], 1.0, 0.0, parallel, u)):
+                        row[j] = S
+            moved.append(row)
+        out = [sum(s * m[j] for s, m in zip(shares(along[j], True), moved)) for j in range(len(ts))]
+    else:
+        def size(L):
+            return np.array([L, 1.0, 1.0]) if nonprop else np.array([L, L, L])
+
+        def frame(t, w):
+            a = r[0](t)
+            ch = r[1](t) - a
+            L = max(float(np.linalg.norm(ch)), 1e-300)
+            e1 = ch / L
+            g = r[0].d(t) * (1.0 - w) + r[1].d(t) * w
+            e3 = _unit(g - e1 * float(g @ e1))
+            return a, L, np.array([e1, np.cross(e3, e1), e3])
+        local = []
+        for Q, u in zip(P, at):
+            rows = []
+            for q, w in zip(Q, W):
+                o, L, F = frame(u, w)
+                rows.append(F @ (q - o) / size(L))
+            local.append(np.array(rows))
+        on = all(np.linalg.norm(full[1](full[1].closest(Q[-1])) - Q[-1]) < 1e-4 * scale for Q in P)
+        out = []
+        for j, t in enumerate(ts):
+            X = sum(s * x for s, x in zip(shares(along[j], len(P) > 4 or rd < 3), local))
+            row = []
+            for x, w in zip(X, W):
+                o, L, F = frame(t, w)
+                row.append(o + F.T @ (x * size(L)))
+            if on:
+                row[-1] = r[1](t)
+            out.append(np.array(row))
+    for j, i in held.items():
+        out[j] = P[i]
+    n, m = len(ts), len(W)
+    C = np.linalg.solve(basis(rk, rd, ts), np.array(out).reshape(n, -1)).reshape(n, m, 3).transpose(1, 0, 2)
+    return (pd, rd, [float(x) for x in pk], [float(x) for x in rk], m, n, [tuple(map(float, q)) for q in C.reshape(-1, 3)], None)
+
+
 def rotate_sections(gen, P, W, N, ra, rb, ts, trim):
     """The generation curve carried rigidly: at each step the turn of the frame (line between the rails, rail 1's tangent), then a turn about rail 1's
     tangent that brings the curve's point at rail 2's distance as near as it can to the direction of rail 2, then the smallest rotation onto it.

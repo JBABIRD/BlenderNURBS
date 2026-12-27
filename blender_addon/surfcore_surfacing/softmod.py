@@ -1189,7 +1189,7 @@ class SURFCORE_OT_soft_mod(bpy.types.Operator):
         s = self._s
         if context.mode != 'OBJECT' or event.value in {'PRESS', 'RELEASE'} and not self._alive():
             self._close(context)                             # undone or edited elsewhere: nothing is written over it
-            return {'CANCELLED'}
+            return {'CANCELLED', 'PASS_THROUGH'}        # (the click goes on to what it was meant for)
         at = _viewport_at(context, event)
         region = rv3d = mouse = None
         rects = ()

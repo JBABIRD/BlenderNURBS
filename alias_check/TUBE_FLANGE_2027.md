@@ -71,3 +71,18 @@ Plate tilted 20 degrees about the curve: bicubic, x 0 .. 80, y -310 .. -390, z =
 Surfcore v0.332.0: these rules (fflange.tube_flange with flange_type / parting_angle / pull_vector / range); the four
 cases within 1e-5 mm (smoke test).
 
+
+## Continuity, and curved surfaces (Alias 2027.1, 2026-12-27, tube_flange_curved_2027.json: 12 cases along the edge of a curved plate)
+
+- Continuity: G1 Circular (Radius) / G1 Tangent / G2 Curvature (Center radius 5, Form factor 0.5): Surface Fillet's sections for the sweep, starting on the edge. G2 Curvature starts with
+  the surface's curvature, as in Fillet Flange (FILLET_FLANGE_2027.md, Curved surfaces). First and last rows of CVs exact (0.0000 mm).
+- Every section stands square to the edge (Fillet Flange's does not).
+- Parting line: the flange's surface, which starts along the tube's end line, has the Draft Angle to the pull vector; the flange is not simply the vector laid into the section's plane
+  (up to 1.1 degrees apart here, 0.28 mm). Found with 0 degrees, 10 and -10 predicted: end rows within 0.0001 mm.
+- Between the ends Alias' one span is 0.006 to 0.041 mm off its own sections (its fit along the edge); Surfcore's one span is within 0.041 mm of it at the same parameters.
+- The knots along run over the edge's length.
+- With G2 Curvature the sweep is that of a **circular** tube of the Center radius; the G2 section is then built with that sweep (so its own flange surface has not exactly
+  the Draft Angle: -9.7 / -10.8 degrees for -10). Found on t6, confirmed on u2 and u3 (4 more pairs, u0 to u3: Tube Flip, G2 with and without it).
+- Tube Flip changes nothing in the rule. All 12 pairs: end rows within 0.001 mm.
+- Not recorded: Parting line with G1 Tangent (built like G2), Variable, Specify other than Center radius (Surfcore's Tube Flange does not have it), Chain Select.
+Surfcore: option Continuity (default G1 Circular); key `"ball": true` for these rules, older histories keep their flange.

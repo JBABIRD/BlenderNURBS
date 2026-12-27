@@ -176,16 +176,36 @@ def note_place(context, e, mouse):
 
 
 def neighbour(context, name, edge, tol):
-    """The other visible surface on which this edge lies (within tol), or None."""
+    """The other visible surface on which this edge lies (within tol), or None. Of several the one with a border there: a surface that
+    only runs through the edge (a wall through the whole part) is taken when there is no other."""
     from . import is_surface, sc, surface_tuple, trimedge
     pts = trimedge.points(name, edge, 9)
+    hits = []
     for ob in context.visible_objects:
         if ob.name == name or not is_surface(ob):
             continue
         T = surface_tuple(ob, world=True)
         if all(sc.surface_closest(T, tuple(p))[2] <= tol for p in pts):
-            return ob.name
-    return None
+            hits.append((ob, T))
+    if len(hits) < 2:
+        return hits[0][0].name if hits else None
+    size = sum((Vector(b) - Vector(a)).length for a, b in zip(pts, pts[1:]))
+
+    def off_border(ob, T):
+        """How far the edge lies from the nearest single edge of the surface, in shares of its length (0: along it)."""
+        cut = trimedge.stretches(ob, T)
+        lines = [sc.surface_eval(T, trimedge.polyline(uv, 65))[0] for _e, uv in cut] if cut else [edge_points(T, e, 65) for e in EDGES]
+        lines = [[Vector(q) for q in ln] for ln in lines]
+        far = min(max(min(intersect_point_segment(Vector(p), a, b) for a, b in zip(ln, ln[1:])) for p in pts) for ln in lines)
+        return 0.0 if far <= 0.02 * size else far
+    return min(hits, key=lambda h: off_border(*h))[0].name
+
+
+def intersect_point_segment(p, a, b):
+    """The distance of the point p from the segment a b."""
+    d = b - a
+    f = min(max((p - a).dot(d) / d.length_squared, 0.0), 1.0) if d.length_squared > 0.0 else 0.0
+    return (a + d * f - p).length
 
 
 # --------------------------------------------------------------------------- overlay

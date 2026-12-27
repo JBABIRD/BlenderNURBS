@@ -10,6 +10,7 @@
   ("Arc (three Point): click the point on the arc (2 of 3)").
 * The pick and transform tools show their mouse buttons.
 """
+import contextlib
 import json
 
 from .nametable import objects_by_name
@@ -611,8 +612,8 @@ class SURFCORE_OT_palette_tool(bpy.types.Operator):
             return {'CANCELLED'}
         op, props = t
         mod, fn = op.split(".")
-        try:
-            getattr(getattr(bpy.ops, mod), fn)('INVOKE_DEFAULT', **props)
+        try:                                      # (True: the last operation, with an undo step and its options window)
+            getattr(getattr(bpy.ops, mod), fn)('INVOKE_DEFAULT', True, **props)
         except RuntimeError as e:
             self.report({'WARNING'}, str(e).splitlines()[-1])
             return {'CANCELLED'}
@@ -680,6 +681,9 @@ def _box_done(context):
     if new:
         from .surftools import note_picked
         note_picked(new)
+        act = context.view_layer.objects.active
+        if act is None or not act.select_get():         # (Blender's box leaves it as it was; tools take it as the last pick)
+            context.view_layer.objects.active = new[-1]
 
 
 _UI_REGIONS = {'UI', 'TOOLS', 'HEADER', 'TOOL_HEADER', 'HUD', 'ASSET_SHELF', 'ASSET_SHELF_HEADER', 'FOOTER'}
@@ -962,6 +966,10 @@ def option_names(op_idname):
             and not p.is_readonly and p.type != 'POINTER']
 
 
+def _later(start):
+    bpy.app.timers.register(start, first_interval=0.01)
+
+
 def _options_go(self, context, idn):
     """OK in the option box: remember the values for later starts, then start the tool."""
     from . import units
@@ -990,10 +998,17 @@ def _options_go(self, context, idn):
                 setattr(last, name, v)
             except (AttributeError, TypeError, ValueError):
                 pass
-    try:
-        getattr(getattr(bpy.ops, mod), fn)('INVOKE_DEFAULT', **kw)
-    except RuntimeError as e:
-        self.report({'WARNING'}, str(e).splitlines()[-1])
+
+    def start():
+        """From a timer: started inside the box's own run, a tool with its inputs picked before got no undo step and no options window (2026-12-27)."""
+        from .history import _view_override
+        over = _view_override(bpy.context)
+        try:
+            with over if over is not None else contextlib.nullcontext():
+                getattr(getattr(bpy.ops, mod), fn)('INVOKE_DEFAULT', True, **kw)
+        except RuntimeError as e:
+            print(f"Surfcore: {idn}:", str(e).strip().splitlines()[-1])
+    _later(start)
     return {'CANCELLED'}          # the started tool is the last operation, not this box
 
 

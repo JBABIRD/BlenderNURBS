@@ -94,6 +94,44 @@ fn steep_edges_as_alias() {
     }
 }
 
+/// An edge that runs on by 9 per length: the contact's end is on the wall's edge (until v0.484.0 up to 3.5 mm beyond it: the nearest place on the
+/// wall was looked for along its sides one after the other and stopped at a corner).
+#[test]
+fn steep_edges_end_on_the_edge() {
+    let fl = Flows { steep: true, held: true, ..Flows::all(Flow::EdgeAlign) };
+    for deg in [60.0f64, 90.0, 120.0, 150.0] {
+        for (slope, r) in [(9.0, 10.0), (9.0, 3.0), (-9.0, 10.0), (-9.0, 3.0)] {
+            let d = r / (0.5 * deg.to_radians()).tan();
+            let f = NurbsSurface::bezier(2, 2, vec![v(0.0, -700.0, 0.0), v(0.0, 140.0, 0.0), v(100.0, -700.0, 0.0), v(100.0, 140.0, 0.0)]).unwrap();
+            let g = fillet_r(&wall_at(flat(-700.0), (100.0, slope), deg, d), &f, r, &fl).unwrap().0;
+            let got = [0.0, 1.0].map(|u| g.point(u, 0.0).y.max(g.point(u, 1.0).y));
+            assert!((got[0] - 100.0).abs() < 1e-4 && (got[1] - 140.0).abs() < 1e-4, "corner {deg}, slope {slope}, radius {r}: {got:.4?}");
+        }
+    }
+}
+
+/// The nearest place on a flat surface whose sides meet at 4 to 90 degrees, from places inside and around it.
+#[test]
+fn nearest_place_on_sheared_surfaces() {
+    for slope in [0.0, 3.0, 9.0, -9.0, 15.0] {
+        for (h, l) in [(100.0, 1000.0), (10.0, 800.0), (10.0, 160.0)] {
+            let s = NurbsSurface::bezier(2, 2, vec![v(0.0, 0.0, 0.0), v(0.0, l, 0.0), v(h, 0.0, 0.0), v(h, l + slope * h, 0.0)]).unwrap();
+            let sides = [(s.cp(0, 0), s.cp(1, 0)), (s.cp(1, 0), s.cp(1, 1)), (s.cp(1, 1), s.cp(0, 1)), (s.cp(0, 1), s.cp(0, 0))];
+            for i in 0..30 {
+                for j in 0..40 {
+                    let q = v(h * (i as f64 / 24.0 - 0.1), l * (j as f64 / 28.0 - 0.1), 0.0);
+                    let inside = q.x >= 0.0 && q.x <= h && q.y >= 0.0 && q.y <= l + slope * q.x;
+                    let want = if inside { 0.0 } else {
+                        sides.iter().map(|&(a, b)| (a + (b - a) * ((q - a).dot(b - a) / (b - a).dot(b - a)).clamp(0.0, 1.0)).distance(q)).fold(f64::MAX, f64::min)
+                    };
+                    let (x, y) = surfcore::iges_read::project_uv(&s, q, None);
+                    assert!((s.point(x, y).distance(q) - want).abs() < 1e-6, "slope {slope}, {h} x {l}, {q:?}: {} instead of {want}", s.point(x, y).distance(q));
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn ends_as_alias() {
     let (w, f) = (wall(flat(10.0), flat(90.0)), floor(flat(0.0), flat(100.0)));

@@ -312,7 +312,7 @@ class SURFCORE_OT_bend_rig_handles(bpy.types.Operator):
             return {'CANCELLED'}
         if not self._alive(event):
             self._end(context)
-            return {'CANCELLED'}
+            return {'CANCELLED', 'PASS_THROUGH'}        # (the click goes on to what it was meant for)
         if command(event) and event.type == 'Z' and event.value == 'PRESS':     # undo / redo: the handles end with it
             self._end(context)
             return {'PASS_THROUGH'}

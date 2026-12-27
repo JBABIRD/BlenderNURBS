@@ -1237,11 +1237,16 @@ def candidates(ob):
     out, rec = [], _json(ob, TOOL_KEY)
     if rec:
         picks = {k: rec.get(k) for k in ("obs", "edges", "order", "where")}
-        out.append((rec["op"], rec["options"], picks))
+        new = {"surfcore.draft": "side_rule", "surfcore.skin": "chain_rule", "surfcore.fillet_flange": "wall_rule",
+               "surfcore.tube_flange": "wall_rule", "surfcore.round": "ball_rule",
+               "surfcore.blend_surface": "flow_rule"}.get(rec["op"])       # (runs of v0.484.0 and older: without it)
+        old = {new: ""} if new and new not in rec["options"] else {}
+        out.append((rec["op"], {**rec["options"], **old}, picks))
     for idname, options, obs, edges, at in from_history(ob, key, spec or {}):
         meta = read(ob)
         base = rec["options"] if rec and rec["op"] == idname else meta["options"] if meta and meta.get("tool") == idname else {}
-        order = [f"{i[1]}|{i[2]}" if i[0] == "E" else i[1] for i in (spec or {}).get("inputs") or []] if key == BUILD else []
+        order = [i if isinstance(i, str) else f"{i[1]}|{i[2]}" if i[0] == "E" else i[1]             # (Array's are plain names)
+                 for i in (spec or {}).get("inputs") or []] if key == BUILD else []
         order = [NEW, *(order or [f"{e[0]}|{e[1]}" for e in edges] + obs)]              # (all of them count)
         where = {"obs": obs, "edges": edges, "order": order, "where": at}
         for p in ([{k: rec.get(k) for k in ("obs", "edges", "order", "where")}] if rec and rec["op"] == idname else []) + [where]:

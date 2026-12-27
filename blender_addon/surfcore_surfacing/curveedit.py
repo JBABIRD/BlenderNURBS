@@ -1872,7 +1872,7 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
         surface, walking straight across the curve (Alias 2027.1: 5 mm across a strongly curved surface, where the
         chord is 4.986); Chordal Length: the straight distance (as Tubular Offset's lines), cut at the edges."""
         from .surfedit import sworld
-        from .tuboffset import frames_on_surface, geodesic_offset_lines, make_offset_cos, offset_lines
+        from .tuboffset import frames_on_surface, geodesic_offset_lines, make_offset_cos, offset_lines, one_mm
         sc = _sc()
         surf = _cos_surface(o)
         S = sworld(surf)
@@ -1881,7 +1881,7 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
             if self.measure == "ARC":
                 lines = geodesic_offset_lines(sc, S, fr, abs(d0))
             else:
-                lines = offset_lines(sc, S, fr, abs(d0), 0.0, 0.0)
+                lines = offset_lines(sc, S, fr, abs(d0), 0.0, 0.0, one_mm({"mm": True}))
         except (ValueError, np.linalg.LinAlgError) as e:
             self.report({'WARNING'}, f"{o.name}: {e}")
             return []
@@ -1898,7 +1898,7 @@ class SURFCORE_OT_curve_offset(_Edit, bpy.types.Operator):
                 tol = max(float(getattr(context.scene, "surfcore_tol_position", 1e-5)), 1e-9)
                 ob[BUILD_KEY] = json.dumps({"tool": "TUBOFFCOS", "curves": [o.name], "surfaces": [surf.name],
                                             "radius": abs(d0), "side": side, "ext": 0.0, "tol": tol,
-                                            "toff": 0.0, "noff": 0.0, "measure": self.measure})
+                                            "toff": 0.0, "noff": 0.0, "measure": self.measure, "mm": True})
             made.append(ob)
         return made
 

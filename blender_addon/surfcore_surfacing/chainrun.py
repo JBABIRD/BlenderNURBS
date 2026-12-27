@@ -186,6 +186,36 @@ def keeps_right(spec):
     return rev == turned
 
 
+def gap_at_point(R, names, more=False):
+    """The words for a run `R` that goes on through a point its surfaces come together in while nothing lies beside the line there (from one quarter of a dome to the opposite
+    one, the two others missing): what is built beside the line has no surface to go on. None: every joint can be passed. more: the tool looks at further picked surfaces."""
+    from .pointedge import tips_of
+    sc, st = R.sc, R.set
+    off = lambda q: min(sc.face_closest_many(S, st.loops[j], [tuple(map(float, q))])[0][3] for j, S in enumerate(st.S))
+    joints = list(zip(R.members, R.members[1:])) + ([(R.members[-1], R.members[0])] if R.closed else [])
+    for a, b in joints:
+        if a.j == b.j:
+            continue
+        near = 1e-4 * min(a.len, b.len)
+        if not any(float(np.linalg.norm(q - a.p1)) <= near for j in (a.j, b.j) for _e, q in tips_of(st.S[j])):
+            continue
+        e = 0.01 * min(a.len, b.len)
+
+        def beside(m, back):
+            """Whether surface lies on either side (+, -) of the line of member `m`, so far back from the joint."""
+            x = m.len - back if m is a else back
+            p, d = (np.array(q, dtype=np.float64) for q in sc.curve_eval(m.crv, float(np.interp(m.len - x if m.rev else x, m.sl, m.tp)), 1)[:2])
+            u, v, _d = sc.surface_closest(st.S[m.j], tuple(map(float, p)))
+            w = np.cross(sc.surface_eval(st.S[m.j], [(u, v)])[1][0], d)
+            w *= m.sign * (-1.0 if m.rev else 1.0) / (np.linalg.norm(w) or 1.0)
+            return [off(p + s * e * w) <= 0.2 * e for s in (1.0, -1.0)]
+        here, there = beside(a, 0.02 * e), beside(b, 0.02 * e)
+        if any(x and y and not (p or q) for x, y, p, q in zip(beside(a, 10.0 * e), beside(b, 10.0 * e), here, there)):
+            return (f"no way on from {names[a.j]} to {names[b.j]}: they touch in one point only, there is no surface beside the line ("
+                    + ("pick the surfaces between them too, or " if more else "") + "run it on each surface by itself, without Chain Select)")
+    return None
+
+
 def base_spec(tool, run, others=(), crease=False, **more):
     """The history of what is built from a run [(curve, surface)], or [((surface name, edge), surface)] of edges ("inputs"); `others`: further surfaces its contacts may lie on. Every piece adds
     its "k" (the member; None: one surface for all). crease: the run goes over sharp edges ("part": which stretch between them each
@@ -197,6 +227,10 @@ def base_spec(tool, run, others=(), crease=False, **more):
     items = [["E", *c] if isinstance(c, tuple) else ["C", c.name] for c, _s in run]
     R = Run(sc, [_line(it) for it in items], [sworld(s) for s in surfs], [surfs.index(s) for _c, s in run],
             names=["|".join(it[1:]) for it in items], angle=SHARP if crease else ANGLE)
+    if tool in ("PANELGAP", "FILLETFLANGE") and not crease:         # (the tubes and grooves follow the line itself)
+        no_way = gap_at_point(R, [s.name for s in surfs], tool == "PANELGAP")
+        if no_way:
+            raise ValueError(no_way)
     order, more_run = [m.idx for m in R.members], {}
     if crease:
         from .gapcrease import parts_of
@@ -812,7 +846,7 @@ def called(spec):
 def add_joints(specs, pairs):
     """Write the joints into the histories `specs`: pairs [(i, end, k, end)] of their indices. The neighbours' inputs become
     inputs too (after the own ones), so that the piece follows them."""
-    plain = [{k: v for k, v in sp.items() if k not in ("joint", "miter", "miter_mode")} for sp in specs]
+    plain = [{k: v for k, v in sp.items() if k not in ("joint", "miter", "miter_mode", "miter_rule")} for sp in specs]
     for i, e, k, f in pairs:
         for x, ex, y, ey in ((i, e, k, f), (k, f, i, e)):
             specs[x].setdefault("joint", []).append({"end": ex, "their": ey, "spec": plain[y]})

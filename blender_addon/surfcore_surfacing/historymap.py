@@ -219,7 +219,7 @@ def _corner_blend(sp):
 def _draft(sp):
     if sp.get("normal"):
         return [{"draft_type": "NORMAL", "flip": sp.get("side", 1.0) < 0}]
-    o = {"flip": sp.get("side", 1.0) < 0, "angle_calc": "ROT" + sp.get("rot", "3D")}
+    o = {"flip": sp.get("side", 1.0) < 0, "side_rule": "", "radial": bool(sp.get("radial")), "angle_calc": "ROT" + sp.get("rot", "3D")}
     k, s = _axis(sp["pull"])
     return ([{**o, "pull": k}] if k and s > 0 else []) + [{**o, "pull": "VECTOR", "pull_vector": sp["pull"]}]
 
@@ -342,14 +342,15 @@ SPECIAL = {
     "EXTRUDE": _extrude, "EXTRUDEPATH": _extrude, "REVOLVE": _revolve, "MULTIBLEND": _multi_blend, "MULTIBLEND3": _multi_blend,
     "FILLET": _fillet, "FILLETSET": _fillet, "PROFILE": _profile, "PROFILETOUCH": _profile, "SYMFILLET": _sym_fillet,
     "SYMFILLETLINE": _range_explicit, "BRIDGEFILLET": _range_explicit,
-    "SKIN": lambda sp: [{"multiple": len(sp["curves"]) < 3, **_crown(sp)}],
+    "SKIN": lambda sp: [{"multiple": len(sp["curves"]) < 3, "chain_rule": "ALIAS2027" if "piece" in sp else "", **_crown(sp)}],
     "ALIGN": lambda sp: [{"continuity": sp["level"], "sc_ends": f'["{sp["slave_end"]}", "{sp["master_end"]}"]',
                           "attach": sp.get("attach", 1.0 if sp["master_end"] == "end" else 0.0), "curve_type": sp.get("type", "UV"),
                           **({"sc_view": sp["dir"]} if sp.get("vector") == "VIEW" else {})}],
     "VAROFFSET": lambda sp: [dict(zip(("d00", "d10", "d01", "d11"), sp["corners"]))],
     "CORNERBLEND": _corner_blend, "DRAFT": _draft, "TRIM": _trim, "CURVEFILLET": _curve_fillet, "OFFSET_CURVE": _curve_offset, "OFFSET_CHAIN": _curve_offset,
     "TUBOFF": _tubular, "TUBOFFCOS": _cos_offset, "OFFSET": _surface_offset, "OFFSETWALL": _surface_offset, "COMBINE": _combine,
-    "SRFMESH": _from_mesh,
+    "SRFMESH": _from_mesh, "FILLETFLANGE": lambda sp: [{"wall_rule": "ALIAS2027" if sp.get("ball") else ""}],
+    "TFLANGE": lambda sp: [{"wall_rule": "ALIAS2027" if sp.get("ball") else ""}],
     "SUBDNURBS": lambda sp: [{"tolerance": sp["tolerance"], "angle": sp["angle"], "levels": sp["levels"],
                            "per_face": bool(sp.get("each")), "faces": json.dumps({sp["meshes"][0]: sp["faces"]}) if sp.get("faces") else ""}],
     "MESHPROJCURVE": lambda sp: [{"direction": "VIEW", "sc_view": [s * x for x in sp["dir"]]} for s in (-1.0, 1.0)],
@@ -366,7 +367,7 @@ def _edges(sp):
     out = []
     srf = sp.get("surfaces") or []
     for it in sp.get("inputs") or []:
-        if it[0] == "E":
+        if not isinstance(it, str) and it[0] == "E":            # (Array's are plain names)
             out.append([it[1], it[2]])
     for it in sp.get("items") or []:
         if it[0] == "E":

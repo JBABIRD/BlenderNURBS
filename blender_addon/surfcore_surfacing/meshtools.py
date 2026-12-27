@@ -616,10 +616,11 @@ class SURFCORE_OT_subdiv_to_mesh(bpy.types.Operator):
 
 def _border_loops(ob):
     """The open borders of a mesh object as world polylines, each in the direction of its triangles and from its first
-    vertex, closed by it again; borders whose triangles run both ways are followed all the same."""
+    vertex, closed by it again; borders whose triangles run both ways are followed all the same. Holes that touch each other
+    or the outline at a vertex come one by one (user decision 2026-12-27; Alias: one line through that vertex twice)."""
     from . import meshcore as mc, meshholes as mh
     V, T, _F = mc.arrays(ob)
-    bs = mh.borders(V, T)
+    bs = mh.borders(V, T, True)
     lines = [b.verts.tolist() + [int(b.verts[0])] for b in bs]
     _e, _i, count, u = mc.half_edges(T)
     left = {tuple(x) for x in u[count == 1].tolist()} - {(min(a, b), max(a, b)) for ln in lines for a, b in zip(ln, ln[1:])}
@@ -643,7 +644,7 @@ def _border_loops(ob):
 
 
 class SURFCORE_OT_mesh_boundaries(_MeshOp, bpy.types.Operator):
-    """Mesh Boundaries: the open borders of the picked meshes as curves (degree 1 through the border vertices)"""
+    """Mesh Boundaries: the open borders of the picked meshes as curves (degree 1 through the border vertices), one for each hole"""
     bl_idname = "surfcore.mesh_boundaries"
     bl_label = "Mesh Boundaries"
     smooth: BoolProperty(name="Smooth (degree 3)", default=False,

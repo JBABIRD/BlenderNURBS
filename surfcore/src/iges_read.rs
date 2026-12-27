@@ -1934,6 +1934,12 @@ fn project_from(s: &NurbsSurface, q: Vec3, guess: Option<(f64, f64)>) -> ((f64, 
     };
     let start = (u, v);
     let (mut first, mut last, mut converged) = (None, f64::MAX, false);
+    // whether the search may stop here: no way nearer in the parameters that are free to go it
+    let ended = |u: f64, v: f64, r: Vec3, su: Vec3, sv: Vec3| {
+        let still = |x: f64, (lo, hi): (f64, f64), g: f64, len: f64| g.abs() <= len * (1e-6 * r.norm() + 1e-12 * (len * (hi - lo) + q.norm())) || (x <= lo && g > 0.0) || (x >= hi && g < 0.0);
+        still(u, (u0, u1), r.dot(su), su.norm()) && still(v, (v0, v1), r.dot(sv), sv.norm())
+    };
+    let mut short = false;
     for _ in 0..30 {
         let d = s.derivs2(u, v, 2);
         let r = d[0][0] - q;
@@ -1970,6 +1976,7 @@ fn project_from(s: &NurbsSurface, q: Vec3, guess: Option<(f64, f64)>) -> ((f64, 
         v = nv;
         if done {
             converged = true;
+            short = !ended(u, v, r, su, sv);
             break;
         }
     }
@@ -1979,6 +1986,18 @@ fn project_from(s: &NurbsSurface, q: Vec3, guess: Option<(f64, f64)>) -> ((f64, 
     let last = if converged { last } else { s.point(u, v).distance(q) };
     if last > first * (1.0 + 1e-12) {
         return (start, project_down(s, q, start));
+    }
+    if !converged {
+        let d = s.derivs2(u, v, 1);
+        short = !ended(u, v, d[0][0] - q, d[1][0], d[0][1]);
+    }
+    if short {
+        // (both parameters held at a corner, or going to and fro between two bounds: on a surface whose sides meet at a few degrees the
+        // nearest place is along the edge from there, a fillet's contact was taken for a place on the surface up to 7 mm beyond its edge)
+        let w = project_down(s, q, (u, v));
+        if s.point(w.0, w.1).distance(q) < last {
+            return (start, w);
+        }
     }
     (start, (u, v))
 }
