@@ -107,6 +107,16 @@ Surfcore v0.304.0 builds Explicit Control (Explicit / Maximum, Maximum Spans/Deg
 parameter and the crown's normal this way. Smoke test "Draft Explicit Alias". Not compared then: Radial, Intersect
 Flanges, Flip Surface, Type Normal, Crown Absolute / Shape / Position / End, 2D Rotation (all but the first two: below).
 
+## To Surface on curved targets, Retain Vector (Alias 2027.1, 2026-12-27)
+
+`draft_to_surface_2027.json`: three cubic curves (two flat, one in space; 10, 30, 10 degrees) and bicubic targets. Alias: 3 x 1 with the spans of the draft without To Surface (4, 7, 4, knots
+halved as there); the far edge lies on the target to 0.007, 0.002 and 0.010 mm. Surfcore: the same degree and knots, far CVs within 0.010, 0.014 and 0.016 mm of Alias' (0.008, 0.002, 0.011 mm
+off the target). A fit of the exact rulings with the ends fixed is no closer (0.011, 0.015 mm); left as it is.
+
+Retain Vector: pressed with Z it leaves a construction vector ("Vector"); after pressing it with Manip on, a second one ("Vector#2") and Draft Vector Options stood on Picked: the new vector is
+then the tool's. Surfcore leaves the vector and keeps X / Y / Z / View. Where the vector stands cannot be read through the API. (No unpicked state recorded: the buttons lie below the visible part
+of the control window and take no click until it is scrolled.)
+
 ## From surface edges, both types (2026-12-26, draft_edge_2027.json: 22 cases, length 10, a bicubic patch)
 
 - Type Normal: the ruling n cos a + (n x tangent) sin a, the far row fitted like Type Draft's (1 span at 0 degrees, 2 at 20); Surfcore used the

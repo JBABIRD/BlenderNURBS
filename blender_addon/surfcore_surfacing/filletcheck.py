@@ -136,6 +136,12 @@ def _edge_uv(S, edge, t):
     return float(u0 if edge == "U0" else u1), float(v0 + (v1 - v0) * t)
 
 
+def _row(S, edge):
+    """The edge V0 / V1 of a surface as a curve."""
+    at = slice(0 if edge == "V0" else S[5] - 1, None, S[5])
+    return S[0], list(S[2]), [tuple(p) for p in S[6][at]], list(S[7][at]) if S[7] else S[7]
+
+
 def _joints(ends):
     """The pairs of edges [(piece, edge, points, reach)] that belong together: each the other's nearest by its corners and middle,
     within the smaller reach."""
@@ -193,6 +199,9 @@ def measure(pieces, inputs, joints=True, sides=None, tangent=True, near=1e-5, li
         along = {x: float(np.linalg.norm(np.diff(P, axis=0), axis=1).sum()) for x, P in e.items()}
         shape.append((e, max(along["V0"], along["V1"]), max(along["U0"], along["U1"])))
     width = max(w for _e, _l, w in shape)
+    from .pointedge import Beside, tips_of
+    if any(tips_of(S) for S in inputs):                              # (in such a point the normal is that of the line the fillet's edge comes in by)
+        sc = Beside(sc, *(_row(S, x) for S in pieces for x in ("V0", "V1")), near=max(near, 1e-3 * width))
     ins = _Inputs(sc, inputs, near, width, max(width, sum(ln for _e, ln, _w in shape)))       # (no end is longer than the fillet)
     inner = set()                                                    # long edges that lie on another piece's (Bezier surfaces across)
     if joints:

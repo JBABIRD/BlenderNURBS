@@ -16,6 +16,8 @@ The in-canvas manipulators (meshman.py) give other corners (place_corners) or tu
 """
 import numpy as np
 
+from . import dense
+
 SMOOTH_WEIGHT = 5.36          # x Smooth Factor^2: the weight of the second differences (Alias, within 0.03 mm)
 MARGIN = 0.05                 # Theoretical surface: how far it runs past the area, x its size
 BESIDE = 0.02                 # how far beside the area (x its size) a point still counts as on its border
@@ -342,10 +344,10 @@ def theoretical(area, du, dv, turn=None):
     uv = (Q - lo) / np.maximum(hi - lo, 1e-300)
     a, b = -MARGIN, 1.0 + MARGIN
     z = (P - area.c) @ area.n
-    A = np.einsum("ai,aj->aij", _basis(du, uv[:, 0], a, b), _basis(dv, uv[:, 1], a, b)).reshape(len(P), -1)
+    AtA, Atz = dense.tensor_normal(_basis(du, uv[:, 0], a, b), _basis(dv, uv[:, 1], a, b), z)
     D = _second_differences(du + 1, dv + 1)              # only where the area says nothing (an empty corner)
-    lam = 1e-5 * np.trace(A.T @ A) / max(np.trace(D.T @ D), 1e-300)
-    Z = np.linalg.solve(A.T @ A + lam * D.T @ D + 1e-13 * np.trace(A.T @ A) * np.eye(A.shape[1]), A.T @ z)
+    lam = 1e-5 * np.trace(AtA) / max(np.trace(D.T @ D), 1e-300)
+    Z = np.linalg.solve(AtA + lam * D.T @ D + 1e-13 * np.trace(AtA) * np.eye(len(AtA)), Atz)
     x = lo[0] + (a + (b - a) * np.linspace(0, 1, du + 1)) * (hi[0] - lo[0])
     y = lo[1] + (a + (b - a) * np.linspace(0, 1, dv + 1)) * (hi[1] - lo[1])
     return (area.c + x[:, None, None] * area.a + y[None, :, None] * area.b

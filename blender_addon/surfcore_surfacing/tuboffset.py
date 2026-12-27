@@ -363,8 +363,8 @@ def fit_along(fr, tracks, tol, deg=5, max_spans=64, across=None):
 def tube_surface(fr, radius, kind, toff, noff, tol, periodic=None, flip=False):
     """The tube (kind TUBE) or groove (GROOVE) as a surface tuple: U along, V around. periodic = (V degree,
     V spans, seam angle) for Alias' Periodic surface structure (Tube only). flip: the section turned 180 degrees about
-    the curve, so a groove lies above the surface (Alias 2027.1, recorded on a groove without offsets; on a tube and with
-    offsets, which stay where they are, not compared). radius: one, or one per station (Variable Radius).
+    the curve, so a groove lies above the surface, its offsets where they are (Alias 2027.1; on a tube Alias does nothing with it: the
+    tool gives it for a groove only, tubes of older histories keep their turned seam). radius: one, or one per station (Variable Radius).
     (surface, spans, dev)"""
     if flip:
         ss, C, T, Sd, Nn = fr
@@ -410,6 +410,7 @@ def offset_lines(sc, S, fr, radius, toff, noff):
     X = _extended(sc, S, 2.0 * largest + 0.1 * L)
     O = C + toff * Sd + noff * Nn
     eps = 1e-6 * (1.0 + L + largest)
+    pointed = getattr(sc, "has_point", lambda _S: False)(S)         # (histories with the key "tip")
 
     def point(side, s):
         radius = float(radius_at(s)) if radius_at else largest
@@ -449,6 +450,8 @@ def offset_lines(sc, S, fr, radius, toff, noff):
             if abs(np.linalg.norm(w) - radius) < 1e-5 * (1.0 + radius):
                 u0, v0, _dS = sc.surface_closest(S, tuple(map(float, q2)))
                 q, on = q2, True
+        if on and pointed and side * float((q - o) @ d) <= 0.0:      # S narrows to a point: the other side's place
+            on = False
         if on:                                   # exactly on S (the ends land on its edges)
             q = np.array(sc.surface_eval(S, [(u0, v0)])[0][0])
         return (u0, v0), q, on
@@ -459,6 +462,10 @@ def offset_lines(sc, S, fr, radius, toff, noff):
         inside = [k for k, f in enumerate(flags) if f]
         if not inside:
             continue
+        if pointed and inside[-1] - inside[0] >= len(inside):       # it leaves S before the point and comes back: the longest stretch
+            cuts = [0, *(i + 1 for i, (a, b) in enumerate(zip(inside, inside[1:])) if b > a + 1), len(inside)]
+            a, b = max(zip(cuts, cuts[1:]), key=lambda x: x[1] - x[0])
+            inside = inside[a:b]
         k0, k1 = inside[0], inside[-1]
 
         def crossing(s_in, s_out):
@@ -681,6 +688,8 @@ def run_build(sc, run, spec, _more, _loops):
             p = pn
         return q, abs(nw - r) < 1e-5 * (1.0 + r)
 
+    pointed = any(getattr(sc, "has_point", lambda _S: False)(S) for S in run.set.S)
+
     def point(side):
         def at(s):
             c, t, sd, n = frame(s)
@@ -691,6 +700,8 @@ def run_build(sc, run, spec, _more, _loops):
                 own = lambda x: np.array(sc.surface_eval(run.set.S[j], [run.set.onto(x, j=j)[0][:2]])[0][0])
                 q, ok = solve(own, o, t, q)
                 (u, v, j), d = run.set.onto(q, j=j)
+                if pointed and side * float((q - o) @ sd) <= 0.0:       # (as offset_lines: the other side's place)
+                    ok = False
                 return (u, v, j), q, ok and d < eps
             return (u, v, j), np.array(sc.surface_eval(run.set.S[j], [(u, v)])[0][0]), True
         return at
@@ -776,9 +787,11 @@ def spec_lines(sc, S, crv, spec):
 
 def compute_build(sc, crv, S, spec):
     """sc_build 'TUBOFF' (the tube or groove): (surface, note, None, contacts for the gap's re-trim)."""
+    from .pointedge import beside
     toff, noff = spec.get("toff", 0.0), spec.get("noff", 0.0)
     if S is not None:
         crv = on_surface(sc, crv, S, spec["tol"])
+        sc = beside(sc, spec, crv)
     ext_t = 0.0 if spec.get("periodic") and spec.get("kind") == "TUBE" else rail_ext(sc, crv)   # periodic: none
     fr = frames_free(sc, crv, ext_t) if S is None else frames_on_surface(sc, S, crv, ext_t)
     surf, spans, dev = tube_surface(fr, station_radii(sc, crv, spec, fr), spec["kind"], toff, noff, spec["tol"],
@@ -812,7 +825,9 @@ def update_offset_cos(ob, spec):
         from .tuboffset import frames_on_surface
         lines = geodesic_offset_lines(sc, S, frames_on_surface(sc, S, curve_world(src), 0.0), spec["radius"])
     else:
-        lines = spec_lines(sc, S, on_surface(sc, curve_world(src), S, spec["tol"]), spec)
+        from .pointedge import beside
+        crv = on_surface(sc, curve_world(src), S, spec["tol"])
+        lines = spec_lines(beside(sc, spec, crv), S, crv, spec)
     if spec["side"] not in lines:
         raise ValueError("the offset no longer lies on the surface")
     _set_offset_cos(ob, sc, spec, spec["surfaces"][0], *lines[spec["side"]])
@@ -876,7 +891,7 @@ class SURFCORE_OT_tube(bpy.types.Operator):
     normal_offset: FloatProperty(name="Normal Offset", default=0.0, unit='LENGTH',
                                  description="Moves the tube along the surface normal")
     flip: BoolProperty(name="Flip", default=False,
-                       description="The section turned 180 degrees about the curve: a groove above the surface (Alias: off)")
+                       description="The groove above the surface: its section turned 180 degrees about the curve (Alias: off; a tube stays as it is)")
     trim_type: EnumProperty(name="Trim Type", items=TRIM_TYPES, default="COS")
     history: BoolProperty(name="Create History", default=True)
     periodic: BoolProperty(name="Periodic", default=False,
@@ -893,7 +908,7 @@ class SURFCORE_OT_tube(bpy.types.Operator):
     def draw(self, context):
         lay = self.layout
         for p in ("surface", "radius", "radius_points", "tangent_offset", "normal_offset", "flip", "trim_type", "history"):
-            if p != "flip" or self.surface != "NONE":
+            if p != "flip" or self.surface == "GROOVE":
                 row = lay.row()
                 row.enabled = p != "radius" or self.radius_points.count(",") == 0        # (Alias greys it as well)
                 row.prop(self, p)
@@ -960,6 +975,8 @@ class SURFCORE_OT_tube(bpy.types.Operator):
         radius = radii[0][1] if len(radii) == 1 else self.radius
         tol = max(float(getattr(context.scene, "surfcore_tol_position", 1e-5)), 1e-9)
         ext = to_units(0.001, context.scene)                 # the offset lines' frames past the ends
+        from . import sc as core
+        from .pointedge import beside
         made, n_cos, notes = [], 0, []
         if self.chain_select:
             from .chainrun import picked_runs
@@ -973,33 +990,35 @@ class SURFCORE_OT_tube(bpy.types.Operator):
                 except (ValueError, ZeroDivisionError, FloatingPointError, np.linalg.LinAlgError) as e:
                     self.report({'WARNING'}, f"Tubular Offset: {run[0][0].name} ...: {e}")
         for crv in crvs:
-            so = surfs[0] if surfs else None
-            if so is None and COS_KEY in crv:
-                so = bpy.data.objects.get(json.loads(crv[COS_KEY]).get("surface", ""))
+            sc = core
+            so = bpy.data.objects.get(json.loads(crv[COS_KEY]).get("surface", "")) if COS_KEY in crv else None
+            if surfs and so not in surfs:               # (several curves: each on its own one of the picked surfaces)
+                so = surfs[0]
             try:
                 cw = curve_world(crv)
                 per = ([self.v_degree, self.v_spans, self.seam_angle]
                        if self.periodic and self.surface == "TUBE" else None)
                 if so is not None:
                     S = sworld(so)
-                    cw = on_surface(sc, cw, S, tol)
+                    cw = on_surface(core, cw, S, tol)
+                    sc = beside(core, {"tip": True}, cw)
                 else:
                     S = None
                 ext_t = 0.0 if per else rail_ext(sc, cw)    # Alias: 0.5 % of the curve; periodic: none
                 fr = frames_free(sc, cw, ext_t) if S is None else frames_on_surface(sc, S, cw, ext_t)
                 spec = {"curves": [crv.name], "surfaces": [so.name] if so else [], "radius": radius,
-                        "toff": self.tangent_offset, "noff": self.normal_offset, "ext": ext, "tol": tol}
+                        "toff": self.tangent_offset, "noff": self.normal_offset, "ext": ext, "tol": tol, "tip": True}
                 if len(radii) > 1:
                     spec["radii"] = [list(p) for p in radii]
                 tube_ob = None
                 if self.surface != "NONE":
                     surf, spans, dev = tube_surface(fr, station_radii(sc, cw, spec, fr), self.surface,
-                                                    self.tangent_offset, self.normal_offset, tol, per, self.flip)
+                                                    self.tangent_offset, self.normal_offset, tol, per, self.flip and self.surface == "GROOVE")
                     colls = list(so.users_collection) if so else list(crv.users_collection)
                     tube_ob = create_cage("Tube_srf", surf, colls)
                     rebuild_display(tube_ob)
                     if self.history:
-                        tube_ob[BUILD_KEY] = json.dumps(dict(spec, tool="TUBOFF", kind=self.surface, periodic=per, flip=self.flip))
+                        tube_ob[BUILD_KEY] = json.dumps(dict(spec, tool="TUBOFF", kind=self.surface, periodic=per, flip=self.flip and self.surface == "GROOVE"))
                     made.append(tube_ob)
                     if dev > tol:
                         notes.append(f"along {spans} spans, deviation {dev:.3g}")

@@ -139,7 +139,7 @@ surface could not be made over the API: AlToolProject and the project recipe ret
 - Bezier Surfaces on: the same tube (one span along anyway).
 - AlTubularOffsetParams.flip (pref mo_tubular_offset_flip, not in the 2027.0.1 control window) on a groove: the groove
   turned 180 degrees about the rail (above the surface): first CVs (5498.6264, 159.9964, -0.7251) (5496.0838, 160.1594,
-  5.568) (5493.759, 154.5419, 11.3218). Not built in Surfcore.
+  5.568) (5493.759, 154.5419, 11.3218). Built in Surfcore later; with offsets and on a tube: next section.
 
 Surfcore v0.283.0: the tube and the groove run 0.5 % of the curve's length past its ends; the tube's V runs up the side
 first as Alias' (normals toward the axis; Surfcore had reversed it for outward normals; Stitch And Seam's tubes keep
@@ -174,3 +174,12 @@ Found:
 Not found: the slopes and curvatures at the other points. Tried without success: least integral of the square of the 1st / 2nd / 3rd derivative and mixtures, with and
 without the zero slopes (2nd derivative, zero slopes: 0.003 .. 0.09 off). Surfcore's fillet law (`radius_law` in build.rs: cubic with Catmull-Rom slopes) is a different one; whether
 Alias' Variable Fillets use this law is unknown (the API can switch them on but takes no radii).
+
+## Flip with offsets and on a tube (Alias 2027.1 over the API, 2026-12-27, `tubular_flip_2027.json`)
+
+Flat plate 100 x 100, rail x 50, radius 10, Tangent / Normal Offset 0 / 0, 3 / 0, 0 / 4, 3 / -4 mm, Tube and Groove, Flip off and on (16 results):
+- Groove: turned 180 degrees about the axis line, which stays where the offsets put it (Tangent Offset 3: x 47 with and without Flip; Normal Offset 4: axis at z 4 in both,
+  so the flipped groove is the higher part of that circle).
+- Tube: Flip does nothing at all, the CVs are the same.
+- Surfcore's grooves: all 8 sections within 0.0163 mm (0.0066 to 0.0163, the same with and without Flip: the few hundredths by which Alias carries the arc past the surface).
+  Its flipped tube had the seam on the other side: since 2026-12-27 Flip is given for a groove only; older histories keep their tube.

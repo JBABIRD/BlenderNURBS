@@ -517,6 +517,9 @@ def fillet_flange(sc, S, crv, opts, tol, stations=81, run=None, loops=None, ends
         flats.clear()
         if not tube:
             delta = shift_delta(wall_angle, theta)
+    if run is None:
+        from .pointedge import beside
+        sc = beside(sc, opts, crv)
     site = run or _OnSurface(sc, S, crv, loops, tol)
     site.grow(reach)
     Lc = site.length
@@ -760,7 +763,7 @@ def opts_of(spec):
                                  "fillet_flip", "wall_flip", "explicit", "u_degree", "v_degree", "max_spans",
                                  "wall_type", "wall_angle", "draft_angle", "draft_vector", "flange_type",
                                  "parting_angle", "pull_vector", "range", "range_start", "range_end",
-                                 "draft_dir", "pull_dir", "variable", "end_value", "foot")
+                                 "draft_dir", "pull_dir", "variable", "end_value", "foot", "tip")
             if k in spec}
 
 
@@ -977,7 +980,7 @@ class SURFCORE_OT_fillet_flange(bpy.types.Operator):
                 "shift": self.shift, "fillet_flip": self.fillet_flip, "wall_flip": self.wall_flip,
                 "wall_type": self.wall_type, "wall_angle": self.wall_angle, "draft_angle": self.draft_angle,
                 "draft_vector": self.draft_vector, "flange_type": self.flange_type,
-                "parting_angle": self.parting_angle, "pull_vector": self.pull_vector, "foot": True, **variable_opts(self)}
+                "parting_angle": self.parting_angle, "pull_vector": self.pull_vector, "foot": True, "tip": True, **variable_opts(self)}
         try:
             for key, choice, used in (("draft_dir", self.draft_vector, self.wall_type == "DRAFT"),
                                       ("pull_dir", self.pull_vector, self.flange_type == "PARTING")):

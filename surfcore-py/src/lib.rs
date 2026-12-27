@@ -166,11 +166,11 @@ fn align_surface(master: SurfT, master_edge: &str, slave: SurfT, slave_edge: &st
 #[pyfunction]
 #[pyo3(signature = (master, master_edge, slave, slave_edge, continuity="G0", tangent_scale=1.0, influence=0.0, tangent_balance=false,
                     partial=false, lock_position=false, blend_rows=0, blend_factor=1.0, skew_start=false, skew_end=false, vector=None,
-                    refine_tol=0.0, data=Vec::new(), trims=Vec::new(), planes=false))]
+                    refine_tol=0.0, data=Vec::new(), trims=Vec::new(), planes=false, cubic=false))]
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn align_alias(master: SurfT, master_edge: &str, slave: SurfT, slave_edge: &str, continuity: &str, tangent_scale: f64, influence: f64,
                tangent_balance: bool, partial: bool, lock_position: bool, blend_rows: usize, blend_factor: f64, skew_start: bool,
-               skew_end: bool, vector: Option<P3>, refine_tol: f64, data: Vec<(f64, f64)>, trims: Loops, planes: bool)
+               skew_end: bool, vector: Option<P3>, refine_tol: f64, data: Vec<(f64, f64)>, trims: Loops, planes: bool, cubic: bool)
                -> PyResult<(SurfT, (f64, f64, f64), bool, Vec<(f64, f64)>, f64)> {
     let (m, s) = (to_surface(master)?, to_surface(slave)?);
     let o = surfcore::align_alias::AliasAlign {
@@ -178,6 +178,7 @@ fn align_alias(master: SurfT, master_edge: &str, slave: SurfT, slave_edge: &str,
         tangent_scale,
         influence,
         planes,
+        cubic,
         tangent_balance,
         partial,
         lock_position,
@@ -385,6 +386,18 @@ fn curve_closest(curve: CurveT, point: P3) -> PyResult<(f64, P3)> {
 fn curve_eval(curve: CurveT, u: f64, nder: usize) -> PyResult<Vec<P3>> {
     let c = to_curve(curve)?;
     Ok(c.derivatives(u, nder).into_iter().map(|p| p.to_array()).collect())
+}
+
+/// curve_eval at many parameters (float64 bytes): float64 x 3 bytes for each of the nder + 1 vectors of each.
+#[pyfunction]
+fn curve_eval_each<'py>(py: Python<'py>, curve: CurveT, us: &[u8], nder: usize) -> PyResult<Bound<'py, PyBytes>> {
+    if us.len() % 8 != 0 {
+        return Err(PyValueError::new_err("us: f64 each"));
+    }
+    let c = to_curve(curve)?;
+    let out: Vec<P3> =
+        us.chunks_exact(8).flat_map(|u| c.derivatives(f64::from_le_bytes(u.try_into().unwrap()), nder)).map(|p| p.to_array()).collect();
+    Ok(raw_bytes(py, &out))
 }
 
 /// Write curves and surfaces to one IGES file. `curves`, `surfaces`: lists of (label, geometry).
@@ -952,6 +965,24 @@ fn surface_derivs(surface: SurfT, u: f64, v: f64, order: usize) -> PyResult<Vec<
     Ok(d.iter().map(|row| row.iter().map(|p| p.to_array()).collect()).collect())
 }
 
+/// The point and the first derivatives (along u, along v) at many (u, v) (float64 x 2 bytes): float64 x 9 bytes each, surface_derivs' numbers.
+#[pyfunction]
+fn surface_frames_each<'py>(py: Python<'py>, surface: SurfT, uv: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
+    if uv.len() % 16 != 0 {
+        return Err(PyValueError::new_err("uv: two f64 each"));
+    }
+    let s = to_surface(surface)?;
+    let f = |c: &[u8]| f64::from_le_bytes(c.try_into().unwrap());
+    let out: Vec<[P3; 3]> = uv
+        .chunks_exact(16)
+        .map(|c| {
+            let d = s.derivatives(f(&c[..8]), f(&c[8..]), 1);
+            [d[0][0].to_array(), d[1][0].to_array(), d[0][1].to_array()]
+        })
+        .collect();
+    Ok(raw_bytes(py, &out))
+}
+
 /// Faces that share an edge: list of (a, b, max_gap, max_normal_angle_deg, shared_length).
 /// `faces`: (surface, trim loops); `search`: largest gap looked at.
 #[pyfunction]
@@ -1116,6 +1147,18 @@ fn surface_ray_each(surface: SurfT, points: Vec<P3>, directions: Vec<P3>, guesse
 fn surface_closest(surface: SurfT, point: P3) -> PyResult<(f64, f64, f64)> {
     Ok(surfcore::ops::surface_closest(&to_surface(surface)?, v3(point)))
 }
+/// surface_closest of many points (float64 x 3 bytes), each on its own, on all cores: float64 bytes of (u, v, distance).
+#[pyfunction]
+fn surface_closest_each<'py>(py: Python<'py>, surface: SurfT, points: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
+    if points.len() % 24 != 0 {
+        return Err(PyValueError::new_err("points: three f64 each"));
+    }
+    let s = to_surface(surface)?;
+    let p: Vec<Vec3> =
+        points.chunks_exact(24).map(|c| Vec3::from_array(std::array::from_fn(|k| f64::from_le_bytes(c[8 * k..8 * k + 8].try_into().unwrap())))).collect();
+    let out: Vec<[f64; 3]> = py.detach(|| surfcore::ops::surface_closest_each(&s, &p)).into_iter().map(|(u, v, d)| [u, v, d]).collect();
+    Ok(raw_bytes(py, &out))
+}
 /// Project a curve on a surface along a direction (None = surface normal): (uv, points).
 #[pyfunction]
 #[pyo3(signature = (curve, surface, direction, samples))]
@@ -1200,12 +1243,14 @@ fn surface_flange(curve: CurveT, surface: SurfT, angle: f64, length: f64, side: 
     Ok(from_surface(&surfcore::build::flange(&to_curve(curve)?, &to_surface(surface)?, angle, length, side).map_err(err)?))
 }
 /// Alias' Flow Control from Python: (start, interior, end, range start, range end, the start is where the surface begins). "_HELD" behind an end's
-/// name: an end line the fillet cannot follow is laid square (`fillet_flow_note`).
+/// name: an end line the fillet cannot follow is laid square (`fillet_flow_note`); "_STEEP" behind that: edges nearly along the fillet as Alias.
 type FlowT = (String, String, String, f64, f64, bool);
 type LoopsT = Vec<Vec<(f64, f64)>>;
 
 fn to_flows(f: &FlowT) -> surfcore::fillet_flow::Flows {
     use surfcore::fillet_flow::{Flow, Flows};
+    let steep = f.0.ends_with("_STEEP") || f.2.ends_with("_STEEP");
+    let (start, end) = (f.0.trim_end_matches("_STEEP"), f.2.trim_end_matches("_STEEP"));
     let of = |n: &str| match n.trim_end_matches("_HELD") {
         "DEFAULT" => Flow::Default,
         "EXTEND" | "FREE" | "IGNORE" => Flow::Extend,
@@ -1214,7 +1259,7 @@ fn to_flows(f: &FlowT) -> surfcore::fillet_flow::Flows {
         "AUTO_NEAR" => Flow::AutoNear,
         _ => Flow::Auto,
     };
-    Flows { start: of(&f.0), interior: of(&f.1), end: of(&f.2), range: (f.3, f.4), own_start: f.5, held: f.0.ends_with("_HELD") || f.2.ends_with("_HELD") }
+    Flows { start: of(start), interior: of(&f.1), end: of(end), range: (f.3, f.4), own_start: f.5, held: start.ends_with("_HELD") || end.ends_with("_HELD"), steep }
 }
 
 /// What the fillets since the last call did with Flow Control's Edge Align and Connect Ends: (the start was laid square, the end was, how far a line
@@ -1440,12 +1485,12 @@ fn sets_options(a: Vec<SurfT>, b: Vec<SurfT>, section: &str, radius: f64, center
 /// Bridge fillet: circular, tangent to a, b and c; returns (fillet, contacts on a, contacts on c, r min, r max).
 #[pyfunction]
 #[allow(clippy::type_complexity)]
-#[pyo3(signature = (a, b, c, side_a, side_b, side_c, tol = 0.0, du=5, dv=5, max_spans=24, within=None))]
+#[pyo3(signature = (a, b, c, side_a, side_b, side_c, tol = 0.0, du=5, dv=5, max_spans=24, within=None, extend=None))]
 #[allow(clippy::too_many_arguments)]
 fn surface_fillet_bridge(a: SurfT, b: SurfT, c: SurfT, side_a: f64, side_b: f64, side_c: f64, tol: f64, du: usize, dv: usize, max_spans: usize,
-                         within: Option<f64>) -> PyResult<(SurfT, Vec<(f64, f64)>, Vec<(f64, f64)>, f64, f64)> {
+                         within: Option<f64>, extend: Option<[bool; 2]>) -> PyResult<(SurfT, Vec<(f64, f64)>, Vec<(f64, f64)>, f64, f64)> {
     let (a, b, c) = (to_surface(a)?, to_surface(b)?, to_surface(c)?);
-    let (s, ua, uc, r0, r1) = surfcore::build::within(within, || surfcore::build::fillet_bridge_explicit(&a, &b, &c, side_a, side_b, side_c, tol, du, dv, max_spans)).map_err(err)?;
+    let (s, ua, uc, r0, r1) = surfcore::build::within(within, || surfcore::build::fillet_bridge_ends(&a, &b, &c, side_a, side_b, side_c, tol, du, dv, max_spans, extend)).map_err(err)?;
     Ok((from_surface(&s), ua, uc, r0, r1))
 }
 
@@ -1607,6 +1652,7 @@ fn surfcore_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(surface_rebuild, m)?)?;
     m.add_function(wrap_pyfunction!(surface_to_bezier, m)?)?;
     m.add_function(wrap_pyfunction!(surface_closest, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_closest_each, m)?)?;
     m.add_function(wrap_pyfunction!(surface_ray_many, m)?)?;
     m.add_function(wrap_pyfunction!(surface_ray_each, m)?)?;
     m.add_function(wrap_pyfunction!(surface_fillet_variable_stations, m)?)?;
@@ -1650,6 +1696,7 @@ fn surfcore_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(display_scale, m)?)?;
     m.add_function(wrap_pyfunction!(face_steps, m)?)?;
     m.add_function(wrap_pyfunction!(surface_derivs, m)?)?;
+    m.add_function(wrap_pyfunction!(surface_frames_each, m)?)?;
     m.add_function(wrap_pyfunction!(face_contacts, m)?)?;
     m.add_function(wrap_pyfunction!(ellipse_periodic, m)?)?;
     m.add_function(wrap_pyfunction!(circle_open, m)?)?;
@@ -1663,6 +1710,7 @@ fn surfcore_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(curve_polyline, m)?)?;
     m.add_function(wrap_pyfunction!(curve_closest, m)?)?;
     m.add_function(wrap_pyfunction!(curve_eval, m)?)?;
+    m.add_function(wrap_pyfunction!(curve_eval_each, m)?)?;
     m.add_function(wrap_pyfunction!(write_iges, m)?)?;
     m.add_function(wrap_pyfunction!(bezier_surface, m)?)?;
     m.add_function(wrap_pyfunction!(tessellate, m)?)?;

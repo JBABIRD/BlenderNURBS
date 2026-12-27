@@ -195,7 +195,7 @@ def carried(spec, own=None):
     at = [i for i, g in enumerate(geo) if g is not None]
     points = lambda g: 2 if len(g) == 4 else 6              # (a curve's or a surface's tuple)
     P = np.concatenate([np.asarray(geo[i][points(geo[i])], dtype=np.float64).reshape(-1, 3) for i in at]) if at else np.zeros((0, 3))
-    key = json.dumps([[spec.get(k) for k in OPTIONS], len(obs), [[names.index(n), e] for n, e in spec.get("edges") or () if n in spec["feature"]],
+    key = json.dumps([[spec.get(k) for k in (*OPTIONS, "tip")], len(obs), [[names.index(n), e] for n, e in spec.get("edges") or () if n in spec["feature"]],
                       bpy.context.scene.unit_settings.scale_length,
                       [np.round(t, 4).tolist() if a is not None and b is not None and (t := _turn(a, b)) is not None else None for a, b in zip(refs[::2], refs[1::2])],
                       [[g and [x for j, x in enumerate(g) if j != points(g)], o is not None and _loops(o)] for g, o in zip(geo, [*obs, *refs])]])
@@ -210,7 +210,13 @@ def carried(spec, own=None):
     from .units import mm_per_unit
     field, said = field_of(spec)
     parts = [fm.Part(_kind(o), _world(o), _loops(o), o.name) for o in obs]
-    numbers = fm.carry(parts, field, max(spec["tolerance"], 1e-9 * field.size), spec["max_degree"], spec["keep_structure"], 0.02 / mm_per_unit())
+    tol = max(spec["tolerance"], 1e-9 * field.size)
+    past = [p for p in parts if fm.past_point(p, field)] if spec.get("tip") and not spec["keep_structure"] else []
+    field.kinked = field.kinked or bool(past)
+    numbers = fm.carry(parts, field, tol, spec["max_degree"], spec["keep_structure"], 0.02 / mm_per_unit())
+    for p in past:
+        if not p.fine(tol):
+            raise ValueError(f"{p.name} reaches beyond the point the reference comes together in: there is no shape to follow there")
     _kept.update(key=key, points=P, names=names, value=(parts, numbers, said))
     return {p.name: p for p in parts}, numbers, said
 
@@ -357,6 +363,7 @@ class SURFCORE_OT_fdesign(_Move, bpy.types.Operator):
     def spec(self, names=None):
         s = {n: getattr(self, n) for n in OPTIONS}
         s["pairs"], s["edges"] = json.loads(self.pairs or "[]"), json.loads(self.fixed or "[]")
+        s["tip"] = True                                     # (since 2026-12-27: `past_point`)
         used = {n for p in s["pairs"] for n in p}
         s["feature"] = [n for n in (json.loads(self.objects or "[]") if names is None else names) if n not in used]
         return s

@@ -492,10 +492,22 @@ class Tree:
         return (None,) * 4 if i < 0 else (Vector(np.array(o, float) + t * d), Vector(self.N[i]), int(i), float(t))
 
 
-def border_triangles(P):
-    """Triangles between a closed border's points with the least area."""
+def border_triangles(P, taken=None):
+    """Triangles between a closed border's points with the least area; `taken` (k, 2): pairs of them that must not be joined across it (no
+    triangles when there is no other way)."""
     from . import sc
-    return np.frombuffer(sc.mesh_border_triangles(np.ascontiguousarray(P, np.float64).tobytes()), np.uint32).reshape(-1, 3)
+    no = np.zeros((0, 2)) if taken is None else taken
+    return np.frombuffer(sc.mesh_border_triangles(np.ascontiguousarray(P, np.float64).tobytes(), np.ascontiguousarray(no, np.uint32).tobytes()),
+                         np.uint32).reshape(-1, 3)
+
+
+def sparse_least_squares(row, col, value, n, B):
+    """Least squares |A x - B| for a sparse A (numbers at the same place add up) that joins neighbours of a mesh; B (rows, d); x (n, d).
+    (Blender's numpy multiplies large matrices without a library: a dense A of 2200 columns took 80 seconds.)"""
+    from . import sc
+    out = sc.sparse_least_squares(np.ascontiguousarray(row, np.uint32).tobytes(), np.ascontiguousarray(col, np.uint32).tobytes(),
+                                  np.ascontiguousarray(value, np.float64).tobytes(), len(B), int(n), np.ascontiguousarray(B, np.float64).tobytes())
+    return np.frombuffer(out, np.float64).reshape(n, -1)
 
 
 def cloud_triangles(P, max_edge=0.0):

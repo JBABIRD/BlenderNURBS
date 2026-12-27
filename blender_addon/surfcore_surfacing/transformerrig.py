@@ -54,6 +54,7 @@ import functools
 import json
 import sys
 
+from . import dense
 from .nametable import in_scene
 from .tips import tip
 import bpy
@@ -1048,7 +1049,7 @@ def _plain_surface(sc, T, fn):
     X = np.array(sc.surface_eval(T, [(float(a), float(b)) for a in u for b in v])[0], dtype=float)
     Y = fn(X).reshape(len(u), len(v), 3)
     Pu, Pv = np.linalg.pinv(basis_matrix(T[2], T[0], u)), np.linalg.pinv(basis_matrix(T[3], T[1], v))
-    return np.einsum("ia,abk,jb->ijk", Pu, Y, Pv).reshape(-1, 3)
+    return dense.grid(Pu, Pv, Y).reshape(-1, 3)
 
 
 def adaptive_fit(sc, kind, T, fn, tol, keep=None, rounds=12):
@@ -1198,7 +1199,7 @@ def alias_surface(sc, T, fn, stay=None):
         Bu, Bv = basis_matrix(Ku, du, params(Ku, du, 11)), basis_matrix(Kv, dv, params(Kv, dv, 11))
         border = C.copy()
         border[1:-1, 1:-1] = 0
-        G = at(np.einsum("ai,bj,ijk->abk", Bu, Bv, P)) - np.einsum("ai,bj,ijk->abk", Bu, Bv, border)
+        G = at(dense.grid(Bu, Bv, P)) - dense.grid(Bu, Bv, border)
         Mu, Mv = Bu[:, 1:-1], Bv[:, 1:-1]
         X = _solve_symmetric(Mu.T @ Mu, np.einsum("ai,abk->ibk", Mu, G).reshape(Mu.shape[1], -1)).reshape(Mu.shape[1], -1, 3)
         Y = np.swapaxes(X, 0, 1)

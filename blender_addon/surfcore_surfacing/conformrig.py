@@ -202,26 +202,28 @@ class Flat:
         k = np.zeros(len(w), dtype=int)
         out = np.zeros(len(w), dtype=bool)
         a, b, c = self.T[:, 0], self.T[:, 1], self.T[:, 2]
-        cr = lambda p, q: p.real * q.imag - p.imag * q.real
-        d = cr(b - a, c - a)
+        (ax, ay), (bx, by), (cx, cy) = ((p.real.copy(), p.imag.copy()) for p in (a, b - a, c - a))
+        d = bx * cy - by * cx
         d = np.where(np.abs(d) > 1e-300, d, 1e-300)
         bar = np.zeros((len(w), 3))
-        for r in range(0, len(w), 512):
-            x = w[r:r + 512, None] - a[None]
-            s, t = cr(x, (c - a)[None]) / d, cr((b - a)[None], x) / d
+        step = max(1, 40_000 // len(a))                         # (points at a time: the numbers stay in the cache)
+        for r in range(0, len(w), step):
+            x, y = w.real[r:r + step, None] - ax, w.imag[r:r + step, None] - ay
+            s, t = (x * cy - y * cx) / d, (bx * y - by * x) / d
             lo = np.minimum(np.minimum(s, t), 1 - s - t)
             q = np.argmax(lo, axis=1)
             g = np.arange(len(q))
-            k[r:r + 512] = q
-            bar[r:r + 512] = np.stack([1 - s[g, q] - t[g, q], s[g, q], t[g, q]], 1)
-            out[r:r + 512] = lo[g, q] < -1e-9
+            k[r:r + step] = q
+            bar[r:r + step] = np.stack([1 - s[g, q] - t[g, q], s[g, q], t[g, q]], 1)
+            out[r:r + step] = lo[g, q] < -1e-9
         uv = np.einsum("pk,pkc->pc", bar, self.UV[k])
         off, far = np.zeros((len(w), 2)), np.zeros(len(w))
         if out.any():
             p, q, ua, va, ub, vb, tri = self.B
+            e = q - p
+            back, square = e.conj(), np.maximum(np.abs(e) ** 2, 1e-300)
             for i in np.nonzero(out)[0]:
-                e = q - p
-                f = np.clip(((w[i] - p) * e.conj()).real / np.maximum(np.abs(e) ** 2, 1e-300), 0.0, 1.0)
+                f = np.clip(((w[i] - p) * back).real / square, 0.0, 1.0)
                 r = int(np.argmin(np.abs(w[i] - p - f * e)))
                 uv[i] = ua[r] + f[r] * (ub[r] - ua[r]), va[r] + f[r] * (vb[r] - va[r])
                 h = w[i] - p[r] - f[r] * e[r]

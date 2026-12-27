@@ -32,6 +32,10 @@ pub struct AliasAlign {
     pub influence: f64,
     /// Position Influence 0 by the plane across the slave's edge (Alias) instead of the fraction of arc length.
     pub planes: bool,
+    /// With `planes`, what was found later on 2026-12-27 (alias_check/ALIGN_OPTIONS_2027.md, "Two curved edges"): ends that differ by less than
+    /// about 8 degrees are not turned onto each other, see `by_plane`; a slave with one span goes along the master as a cubic law says that has
+    /// the planes' parameters at 1/3 and 2/3, whatever its number of CVs, and with 4 CVs it meets the master at 0.33 and 0.67.
+    pub cubic: bool,
     /// Tangent Balance: the factors on the master's derivatives at the start along the whole edge.
     pub tangent_balance: bool,
     /// Partial: only the stretch of the master's edge beside the slave (cut by the planes at the slave's two
@@ -59,6 +63,7 @@ impl Default for AliasAlign {
             tangent_scale: 1.0,
             influence: 0.0,
             planes: false,
+            cubic: false,
             tangent_balance: false,
             partial: false,
             lock_position: false,
@@ -195,7 +200,9 @@ fn shortest_turn(a: Vec3, b: Vec3) -> Option<impl Fn(Vec3) -> Vec3> {
 /// and `rb`: the slave is moved, turned and scaled evenly until the ends of its edge lie on the master's; then the plane through the place,
 /// along the slave's direction across the edge and its normal there, cuts the master's edge. None where a plane misses the edge
 /// or the cuts do not follow each other (a strongly bent slave: Alias' surface is folded there).
-fn by_plane(m: &NurbsSurface, vm: f64, (ra, rb): (f64, f64), s: &NurbsSurface, vs: f64, ts: &[f64]) -> Option<Vec<f64>> {
+/// `cubic`: where the lines from end to end differ by less than about 8 degrees (cosine over 0.99) nothing is turned: the slave is scaled evenly
+/// until the master's end is straight above its own, and what is left at that end runs out linearly in the parameter.
+fn by_plane(m: &NurbsSurface, vm: f64, (ra, rb): (f64, f64), s: &NurbsSurface, vs: f64, ts: &[f64], cubic: bool) -> Option<Vec<f64>> {
     let (su0, su1) = s.domain_u();
     let (p0, p1, q0, q1) = (s.point(su0, vs), s.point(su1, vs), m.point(ra, vm), m.point(rb, vm));
     let scale = q0.distance(q1) / p0.distance(p1);
@@ -203,6 +210,12 @@ fn by_plane(m: &NurbsSurface, vm: f64, (ra, rb): (f64, f64), s: &NurbsSurface, v
         return None;
     }
     let turn = shortest_turn(p1 - p0, q1 - q0)?;
+    let (own, new) = (p1 - p0, q1 - q0);
+    let gentle = cubic && own.dot(new) > 0.99 * own.norm() * new.norm();
+    let (even, rest) = {
+        let k = if gentle { new.norm2() / own.dot(new) } else { scale };
+        (k, new - own * k)
+    };
     let l = ts.len() - 1;
     let mut out = Vec::with_capacity(l + 1);
     for (i, &t) in ts.iter().enumerate() {
@@ -211,8 +224,12 @@ fn by_plane(m: &NurbsSurface, vm: f64, (ra, rb): (f64, f64), s: &NurbsSurface, v
             continue;
         }
         let d = s.derivatives(t, vs, 1);
-        let q = q0 + turn(d[0][0] - p0) * scale;
-        let (e, across) = (turn(d[1][0]), turn(d[0][1]).normalized(1e-300).unwrap_or(Vec3::ZERO));
+        let (q, e, across) = if gentle {
+            (q0 + (d[0][0] - p0) * even + rest * ((t - su0) / (su1 - su0)), d[1][0] * (even * (su1 - su0)) + rest, d[0][1])
+        } else {
+            (q0 + turn(d[0][0] - p0) * scale, turn(d[1][0]), turn(d[0][1]))
+        };
+        let across = across.normalized(1e-300).unwrap_or(Vec3::ZERO);
         let n = (e - across * e.dot(across)).normalized(1e-300)?;
         let u = cut_edge(m, vm, q, n);
         if (m.point(u, vm) - q).dot(n).abs() > 1e-6 * q0.distance(q1) {
@@ -222,6 +239,27 @@ fn by_plane(m: &NurbsSurface, vm: f64, (ra, rb): (f64, f64), s: &NurbsSurface, v
     }
     let up = rb > ra;
     out.windows(2).all(|w| (w[1] > w[0]) == up && w[1] != w[0]).then_some(out)
+}
+
+/// A slave with one span (`cubic`): the places along its edge (0 to 1) and where they go on the master's edge. None: no cubic law, or one that
+/// turns back.
+fn by_cubic(m: &NurbsSurface, vm: f64, (ra, rb): (f64, f64), s: &NurbsSurface, vs: f64, n: usize) -> Option<(Vec<f64>, Vec<f64>)> {
+    let (a, b) = s.domain_u();
+    let at = |f: f64| a + (b - a) * f;
+    let u = by_plane(m, vm, (ra, rb), s, vs, &[a, at(1.0 / 3.0), at(2.0 / 3.0), b], true)?;
+    // (its Bernstein coefficients)
+    let c = [u[0], (-5.0 * u[0] + 18.0 * u[1] - 9.0 * u[2] + 2.0 * u[3]) / 6.0, (2.0 * u[0] - 9.0 * u[1] + 18.0 * u[2] - 5.0 * u[3]) / 6.0, u[3]];
+    let law = |f: f64| {
+        let g = 1.0 - f;
+        c[0] * g * g * g + c[1] * 3.0 * f * g * g + c[2] * 3.0 * f * f * g + c[3] * f * f * f
+    };
+    let up = rb > ra;
+    if !(0..200).all(|i| (law((i + 1) as f64 / 200.0) > law(i as f64 / 200.0)) == up) {
+        return None;
+    }
+    let fs: Vec<f64> = if n == 4 { vec![0.0, 0.33, 0.67, 1.0] } else { (0..n).map(|i| i as f64 / (n - 1) as f64).collect() };
+    let us = fs.iter().enumerate().map(|(i, &f)| if i == 0 { ra } else if i + 1 == n { rb } else { law(f) }).collect();
+    Some((fs.into_iter().map(at).collect(), us))
 }
 
 /// The parameter of the point of the edge v = `v` of `m` closest to `q`.
@@ -647,13 +685,14 @@ pub fn align_surface_alias(
     let mut round = 0;
     loop {
         let (pu, nu, nv) = (s.degree_u, s.count_u, s.count_v);
-        let ts = places_along(&s.knots_u, pu, nu);
+        let law = if o.planes && o.cubic && nu == pu + 1 && nu > 3 { by_cubic(&m, vm, (ra, rb), &s, vs, nu) } else { None };
+        let (ts, cuts) = law.map_or_else(|| (places_along(&s.knots_u, pu, nu), None), |x| (x.0, Some(x.1)));
         let rows: Vec<Vec<f64>> = ts.iter().map(|&t| basis_row(&s.knots_u, pu, nu, t, 0)).collect();
         let mut places = Vec::with_capacity(ts.len());
         let mut tipped = [false; 2];
         {
             let own = ArcMap::new(|u| s.derivatives(u, vs, 1)[1][0].norm(), &s.knots_u, su0, su1);
-            let cuts = if o.planes { by_plane(&m, vm, (ra, rb), &s, vs, &ts) } else { None };
+            let cuts = if o.planes { cuts.or_else(|| by_plane(&m, vm, (ra, rb), &s, vs, &ts, o.cubic)) } else { None };
             for (i, (&t, row)) in ts.iter().zip(&rows).enumerate() {
                 // where on the master's edge the slave's parameter goes
                 let f = (t - su0) / (su1 - su0);

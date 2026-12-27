@@ -7,6 +7,8 @@ numbers of spans on even knots and is fitted to F by rows and columns: the ends 
 their tangent, what is left is least squares. Where one of the two degrees is below 3 only the borders keep the tangents."""
 import numpy as np
 
+from . import dense
+
 
 def basis(d, k, t):
     """All basis functions of degree d on the full knots k at the parameters t: (len(t), number of CVs)."""
@@ -49,7 +51,7 @@ def surface_derivatives(S, u, v):
         d, k, Q = dv, kv, Q.transpose(1, 0, 2)
         for _ in range(b):
             d, k, Q = _slope(d, k, Q)
-        return np.einsum("ai,aj,jik->ak", Bu, basis(d, k, v), Q)
+        return dense.at_pairs(basis(d, k, v), Bu, Q)
     H0, Hu, Hv, Huu, Huv, Hvv = (at(a, b) for a, b in ((0, 0), (1, 0), (0, 1), (2, 0), (1, 1), (0, 2)))
     g = H0[:, 3:]
     X = H0[:, :3] / g
@@ -201,14 +203,14 @@ def convert(S, sides, du, dv, su, sv, check=33):
     o = G[0, 0].copy()                                  # near the origin: 20 m away the fit must not lose digits
     G[:mu, :mv] -= o
     A, D = _operator(du, ku, s), _operator(dv, kv, t)
-    C = np.einsum("ia,jb,abk->ijk", A, D, G)
+    C = dense.grid(A, D, G)
     if du < 3 <= dv and C.shape[0] > 2:
-        C[1:-1] = np.einsum("ia,jb,abk->ijk", A[1:-1], _operator(dv, kv, t, False), G)
+        C[1:-1] = dense.grid(A[1:-1], _operator(dv, kv, t, False), G)
     if dv < 3 <= du and C.shape[1] > 2:
-        C[:, 1:-1] = np.einsum("ia,jb,abk->ijk", _operator(du, ku, s, False), D[1:-1], G)
+        C[:, 1:-1] = dense.grid(_operator(du, ku, s, False), D[1:-1], G)
     g = np.linspace(0.0, 1.0, check)
     N, M = basis(du, ku, g), basis(dv, kv, g)
-    Y = np.einsum("ai,bj,ijk->abk", N, M, C)
+    Y = dense.grid(N, M, C)
     X = F(np.repeat(g, check), np.tile(g, check)).reshape(check, check, 3) - o
     dev = float(np.sqrt(((X - Y) ** 2).sum(axis=2).max()))
     return ((du, dv, [float(x) for x in ku], [float(x) for x in kv], C.shape[0], C.shape[1],

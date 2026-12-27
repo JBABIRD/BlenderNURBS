@@ -3,8 +3,9 @@
 
     NURBS to Mesh        the picked surfaces (trimmed) as meshes within a tolerance and an edge length, a stitched
                          shell as one mesh (meshtess.py)
-    Cloud to Mesh        point clouds to meshes (Delaunay in the cloud's best-fit plane; Alias' edge length limit,
-                         hole filling, vertex tolerance, unified normals)
+    Cloud to Mesh        point clouds to meshes (Delaunay in the cloud's best-fit plane; clouds it does not show whole, closed
+                         bodies, flanges, from every point's neighbours; Alias' edge length limit, hole filling, vertex
+                         tolerance; the triangles always face one way)
     Subdiv to Mesh       meshes with a Subdivision Surface modifier (Blender's subdivision objects) as a mesh
                          subdivided Subdivision Levels times (Alias: 3), in triangles
     Mesh Subset          moves the faces selected in Edit Mode into a mesh of their own
@@ -168,7 +169,7 @@ def stitch_borders(bm, weld, tol, parts_only=False, only=None):
                 if v is a or v is b or v in f.verts or (parts_only and of[v] == part[f]):
                     continue
                 t = (v.co - a.co).dot(d) / (ll * ll)
-                if not min(weld / ll, 0.25) < t < 1.0 - min(weld / ll, 0.25):
+                if not 1e-4 < t < 1.0 - 1e-4:        # (beside an end, but too far from it to be welded: still into the edge)
                     continue
                 q = a.co + d * t
                 dist = (v.co - q).length
@@ -195,7 +196,19 @@ def stitch_borders(bm, weld, tol, parts_only=False, only=None):
             a, t0 = nv, t
         faces.add(f)
     if faces:
-        bmesh.ops.triangulate(bm, faces=[f for f in faces if len(f.verts) > 3])
+        made = bmesh.ops.triangulate(bm, faces=[f for f in faces if len(f.verts) > 3])["faces"]
+        # a triangle whose three points lie on one straight side is flat: its long side goes the other way across
+        for _ in range(8):
+            flat = []
+            for f in made:
+                if f.is_valid:
+                    e = max(f.edges, key=lambda e: e.calc_length())
+                    if len(e.link_faces) == 2 and 2.0 * f.calc_area() <= 1e-4 * e.calc_length() ** 2:
+                        flat.append(e)
+            turned = [bmesh.utils.edge_rotate(e) for e in dict.fromkeys(flat) if e.is_valid]
+            made = [f for e in turned if e is not None and e.is_valid for f in e.link_faces]
+            if not made:
+                break
     if welds:
         bmesh.ops.weld_verts(bm, targetmap=welds)
     return len(welds) - len(best), len(best)
@@ -987,58 +1000,75 @@ def cloud_points(ob):
     return P @ M[:3, :3].T + M[:3, 3]
 
 
-def cloud_to_mesh(P, max_edge=0.0, vertex_tol=0.0, max_hole_edges=30, unify=True):
-    """Alias' Cloud to Mesh for points P (n, 3): a Delaunay triangulation in the cloud's best-fit plane; triangles
-    with an edge longer than max_edge go (0: none), holes of up to max_hole_edges border edges are filled, points
-    closer than vertex_tol are merged, the normals are made consistent. Returns (bmesh, folded share): the share
-    of the area nearly edge-on to the plane tells a cloud that folds over itself seen from it."""
-    from mathutils import Vector
+def _outline(P, T, N, flat):
+    """Mask of the triangles that stay when those go that only close the bays of the outline: from the outline inwards, triangles whose longest
+    side lies on it and that stand up from the surface there by 30 degrees or more, and those in the mask `flat`."""
+    from . import meshcore as mc
+    area = 0.5 * np.linalg.norm(np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]]), axis=1)
+    side = np.stack([np.linalg.norm(P[T[:, i]] - P[T[:, (i + 1) % 3]], axis=1) for i in range(3)], axis=1)
+    longest = np.argmax(side, axis=1)
+    # the surface's normal at the points: long thin triangles hardly count
+    well = N * (area / np.maximum(side.max(axis=1), 1e-300) ** 2)[:, None]
+    at = np.stack([np.bincount(T.ravel(), np.repeat(well[:, i], 3), len(P)) for i in range(3)], axis=1)
+    at = at[T].sum(axis=1)
+    at /= np.maximum(np.linalg.norm(at, axis=1), 1e-300)[:, None]
+    stands = (N * at).sum(axis=1) < 0.87
+    _e, inv, count, sides = mc.half_edges(T)
+    keep, m = np.ones(len(T), bool), len(T)
+    inv = inv.reshape(3, m).T
+    rim = count == 1                                 # the sides of the outline
+    for _ in range(200):
+        on = rim[inv]
+        go = keep & (flat & on.any(axis=1) | stands & on[np.arange(m), longest])
+        if not go.any():
+            break
+        keep &= ~go
+        rim[inv[go]] = True
+    for _ in range(10):                              # where the outline would touch itself at a point its triangles stay
+        inner = np.bincount(inv[keep].ravel(), minlength=len(count)) == 2
+        ends = np.bincount(T[keep].ravel(), minlength=len(P)) - np.bincount(sides[inner].ravel(), minlength=len(P))
+        back = ~keep & ~flat & (ends > 1)[T].any(axis=1)
+        if not back.any():
+            break
+        keep |= back
+    return keep
+
+
+def cloud_to_mesh(P):
+    """The Delaunay triangulation of the points P (n, 3) seen square to their best-fit plane: (triangles, share of the points and of the
+    area that this view does not show, share of the area that stands steeply in it, a scan's noise too). Along its outline triangles
+    that stand up from the ones beside them go: they only close the outline's bays. A share of some per cent tells a cloud that folds over itself or stands on edge somewhere, seen from the plane."""
     from mathutils.geometry import delaunay_2d_cdt
-    P = np.asarray(P, dtype=np.float64)
-    if len(P) < 3:
-        raise ValueError("a cloud needs at least 3 points")
+    from . import meshcore as mc
     c = P.mean(axis=0)
-    _u, s, vt = np.linalg.svd(P - c, full_matrices=False)
-    if s[1] <= 1e-12 * max(s[0], 1e-300):
+    Q = P - c
+    _u, s, vt = np.linalg.svd(Q if len(Q) < 20000 else Q[::len(Q) // 10000], full_matrices=False)
+    if s[1] <= 1e-6 * max(s[0], 1e-300):
         raise ValueError("the points lie on a line")
-    ex, ey, nz = vt[0], vt[1], vt[2]
-    Q = (P - c) @ np.stack([ex, ey]).T
-    size = float(np.ptp(Q, axis=0).max()) or 1.0
-    vs, _es, fs, orig, _oe, _of = delaunay_2d_cdt([Vector(q) for q in Q], [], [], 0, 1e-9 * size)
-    idx = [o[0] if o else -1 for o in orig]
-    bm = bmesh.new()
-    bv = [bm.verts.new(P[i]) if i >= 0 else bm.verts.new((*(c + v[0] * ex + v[1] * ey),)) for i, v in zip(idx, vs)]
-    for f in fs:
-        if len(f) < 3:
-            continue
-        pts = P[[idx[i] for i in f]] if all(idx[i] >= 0 for i in f) else None
-        if pts is not None and max_edge > 0.0:
-            if np.linalg.norm(pts - np.roll(pts, 1, axis=0), axis=1).max() > max_edge:
-                continue
-        try:
-            bm.faces.new([bv[i] for i in f])
-        except ValueError:
-            pass
-    # triangles standing nearly edge-on to the plane (over 84 deg) come from the projection, e.g. slivers along a
-    # border whose points are almost in a line seen from the plane: they go
-    nzv = Vector(nz)
-    bm.normal_update()
-    edge_on = [f for f in bm.faces if abs(f.normal.dot(nzv)) < 0.1]
-    folded = sum(f.calc_area() for f in edge_on) / (sum(f.calc_area() for f in bm.faces) or 1.0)
-    if edge_on:
-        bmesh.ops.delete(bm, geom=edge_on, context='FACES_ONLY')
-    loose = [v for v in bm.verts if not v.link_faces]
-    if loose:
-        bmesh.ops.delete(bm, geom=loose, context='VERTS')
-    if vertex_tol > 0.0:
-        bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=vertex_tol)
-        bmesh.ops.dissolve_degenerate(bm, edges=bm.edges, dist=vertex_tol)
-    if max_hole_edges > 2:
-        bmesh.ops.holes_fill(bm, edges=[e for e in bm.edges if e.is_boundary], sides=max_hole_edges)
-        bmesh.ops.triangulate(bm, faces=[f for f in bm.faces if len(f.verts) > 3])
-    if unify and bm.faces:
-        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
-    return bm, folded
+    n = vt[2] * (1.0 if vt[2][np.argmax(np.abs(vt[2]))] > 0.0 else -1.0)         # (facing up, or along the axis nearest to its normal)
+    X = Q @ np.stack([vt[0], np.cross(n, vt[0])]).T
+    X /= float(np.ptp(X, axis=0).max()) or 1.0
+    _v, _e, fs, orig, _oe, _of = delaunay_2d_cdt(X.tolist(), [], [], 0, 1e-9)
+    idx = np.array([o[0] if o else -1 for o in orig])
+    T = idx[np.array([f for f in fs if len(f) == 3], np.int64).reshape(-1, 3)]
+    T = T[(T >= 0).all(axis=1)]
+    twins = [i for o in orig if len(o) > 1 for i in o[1:] if ((P[i] - P[o[0]]) ** 2).sum() > (1e-6 * s[0]) ** 2]       # (one above the other)
+    if not len(T):
+        raise ValueError("the points lie on a line")
+    m = np.cross(X[T[:, 1]] - X[T[:, 0]], X[T[:, 2]] - X[T[:, 0]]) < 0.0
+    T[m] = T[m][:, [0, 2, 1]]
+    N = mc.normals(P, T)
+    flat = N @ n < 0.1
+    keep = _outline(P, T, N, flat)
+    # what stands steeply to the plane by more than a scan's noise: a flange, the way to a second layer behind the first
+    area = 0.5 * np.linalg.norm(np.cross(P[T[:, 1]] - P[T[:, 0]], P[T[:, 2]] - P[T[:, 0]]), axis=1)
+    high = np.ptp((Q @ n)[T], axis=1) > 0.8 * float(np.median(np.linalg.norm(P[T] - P[np.roll(T, 1, axis=1)], axis=2)))
+    steep, total = keep & (N @ n < 0.35), max(float(area[keep].sum()), 1e-300)
+    share, rough = float(area[steep & high].sum()) / total, float(area[steep].sum()) / total
+    used = np.zeros(len(P), bool)
+    used[T[keep].ravel()] = True
+    lost = int((~used[idx[idx >= 0]]).sum()) + len(twins)
+    return T[keep], max(lost / len(P), share), rough
 
 
 def cloud_spacing(P):
@@ -1088,58 +1118,84 @@ def cloud_groups(P, tol):
     return sorted(parts, key=len, reverse=True)
 
 
-def cloud_mesh(P, max_edge=0.0, vertex_tol=0.0, grouping=0.0, max_hole_edges=30, unify=True):
+def cloud_mesh(P, max_edge=0.0, vertex_tol=0.0, grouping=0.0, max_hole_edges=30):
     """Cloud to Mesh for a cloud of any shape: (points, triangles, notes). A cloud that does not fold seen from its best-fit
     plane is triangulated there (`cloud_to_mesh`), any other (a closed object) from the neighbours of every point
     (`meshcore.cloud_triangles`)."""
     from . import meshcore as mc, meshholes as mh
-    P = np.asarray(P, float)
+    P = np.asarray(P, float).reshape(-1, 3)
+    notes = []
+    good = np.isfinite(P).all(axis=1)
+    if not good.all():
+        notes.append(f"{int((~good).sum())} points without a position left out")
+        P = P[good]
     if vertex_tol > 0.0 and len(P):                 # points closer than the tolerance become one
+        me = bpy.data.meshes.new("cloud")
+        me.vertices.add(len(P))
+        me.vertices.foreach_set("co", (P - P[0]).astype(np.float32).ravel())
         bm = bmesh.new()
-        for p in P:
-            bm.verts.new(p)
+        bm.from_mesh(me)
+        bpy.data.meshes.remove(me)
         bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=vertex_tol)
-        P = np.array([v.co[:] for v in bm.verts], float).reshape(-1, 3)
+        P = P[0] + np.array([v.co[:] for v in bm.verts], float).reshape(-1, 3)
         bm.free()
+    elif len(P):                                    # several at one place are one vertex
+        P = P[np.sort(np.unique(P, axis=0, return_index=True)[1])]
     groups = [np.arange(len(P))]
     if grouping > 0.0 and len(P):
         groups = cloud_groups(P, grouping)
-    Vs, Ts, notes, n, few = [], [], [], 0, 0
+    Vs, Ts, n, few, gaps, parts, rough = [], [], 0, 0, 0, 0, 0.0
     for g in groups:
-        Q = P[g]
-        if len(Q) < 3:
-            few += len(Q)
-            continue
+        V = P[g]
         try:
-            bm, folded = cloud_to_mesh(Q, max_edge, vertex_tol, max_hole_edges, unify)
+            T, hidden, steep = cloud_to_mesh(V) if len(V) > 2 else (np.zeros((0, 3), np.int64), 0.0, 0.0)
         except ValueError:
-            few += len(Q)
+            T, hidden, steep = np.zeros((0, 3), np.int64), 0.0, 0.0
+        if hidden > 0.01:
+            T, steep = mc.cloud_triangles(V, max_edge), 0.0
+        elif max_edge > 0.0 and len(T):
+            T = T[np.max([np.linalg.norm(V[T[:, i]] - V[T[:, i - 1]], axis=1) for i in range(3)], axis=0) <= max_edge]
+        if max_hole_edges > 2 and len(T) and (hidden > 0.01 or max_edge > 0.0):
+            T = np.concatenate([T, mh.fill(V, T, most=max_hole_edges, taut=True, plate=False)[1].reshape(-1, 3)])
+        if hidden > 0.01 and len(T):
+            T = _outwards(V, T[_outline(V, T, mc.normals(V, T), np.zeros(len(T), bool))])
+            gaps += sum(not b.outer for b in mh.borders(V, T, True))
+            parts += int(mc.components(T).max())
+        used = np.zeros(len(V), bool)
+        used[T.ravel()] = True
+        few += int((~used).sum())
+        if not len(T):
             continue
-        if folded <= 0.02:
-            V = np.array([v.co[:] for v in bm.verts]).reshape(-1, 3)
-            bm.verts.index_update()
-            T = np.array([[v.index for v in f.verts] for f in bm.faces], np.int64).reshape(-1, 3)
-            bm.free()
-        else:
-            bm.free()
-            V = Q
-            T = mc.cloud_triangles(V, max_edge)
-            if max_hole_edges > 2 and len(T):
-                T = np.concatenate([T, mh.fill(V, T, most=max_hole_edges, taut=True, plate=False)[1].reshape(-1, 3)])
-            used = np.zeros(len(V), bool)
-            used[T.ravel()] = True
-            V, T = V[used], (np.cumsum(used) - 1)[T]
-        Vs.append(V)
-        Ts.append(T + n)
-        n += len(V)
+        rough = max(rough, steep)
+        Vs.append(V[used])
+        Ts.append((np.cumsum(used) - 1)[T] + n)
+        n += len(Vs[-1])
     if len(groups) > 1:
         notes.append(f"{len(Vs)} clouds")
     if few:
         notes.append(f"{few} single points left out")
+    if parts:
+        notes.append(f"in {parts + len(Vs)} parts that do not hang together (points too far apart for the shape there)")
+    if rough > 0.1:
+        notes.append(f"{100 * rough:.0f} % of its area jumps up and down: noise, or two layers closer to each other than the points in them")
+    if gaps:
+        notes.append(f"{gaps} holes of more than {max_hole_edges} edges left open" if max_hole_edges > 2 else f"{gaps} holes left open")
     if not Vs:
         raise ValueError("fewer than 3 points, or all on a line" if grouping <= 0.0 else
                          "no three points are within the Grouping Tolerance")
     return np.concatenate(Vs), np.concatenate(Ts), notes
+
+
+def _outwards(V, T):
+    """Every closed part of a mesh turned so that its triangles face outwards."""
+    from . import meshcore as mc
+    part = mc.components(T)
+    _e, inv, count, _u = mc.half_edges(T)
+    open_ = np.zeros(int(part.max()) + 1, bool)
+    open_[np.tile(part, 3)[count[inv] != 2]] = True
+    X = V[T] - V.mean(axis=0)
+    turn = (np.bincount(part, (X[:, 0] * np.cross(X[:, 1], X[:, 2])).sum(axis=1)) < 0.0) & ~open_
+    return np.where(turn[part][:, None], T[:, [0, 2, 1]], T)
 
 
 class SURFCORE_OT_cloud_to_mesh(bpy.types.Operator):
@@ -1163,8 +1219,6 @@ class SURFCORE_OT_cloud_to_mesh(bpy.types.Operator):
                                    description="Longest triangle edge when Limit Edge Length is on (Alias 5 mm)")
     max_hole_edges: IntProperty(name="Max Hole Edges", default=30, min=0, max=100000,
                                 description="Holes with up to this many border edges are filled (Alias 30)")
-    unify_normals: BoolProperty(name="Unify Normals", default=True,
-                                description="All triangles face the same side (Alias default on)")
 
     @classmethod
     def poll(cls, context):
@@ -1188,14 +1242,13 @@ class SURFCORE_OT_cloud_to_mesh(bpy.types.Operator):
                     notes.append(f"{cl.name}: points {float(np.median(d)) * k:.3g} mm apart")
             try:
                 V, T, say = cloud_mesh(P, self.max_edge_length if self.limit_edge_length else 0.0, self.vertex_tolerance,
-                                       self.grouping_tolerance if self.use_grouping else 0.0, self.max_hole_edges,
-                                       self.unify_normals)
+                                       self.grouping_tolerance if self.use_grouping else 0.0, self.max_hole_edges)
             except ValueError as e:
                 notes.append(f"{cl.name}: {e}")
                 continue
             me = bpy.data.meshes.new(cl.name + " mesh")
-            me.from_pydata(V.tolist(), [], T.tolist())
-            me.update()
+            from .meshcore import fill_mesh
+            fill_mesh(me, V, T)
             ob = bpy.data.objects.new(cl.name + " mesh", me)
             for col in cl.users_collection:
                 col.objects.link(ob)
@@ -1210,7 +1263,8 @@ class SURFCORE_OT_cloud_to_mesh(bpy.types.Operator):
             o.select_set(True)
         context.view_layer.objects.active = made[-1]
         self.estimate = False
-        self.report({'INFO'}, "Cloud to Mesh: " + "; ".join(notes))
+        self.report({'WARNING'} if any(w in x for x in notes for w in ("jumps up", "hang together", "without a position")) or len(made) < len(clouds)
+                    else {'INFO'}, "Cloud to Mesh: " + "; ".join(notes))
         return {'FINISHED'}
 
 
@@ -1660,14 +1714,17 @@ def _select_made(context, made):
 
 
 
-def border_edge_near(bm, p):
-    """The border edge (one face) of the bmesh closest to point p (object space), or None."""
+def border_edge_near(bm, p, L=None):
+    """The border edge (one face) of the bmesh closest to point p (object space), or None; distances as the matrix L (3 x 3) makes them."""
+    from mathutils import Matrix
     from mathutils.geometry import intersect_point_line
+    L = L or Matrix.Identity(3)
+    p = L @ p
     best = None
     for e in bm.edges:
         if not e.is_boundary or not e.link_faces:
             continue
-        a, b = e.verts[0].co, e.verts[1].co
+        a, b = L @ e.verts[0].co, L @ e.verts[1].co
         q, t = intersect_point_line(p, a, b)
         q = a if t <= 0.0 else b if t >= 1.0 else q
         d = (q - p).length
@@ -1682,11 +1739,11 @@ def _loop_dir(e):
     return lp.vert, lp.link_loop_next.vert
 
 
-def bridge_edges(bm, e1, e2):
+def bridge_edges(bm, e1, e2, L=None):
     """Alias' Mesh Bridge (2027.1, alias_check/MESH_TOOLS_2027.md): border edges e1 and e2 joined by rows of two triangles (one
     triangle when they share a vertex), as many rows as the mean length of the edges fits into the distance of their middles, new
-    vertices evenly on the two straight sides; wound like e1's face, every row cut from start to start of its two edges. Returns
-    the new faces; ValueError when the edges cannot be bridged."""
+    vertices evenly on the two straight sides; wound like e1's face, every row cut from start to start of its two edges. Lengths as
+    the matrix L (3 x 3, the object's scale) makes them. Returns the new faces; ValueError when the edges cannot be bridged."""
     if e1 is e2:
         raise ValueError("pick two different border edges")
     if not (e1.is_boundary and e2.is_boundary):
@@ -1699,10 +1756,15 @@ def bridge_edges(bm, e1, e2):
         other = b0 if b1 is v else b1
         tris = [(a1, a0, other)]
     else:
-        if (a0.co - b1.co).length + (a1.co - b0.co).length > (a0.co - b0.co).length + (a1.co - b1.co).length:
+        from mathutils import Matrix
+        L = L or Matrix.Identity(3)
+
+        def long(d):
+            return (L @ d).length
+        if long(a0.co - b1.co) + long(a1.co - b0.co) > long(a0.co - b0.co) + long(a1.co - b1.co):
             b0, b1 = b1, b0                     # the other side runs the other way (normals not unified): no twist
-        far = ((a0.co + a1.co - b0.co - b1.co) / 2).length
-        size = ((a0.co - a1.co).length + (b0.co - b1.co).length) / 2
+        far = long((a0.co + a1.co - b0.co - b1.co) / 2)
+        size = (long(a0.co - a1.co) + long(b0.co - b1.co)) / 2
         rows = min(10000, max(1, int(far / size + 1e-4))) if size > 0.0 else 1
         one, two = [[p, *(bm.verts.new(p.co.lerp(q.co, r / rows)) for r in range(1, rows)), q] for p, q in ((a1, b0), (a0, b1))]
         tris = [t for r in range(rows) for t in ((one[r], two[r], two[r + 1]), (one[r], two[r + 1], one[r + 1]))]
@@ -1718,15 +1780,15 @@ def bridge_edges(bm, e1, e2):
 def mesh_bridge(ob, p1, p2):
     """Bridge the border edges of mesh object `ob` nearest the world points p1 and p2; returns the faces added."""
     from mathutils import Vector
-    Mi = ob.matrix_world.inverted()
+    Mi, L = ob.matrix_world.inverted(), ob.matrix_world.to_3x3()
     bm = bmesh.new()
     bm.from_mesh(ob.data)
     try:
-        e1 = border_edge_near(bm, Mi @ Vector(p1))
-        e2 = border_edge_near(bm, Mi @ Vector(p2))
+        e1 = border_edge_near(bm, Mi @ Vector(p1), L)
+        e2 = border_edge_near(bm, Mi @ Vector(p2), L)
         if e1 is None or e2 is None:
             raise ValueError(f"{ob.name} has no open border")
-        n = len(bridge_edges(bm, e1, e2))
+        n = len(bridge_edges(bm, e1, e2, L))
         bm.to_mesh(ob.data)
     finally:
         bm.free()
@@ -2054,6 +2116,8 @@ class SURFCORE_OT_mesh_offset(_MeshOp, bpy.types.Operator):
             V, T, _F = mc.arrays(ob)
             if not len(T):
                 continue
+            if self.output == "SOLID":               # (where borders only touch at a vertex each gets its own walls)
+                V, T, _old = _part_touching(V, T)
             W = V - self.distance * edge_normals(V, T)
             if self.output == "SOLID":
                 n = len(V)
@@ -2104,12 +2168,18 @@ class SURFCORE_OT_mesh_stitch(_MeshOp, bpy.types.Operator):
             ms = ms[:1]
         elif self.which == "CLICK" and meshselect.start_in_view(bpy.ops.surfcore.mesh_stitch_click, tolerance=self.tolerance):
             return {'FINISHED'}
-        total = added = 0
+        total = added = over = 0
+
+        def stitch(bm, tol):
+            many = sum(len(e.link_faces) > 2 for e in bm.edges)
+            return (*stitch_borders(bm, tol, tol, only=only), sum(len(e.link_faces) > 2 for e in bm.edges) - many)
         for ob in ms:
-            w, n = _in_world(ob, self.tolerance, lambda bm, tol: stitch_borders(bm, tol, tol, only=only))
+            w, n, m = _in_world(ob, self.tolerance, stitch)
             total += w
             added += n
-        self.report({'INFO'}, f"Mesh Stitch: {total} vertices welded, {added} put into a border edge opposite")
+            over += max(m, 0)
+        self.report({'WARNING'} if over else {'INFO'}, f"Mesh Stitch: {total} vertices welded, {added} put into a border edge opposite"
+                    + (f"; {over} edges have more than two triangles now: the Tolerance is too large for these triangles (Undo, or Mesh Repair)" if over else ""))
         return {'FINISHED'}
 
 
@@ -2611,13 +2681,17 @@ class SURFCORE_OT_mesh_cut(bpy.types.Operator):
             self.report({'WARNING'}, "Mesh Cut: the picked mesh has no faces")
             return {'CANCELLED'}
         lines = [curve_points(world(c)) for c in cs]
-        out, bad, split = [], 0, []
+        out, bad, split, cut = [], 0, [], 0
         for m in ms:
             n0, n1, ne, missed = mesh_cut(m, lines)
             bad += missed
+            cut += ne
             out.append(f"{m.name}: {n0} -> {n1} components")
             if n1 > 1:
                 split.append(m.name)
+        if not cut:
+            self.report({'WARNING'}, "Mesh Cut: nothing cut: the picked curves do not run across the mesh")
+            return {'FINISHED'}
         # Alias 2027.1: the curves on the mesh are used up (deleted with their group); nothing stays picked
         _delete_curves(cs)
         for o in context.selected_objects:

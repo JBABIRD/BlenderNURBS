@@ -1177,6 +1177,12 @@ fn end_plane_normal(pa: Vec3, pb: Vec3, ea: Vec3, eb: Vec3) -> Option<Vec3> {
 /// Cut a fillet built on extended inputs to the original surfaces `a` (at u0) and `b` (at u1).
 #[allow(clippy::type_complexity)]
 fn fillet_to_edges(f: &NurbsSurface, a: &NurbsSurface, b: &NurbsSurface, tol: f64, min_spans: usize) -> Option<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>)> {
+    fillet_cut(f, a, b, tol, min_spans, None)
+}
+
+/// [`fillet_to_edges`]; `square`: both ends given instead, the same place (0 .. 1 along the fillet) in every row.
+#[allow(clippy::type_complexity)]
+fn fillet_cut(f: &NurbsSurface, a: &NurbsSurface, b: &NurbsSurface, tol: f64, min_spans: usize, square: Option<(f64, f64)>) -> Option<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>)> {
     let (u0, u1) = f.domain_u();
     let (v0, v1) = f.domain_v();
     let at = |u: f64, t: f64| f.point(u, v0 + (v1 - v0) * t);
@@ -1260,7 +1266,11 @@ fn fillet_to_edges(f: &NurbsSurface, a: &NurbsSurface, b: &NurbsSurface, tol: f6
     // a ring (round a pipe) that lies on both surfaces all the way has no ends to cut
     let ring = [ta0, tb0, 1.0 - ta1, 1.0 - tb1].iter().all(|&x| x == 0.0)
         && [u0, 0.5 * (u0 + u1), u1].iter().all(|&u| at(u, 0.0).distance(at(u, 1.0)) < 1e-6 * at(u, 0.0).distance(at(u, 0.5)));
-    let (starts, stops) = if ring { (vec![0.0; rows], vec![1.0; rows]) } else { (ends(ta0, tb0), ends(ta1, tb1)) };
+    let (starts, stops) = match square {
+        _ if ring => (vec![0.0; rows], vec![1.0; rows]),
+        Some((t0, t1)) => (vec![t0; rows], vec![t1; rows]),
+        None => (ends(ta0, tb0), ends(ta1, tb1)),
+    };
     let mut grid = Vec::with_capacity(rows * cols);
     for i in 0..rows {
         let s = i as f64 / (rows - 1) as f64;
@@ -3062,17 +3072,39 @@ pub fn fillet_bridge(a: &NurbsSurface, b: &NurbsSurface, c: &NurbsSurface, side_
 /// section degree `dv` (`bridge_arc_degree`).
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn fillet_bridge_explicit(a: &NurbsSurface, b: &NurbsSurface, c: &NurbsSurface, side_a: f64, side_b: f64, side_c: f64, tol: f64, du: usize, dv: usize, max_spans: usize) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>, f64, f64), Error> {
-    let first = fillet_bridge_once(a, b, c, side_a, side_b, side_c, tol, du, dv, max_spans, false);
+    fillet_bridge_ends(a, b, c, side_a, side_b, side_c, tol, du, dv, max_spans, None)
+}
+
+/// `fillet_bridge_explicit` with Alias' Flow Control. `extend`: Extend (else Default) at the fillet's start and end, every end square to the
+/// fillet (alias_check/BRIDGE_FILLET_2027.md): Default ends it where the first of the three surfaces ends, Extend where the last of the two walls
+/// does. It then runs from Alias' start to its end. None (histories from before): from wall end to wall end, the middle surface not looked at.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+pub fn fillet_bridge_ends(a: &NurbsSurface, b: &NurbsSurface, c: &NurbsSurface, side_a: f64, side_b: f64, side_c: f64, tol: f64, du: usize, dv: usize, max_spans: usize, extend: Option<[bool; 2]>) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>, f64, f64), Error> {
+    let first = fillet_bridge_once(a, b, c, side_a, side_b, side_c, tol, du, dv, max_spans, false, extend);
     // (a surface with a side closed to a point cannot be carried on there: only as far as there is something, the fillet as long as that)
     let tips = first.is_err() && [a, b, c].iter().any(|s| [(true, true), (true, false), (false, true), (false, false)].iter().any(|&(u, f)| crate::iges_read::pole_side(s, u, f)));
-    let build = || fillet_bridge_once(a, b, c, side_a, side_b, side_c, tol, du, dv, max_spans, tips);
+    let build = || fillet_bridge_once(a, b, c, side_a, side_b, side_c, tol, du, dv, max_spans, tips, extend);
     let first = if tips { build().map_err(|e| first.err().unwrap_or(e))? } else { first? };
     let near = FILLET_TOL_PER_RADIUS * first.3;
     Ok(closer(first, &|f| contact_miss(&f.0, &[a], &[c], true, near), &build))
 }
 
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
-fn fillet_bridge_once(a: &NurbsSurface, b: &NurbsSurface, c: &NurbsSurface, side_a: f64, side_b: f64, side_c: f64, tol: f64, du: usize, dv: usize, max_spans: usize, tips: bool) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>, f64, f64), Error> {
+fn fillet_bridge_once(a: &NurbsSurface, b: &NurbsSurface, c: &NurbsSurface, side_a: f64, side_b: f64, side_c: f64, tol: f64, du: usize, dv: usize, max_spans: usize, tips: bool, extend: Option<[bool; 2]>) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>, f64, f64), Error> {
+    // (Extend: the surfaces made longer until the last wall's end is reached)
+    let mut grow = 2.0;
+    loop {
+        let (res, short) = fillet_bridge_run(a, b, c, side_a, side_b, side_c, tol, du, dv, max_spans, tips, extend, grow)?;
+        if !short || grow > 60.0 {
+            return Ok(res);
+        }
+        grow *= 2.0;
+    }
+}
+
+/// [`fillet_bridge_once`] on the surfaces made longer by `grow` radii; whether an end with Extend was out of reach.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+fn fillet_bridge_run(a: &NurbsSurface, b: &NurbsSurface, c: &NurbsSurface, side_a: f64, side_b: f64, side_c: f64, tol: f64, du: usize, dv: usize, max_spans: usize, tips: bool, extend: Option<[bool; 2]>, grow: f64) -> Result<((NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>, f64, f64), bool), Error> {
     // the starting radius: half the distance between a and c at the middle of b
     let (bu0, bu1) = b.domain_u();
     let (bv0, bv1) = b.domain_v();
@@ -3096,7 +3128,7 @@ fn fillet_bridge_once(a: &NurbsSurface, b: &NurbsSurface, c: &NurbsSurface, side
         }
         e
     };
-    let (ae, be, ce) = (ext(a, 2.0 * r0), ext(b, 2.0 * r0), ext(c, 2.0 * r0));
+    let (ae, be, ce) = (ext(a, grow * r0), ext(b, grow * r0), ext(c, grow * r0));
     // the centre line of a ball of that radius between a and b (a and c may be parallel, as rib walls)
     let mut ring = false;
     let centers: Vec<Vec3> = if is_closer() {
@@ -3108,7 +3140,7 @@ fn fillet_bridge_once(a: &NurbsSurface, b: &NurbsSurface, c: &NurbsSurface, side
             .ok_or_else(|| Error::Invalid("no ball fits between the surfaces (try the other sides)".into()))?;
         let mut line: Vec<Vec3> = Vec::with_capacity(spine.len());
         for p in spine.iter().map(|x| x.0) {
-            if tips {                               // (at a tip the trace takes many steps to and fro, some on the spot)
+            if tips || extend.is_some() {           // (at a tip the trace takes many steps to and fro, some on the spot; also at a border)
                 while line.len() > 1 && (p - line[line.len() - 1]).dot(line[line.len() - 1] - line[line.len() - 2]) < 0.0 {
                     line.pop();
                 }
@@ -3169,6 +3201,7 @@ fn fillet_bridge_once(a: &NurbsSurface, b: &NurbsSurface, c: &NurbsSurface, side
         found.push((tan, ball));
     }
     let real = |b: &(Vec3, f64, [Vec3; 3], Feet)| b.2.iter().all(|p| (b.0.distance(*p) - b.1).abs() <= 1e-6 * b.1);
+    let tips = tips || extend.is_some();
     if found.iter().any(|f| !f.1.as_ref().is_some_and(|b| !tips || real(b))) {
         // the three do not run beside each other all the way (the middle one ends in a point): the longest part where the ball
         // touches all of them, a ball that hangs on a border not counted
@@ -3251,8 +3284,77 @@ fn fillet_bridge_once(a: &NurbsSurface, b: &NurbsSurface, c: &NurbsSurface, side
         }
     }
     let f = best.unwrap();
-    let (g, ua, uc) = fillet_to_edges(&f, a, c, tol, 1).ok_or_else(|| Error::Invalid("bridge fillet: could not cut it to the surface edges".into()))?;
-    Ok((g, ua, uc, rmin, rmax))
+    let cut = |e: Option<(f64, f64)>| fillet_cut(&f, a, c, tol, 1, e).ok_or_else(|| Error::Invalid("bridge fillet: could not cut it to the surface edges".into()));
+    let Some(extend) = extend.filter(|_| !ring) else {
+        let (g, ua, uc) = cut(None)?;
+        return Ok(((g, ua, uc, rmin, rmax), false));
+    };
+    // Alias' start: the fillet runs along (normal of b) x (normal of a), both toward the ball
+    let ((u0, u1), (v0, v1)) = (f.domain_u(), f.domain_v());
+    let at = |u: f64, t: f64| f.point(u, v0 + (v1 - v0) * t);
+    let centre = |t: f64| {
+        let k = tm.partition_point(|&x| x < t).clamp(2, n - 2) - 2;
+        (k..k + 4).fold(Vec3::new(0.0, 0.0, 0.0), |p, i| p + moved[i] * (k..k + 4).filter(|&j| j != i).map(|j| (t - tm[j]) / (tm[i] - tm[j])).product::<f64>())
+    };
+    let on_top = |p: Vec3| { let (u, v) = project_uv(&be, p, None); be.point(u, v) };
+    let (m, tops) = (centre(0.5), on_top(centre(0.5)));
+    let backward = (m - tops).cross(m - at(u0, 0.5)).dot(at(u0, 0.51) - at(u0, 0.49)) < 0.0;
+    let extend = if backward { [extend[1], extend[0]] } else { extend };
+    let walls = |t: f64| [!outside(a, at(u0, t)), !outside(c, at(u1, t))];
+    // (the middle surface: under the ball, and under the contact on the first wall; one that does not reach to the first wall: under the ball;
+    // not even there: only the walls count. Alias builds nothing in the last two cases, "Could not build the guide rail")
+    let under = |t: f64, level: usize| (level > 1 || !outside(b, on_top(centre(t)))) && (level > 0 || !outside(b, on_top(at(u0, t))));
+    let one = |t: f64| walls(t).contains(&true);
+    // the longest run with all three
+    let steps = 480;
+    let longest = |level: usize| {
+        let flags: Vec<bool> = (0..=steps).map(|k| k as f64 / steps as f64).map(|t| walls(t) == [true; 2] && under(t, level)).collect();
+        let (mut from, mut to, mut k) = (0, 0, 0);
+        while k <= steps {
+            let stop = (k..=steps).find(|&j| !flags[j]).unwrap_or(steps + 1);
+            if stop > k + 1 && stop - 1 - k > to - from {
+                (from, to) = (k, stop - 1);
+            }
+            k = stop + 1;
+        }
+        (to > from).then_some((from, to, level))
+    };
+    let (from, to, level) = (0..3).find_map(longest)
+        .ok_or_else(|| Error::Invalid("the bridge fillet does not touch all three surfaces at one place".into()))?;
+    let all = |t: f64| walls(t) == [true; 2] && under(t, level);
+    let (from, to) = (from as f64 / steps as f64, to as f64 / steps as f64);
+    let end = |start: f64, limit: f64, far: bool| if far { crate::fillet_flow::leave(&one, start, limit) } else { crate::fillet_flow::leave(&all, start, limit) };
+    let (t0, t1) = (end(from, 0.0, extend[0]), end(to, 1.0, extend[1]));
+    let short = extend[0] && t0 == 0.0 || extend[1] && t1 == 1.0;
+    let (mut g, mut ua, mut uc) = cut(Some((t0, t1)))?;
+    if backward {
+        g = g.reversed_v();
+        ua.reverse();
+        uc.reverse();
+    }
+    // (Extend: only what lies on the wall, up to its border)
+    let on = |line: &mut Vec<(f64, f64)>, s: &NurbsSurface, u: f64| {
+        let ((p0, p1), last) = (g.domain_v(), line.len() - 1);
+        let spot = |t: f64| g.point(u, p0 + (p1 - p0) * t);
+        let foot = |t: f64| project_uv(s, spot(t), None);
+        let inside = |t: f64| { let (x, y) = foot(t); s.point(x, y).distance(spot(t)) <= tol.max(1e-6 * rmax) };
+        let share = |k: usize| k as f64 / last as f64;
+        let (Some(first), Some(end)) = ((0..=last).find(|&k| inside(share(k))), (0..=last).rev().find(|&k| inside(share(k)))) else { return };
+        let mut kept = line[first..=end].to_vec();
+        if first > 0 {
+            kept.insert(0, foot(crate::fillet_flow::leave(&inside, share(first), share(first - 1))));
+        }
+        if end < last {
+            kept.push(foot(crate::fillet_flow::leave(&inside, share(end), share(end + 1))));
+        }
+        *line = kept;
+    };
+    let (w0, w1) = g.domain_u();
+    if extend[0] || extend[1] {
+        on(&mut ua, a, w0);
+        on(&mut uc, c, w1);
+    }
+    Ok(((g, ua, uc, rmin, rmax), short))
 }
 
 /// Fit tolerance of the fillet surface, relative to the radius (0.01 for radius 10, as Alias'

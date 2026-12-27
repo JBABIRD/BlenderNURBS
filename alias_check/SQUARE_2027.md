@@ -36,9 +36,22 @@ before; with G2, Surfcore's own construction, the isoparms are lined up first an
    - **Beside a Free Boundary** its second and its third CV go, before anything else, where the G2 boundary needs them, and the Coons patch is built between the boundaries as they are then (as in 9.).
    - **A CV that two boundaries set** is the mean of both (G1 and G2 mixed as well).
    - **Inside**: as in 5., from the third row: times (1 - i / min(n - 5, 11))^3, i rows further in than the third. Beside a Free Boundary two CV rows stay as in the Coons patch.
-   - **New spans**: while the angle is over 0.1 degrees, the span with the largest angle is halved, then the one with the largest relative curvature difference, over 10 %. At how many places Alias
-     looks at the curvature is not known. Surfcore takes 20 a span: this number was chosen so that 7 of the 8 recordings without Explicit Control get Alias' knots, six of which need no new
-     span at all; it is a stand-in, not a rule. SQ6 19 gets five spans more than in Alias; with Alias' knots put in, its CVs are Alias' (0.00001).
+   - **New spans** (found 2026-12-27, history key `"rule_g2": "ALIAS2027B"`): in every span Alias looks at 12 places, 0/11, 1/11 .. 11/11, and nowhere else. First the angle: the span with the largest one over
+     0.1 degrees is halved. Else the curvature square to the boundary, a of the surface and b of the neighbour: the span with the largest |a - b| / (|a| + |b|) over 0.1 is halved. (Of the larger one of both
+     that is 18.2 %.) A change of sign between two places goes unseen. All 30 recordings without Explicit Control have Alias' knots, and every CV (0.00001).
+     Histories with `"ALIAS2027"` (until v0.483.0) look at 20 places a span and take 10 % of the larger one.
+
+   How it was found: `square_g2_spans_2027.json`. Six guesses that fitted all or nearly all of the eight older recordings had each its own pattern of knots written down beforehand (`notes/fin11_alias_wanted.md`); of set B (sign
+   changes at twelve places) exactly 0.10, 0.45, 0.55 and 0.75 got a knot, the pattern of 0/11 to 11/11 and of no other. Set A put the limit between 14.8 and 19.0 % of the larger one; 10 % of the sum was
+   the guess in between, and three more recordings (17.0, 17.8, 18.5 %) put it between 17.8 and 18.5 %. The eight older recordings, not used for it, all fit. The places change nothing on the G1 recordings.
+
+   - **Blend Type Cubic and Influence** (recorded 2026-12-27, `square_g2_more_2027.json`, built under `"ALIAS2027B"`): change nothing beside a G2 boundary, also not with G1 on another one.
+     **G0 Position** beside a G2 boundary keeps its CVs, as in 9. 14 of 14 such recordings with up to 10 new spans that Alias finishes (SQH 0, 2, 5 to 11, 14, 18 to 20, 24) are exact (0.00001);
+     nothing was fitted for them.
+   - **Where Alias gives up**: with two bent neighbours that do not agree in the corner (SQH 1, 3, 4: set A, 22FF, 2222, 12FF) Alias adds all its spans at the corners, says "maximum number of iterations" and
+     leaves inner CVs up to 63 000 mm away. Surfcore adds as many spans, keeps the CVs in place (none beyond the inputs) and says that G2 is not reached.
+   - **Open**: SQH 13 (A, G2 on 1, G0 Position on 2): the same number of spans, but Alias halves the last span each time and Surfcore first the one where both curvatures are near 0 (-0.0002 and 0.00002 per mm
+     count as 100 % apart). Alias seems to leave very small curvatures out; one recording does not say below which size. 19 mm between the CVs, all from the other knots.
 
 ## Distance to Alias' CVs (mm)
 
@@ -64,7 +77,7 @@ before; with G2, Surfcore's own construction, the isoparms are lined up first an
 | SQ6 13, 15, SQ7 0, SQ4 28, SQ6 20, SQ4 29 | G2: B 1; A 1; C 1; B 1 and 3; B 1 and 2, blends 0.3 / 0.6; B all | 6 x 6, 11 x 6, 12 x 9, 6 x 6 .. | SQ6 15: 4 x 4 of degree 3; the others not measured | 0.00001 |
 | SQ6 30 | B, 1 and 3 G1, 2 and 4 G2 | 6 x 6 | not measured | 0.00001 |
 | SQ7 13, 18, 14, 15 | A, Explicit degree 5: G2 on 1; 1 (2 x 1 spans); 1 and 2; all | 6 x 6, 7 x 6 | not measured | 0.0001, 0.00002, 0.0001, 0.0001 |
-| SQ6 19 | C, 1 and 3 G2, blends 0.3 / 0.6 | 13 x 9 | not measured | 18 x 9 CVs |
+| SQ6 19 | C, 1 and 3 G2, blends 0.3 / 0.6 | 13 x 9 | not measured | 0.00001 (18 x 9 CVs until v0.483.0) |
 
 "Before" is Surfcore's construction without the key, with Colinear as in the recording. In SQ7 9 and 10 the second CV row of the Free Boundary opposite an edge with Influence 2 is what differs. With
 Alias' knots put in, SQ6 2, 8, 10, 12 are within 0.007 mm and SQ6 7 within 0.03 mm (trial program, not the add-on).
@@ -73,15 +86,11 @@ Alias sometimes puts one more span right at a corner (0.002 to 0.004 of the edge
 
 ## Not solved, or not built
 
-- **G2 Curvature**: when Alias adds a span for the curvature (10. above). The relative difference has no limit where the curvature across the boundary changes its sign, and there Alias added spans on set A
-  (0.125 and 0.1875 for a sign change at 0.134) and none on set C (at 0.126), nor on B. Tried without success: 2 to 32 places a span, limits of 5, 10 and 20 %, an absolute limit, a floor under the
-  curvature, mean, Gaussian and principal curvatures. The rule for the CVs was found on SQ6 13, SQ7 0, SQ4 29, SQ7 14 and the ends of SQ6 19; SQ6 20, SQ7 15, SQ6 30 and the inside of SQ6 19 (Alias' knots put in) score it.
-  Searched again on 2026-12-27, not found. 232 ways to place the samples (even with and without the ends, Gauss, Chebyshev, 3 to 32 a span; 15 to 65 over the whole edge), three measures (second
-  derivative across as in 10., normal curvature square to the edge, mean curvature) and limits of 5, 10 and 20 %, chosen on SQ6 15 alone, the other seven recordings held back. Normal curvature square to
-  the edge, 10 %: 46 of 232 fit SQ6 15, 37 the other seven, 2 all eight (by chance 7 would). 20 %: 11, 110 and 8 (by chance 5). The other measures: none fits all eight. So those that fit all eight
-  (9 Gauss points a span at 10 %; 0/11 to 11/11 of a span at 15 to 30 %; others) are what so many tries give by chance, not a rule; only two of the eight recordings have a span that was added for
-  the curvature. The code keeps its 20 places a span. Fifteen to twenty small recordings would decide it: `notes/fin11_alias_wanted.md`.
-  Not recorded, so Surfcore keeps its own construction: G2 with Blend Type Cubic, with Colinear, beside a boundary at G0 Position, Explicit Control below degree 5. Mixed G1 and G2 was only recorded without inner CVs.
+- **G2 Curvature**: the rule for the CVs was found on SQ6 13, SQ7 0, SQ4 29, SQ7 14 and the ends of SQ6 19; SQ6 20, SQ7 15, SQ6 30 and the inside of SQ6 19 score it.
+  Not recorded, so Surfcore keeps its own construction: G2 with Explicit Control below degree 5.
+- **G2 with Colinear** (SQH 12, 15 to 17, 21 to 23, 25): recorded, the rule is not found, Surfcore keeps its own construction. What Alias' CVs say: the second row leaves exactly along the neighbour's own
+  direction Y (S1 = b Y), and the second derivative has no part along the edge (S2 = b^2 YY + c Y), c such that the third CV keeps its place along Y. The size b is not the one of rule 7: it also gives way
+  to the third row. A least squares guess with the weight 2/3 comes to 0.001 mm on SQH 23, but 0.03 to 0.05 mm on SQH 21, 22, 25 and 0.7 to 0.9 mm on set A, where it also adds other spans. Mixed G1 and G2 was only recorded without inner CVs.
 - **Implied Tangent / Curvature**: recorded on set C (SQ7 3, 4, 5), whose edges are not planar; not evaluated. Surfcore needs a planar edge there.
 - **Explicit Control on edges that do not fit the given knots** (SQ7 20): Alias' refitted edges are up to 2.0 mm from the ones by interpolation at the sites; Surfcore's own refit stays.
 - Tangent Angle, Rebuild, Insert at Midpoint off, rational edges, edges of degree over 3, trimmed edges: not compared.

@@ -44,6 +44,7 @@ import bpy
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, StringProperty
 
+from . import dense
 from .curveedit import basis_matrix
 
 VECTORS = {"X": (1.0, 0.0, 0.0), "Y": (0.0, 1.0, 0.0), "Z": (0.0, 0.0, 1.0)}
@@ -95,6 +96,10 @@ class Ref:
         out = []
         V = None if vec is None else np.asarray(vec, dtype=np.float64)
         near = sc.face_closest_many(self.S, [], [tuple(map(float, p)) for p in pts])
+        try:
+            return self._read_all(np.array(pts, dtype=np.float64).reshape(-1, 3), np.array([r[:2] for r in near], dtype=np.float64).reshape(-1, 2), V)
+        except np.linalg.LinAlgError:           # (somewhere the vector lies in the surface: one after the other)
+            pass
         for p, (u, v, *_r) in zip(pts, near):
             p = np.asarray(p, dtype=np.float64)
             if V is not None:                   # along the vector: S(u, v) + c V = p (Newton from the closest point)
@@ -118,6 +123,29 @@ class Ref:
                 a, b, c = 0.0, 0.0, float(np.dot(p - P, D))
             out.append(((u + a - self.u0) / (self.u1 - self.u0), (v + b - self.v0) / (self.v1 - self.v0), float(c)))
         return out
+
+    def _read_all(self, X, uv, V):
+        """read's steps for all points X at once, from their closest points uv on."""
+        lo, hi = np.array([self.u0, self.v0]), np.array([self.u1, self.v1])
+        c = np.zeros(len(X))
+
+        def solve(A, B, D, F):
+            return np.linalg.solve(np.stack([A, B, np.broadcast_to(D, A.shape)], axis=2), F[:, :, None])[:, :, 0]
+        on = np.arange(0 if V is None else len(X))
+        for _i in range(30):
+            if not len(on):
+                break
+            P, Su, Sv = np.moveaxis(dense.frames(self.S, uv[on]), 1, 0)
+            d = solve(Su, Sv, V, -(P + c[on, None] * V - X[on]))
+            uv[on] = np.minimum(np.maximum(uv[on] + d[:, :2], lo), hi)
+            c[on] += d[:, 2]
+            on = on[~(np.abs(d[:, 0]) + np.abs(d[:, 1]) < 1e-12 * (self.u1 - self.u0 + self.v1 - self.v0))]
+        P, Su, Sv = np.moveaxis(dense.frames(self.S, uv), 1, 0)
+        n = np.cross(Su, Sv)
+        ln = np.sqrt((n * n).sum(axis=1))[:, None]
+        abc = solve(Su, Sv, np.where(ln > 0, n / np.where(ln > 0, ln, 1.0), n) if V is None else V, X - P)
+        st = (uv + abc[:, :2] - lo) / (hi - lo)
+        return [(float(s), float(t), float(q)) for (s, t), q in zip(st, abc[:, 2])]
 
     def place(self, stc, vec, flip):
         """(s, t, distance) -> points on this surface (the inverse of read)."""
@@ -896,7 +924,7 @@ def _samples(kind, g):
     us, vs = _params(ku, du, nu), _params(kv, dv, nv)
     Bu, Bv = basis_matrix(ku, du, us), basis_matrix(kv, dv, vs)
     C = np.asarray(P, dtype=np.float64).reshape(nu, nv, 3)
-    X = np.einsum("ai,ijc,bj->abc", Bu, C, Bv)
+    X = dense.grid(Bu, Bv, C)
 
     def fit(Y):
         Y = Y.reshape(len(us), len(vs), 3)
@@ -904,9 +932,9 @@ def _samples(kind, g):
         D[0], D[-1] = _held(Bv, Y[0]), _held(Bv, Y[-1])            # the edges first (shared edges stay shared)
         D[:, 0], D[:, -1] = _held(Bu, Y[:, 0]), _held(Bu, Y[:, -1])
         if nu > 2 and nv > 2:
-            R = Y - np.einsum("ai,ijc,bj->abc", Bu, D, Bv)
+            R = Y - dense.grid(Bu, Bv, D)
             pu, pv = np.linalg.pinv(Bu[:, 1:-1]), np.linalg.pinv(Bv[:, 1:-1])
-            D[1:-1, 1:-1] = np.einsum("ia,abc,jb->ijc", pu, R, pv)
+            D[1:-1, 1:-1] = dense.grid(pu, pv, R)
         return (du, dv, list(ku), list(kv), nu, nv, [tuple(p) for p in D.reshape(-1, 3)], None)
     return X.reshape(-1, 3), fit
 

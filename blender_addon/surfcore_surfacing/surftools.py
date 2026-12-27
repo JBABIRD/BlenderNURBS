@@ -14,7 +14,7 @@ import math
 import re
 
 import bpy
-from . import filletcheck, handchange
+from . import dense, filletcheck, handchange
 from .chainrun import chain_props, draw_props
 from .filletflow import FlowOptions, core_args, for_core, noted
 from .borders import scene_ray_cast      # also meets surfaces drawn as their border
@@ -209,7 +209,12 @@ def rail_continuity(sc, S, curves, spec):
             sp = {**spec, "max_new_spans": 0} if spec.get("explicit") else {"insert_mid": False, **spec}
             S, more = meet(sc, S0, want, sides, masters, medges, sp, {x: nb[str(roles[x])] for x in want if str(roles[x]) in nb and str(roles[x]) not in segs},
                            {x: x for x in want}, {x: x[5:].replace("_", " ") for x in want}, held)
-            notes += more
+            return S, "; ".join(notes + more)
+    for key in want if len(want) > 1 else ():       # (each is laid on its surface after the other: a later one can turn an earlier one)
+        off = max(_edge_angles(sc, S, sides[key], masters[key])[1][1:-1]) if want[key] in ("G1", "G2") else 0.0
+        name = key[5:].replace("_", " ")
+        if off > SQUARE_G1_TOL and not any(n.startswith(name) for n in notes):
+            notes.append(f"{name}: {want[key]} not reached beside the other boundaries ({off:.3g} deg)")
     return S, "; ".join(notes)
 
 
@@ -341,6 +346,23 @@ def _greville01(kn, p, n):
     kn = np.asarray(kn, dtype=np.float64)
     g = np.array([kn[i + 1:i + p + 1].mean() for i in range(n)])
     return (g - kn[p]) / max(kn[-p - 1] - kn[p], 1e-300)
+
+
+def _square_nearest(sc, curves, min_degree, S, gap):
+    """Square's four boundaries in the order in which their ends lie nearest: with a boundary of no length (three sides and a surface's point) more than
+    one curve starts at that point, and the core takes the first. (surface, corner gap); S and gap as they are where no other order is better."""
+    from itertools import permutations
+    size = max(float(np.linalg.norm(np.ptp(np.array(c[2], dtype=np.float64), axis=0))) for c in curves)
+    if gap <= 1e-6 * size:
+        return S, gap
+    for p in list(permutations((1, 2, 3)))[1:]:
+        try:
+            other, g = sc.surface_square([curves[0], *(curves[i] for i in p)], min_degree)
+        except ValueError:
+            continue
+        if g < 0.5 * gap:
+            S, gap = other, g
+    return S, gap
 
 
 def _square_pair(sc, S, curves):
@@ -1286,10 +1308,9 @@ def surface_offset_fit(S, dist, tol, per_span=6, max_spans=64, edge_accuracy=Fal
         # out so), but not where a direction has no samples inside (a ruled skin stays 1 x 1, 0.14 mm off at 0.1)
         inside = min(F.shape[0], F.shape[1]) > 2
         lo = 0 if edge_accuracy or W is not None or (inside and not old) else 1
-        for i in range(lo, F.shape[0] - lo):
-            for j in range(lo, F.shape[1] - lo):
-                want = float(np.linalg.norm(G[i, j] - base[i, j]))
-                E[i, j] = abs(float(sc.surface_closest(S, tuple(map(float, F[i, j])))[2]) - want)
+        at = np.s_[lo:F.shape[0] - lo, lo:F.shape[1] - lo]
+        want = np.sqrt((((G - base)[at]) ** 2).sum(axis=2))
+        E[at] = np.abs(dense.closest(S, F[at].reshape(-1, 3))[:, 2].reshape(want.shape) - want)
         # equal deviations (a symmetric surface): the last one, as Alias on mx_a
         i, j = (int(x) for x in np.argwhere(E >= E.max() * (1.0 - 1e-6))[-1])
         res = (pu, pv, ru, rv, Q.shape[0], Q.shape[1], [tuple(map(float, q)) for q in Q.reshape(-1, 3)],
@@ -1558,6 +1579,17 @@ def orient_rails(sc, profiles, rails):
         a, b = ends(c)
         if dist(rails[0], a) + dist(rails[1], b) > dist(rails[0], b) + dist(rails[1], a) + 1e-9 * size:
             profiles[i] = c = _reversed_crv(c)
+    if all(np.linalg.norm(np.subtract(*ends(c))) <= 1e-6 * (float(np.ptp(np.array(c[2]), axis=0).max()) or 1.0) for c in rails):
+        # two closed rails: a generation curve at their seam is at fraction 0 as well as 1 of each, which says nothing about their way. The way round in
+        # which the points lie nearer to the first rail's, both seen from their middles
+        def ring(c):
+            Q = np.array([sc.curve_eval(c, c[1][c[0]] + (c[1][-c[0] - 1] - c[1][c[0]]) * i / 48.0, 0)[0] for i in range(48)])
+            return Q - Q.mean(axis=0)
+        i0 = [int(round(48.0 * frac(r, ends(profiles[0])[j]))) for j, r in enumerate(rails)]
+        A, B = (np.roll(ring(r), -i, axis=0) for r, i in zip(rails, i0))
+        if float(np.linalg.norm(A - np.roll(B[::-1], 1, axis=0))) < float(np.linalg.norm(A - B)) * (1.0 - 1e-6):
+            rails[1] = _reversed_crv(rails[1])
+        return profiles, rails
     # where each generation curve meets the two rails: the same fractions when the rails run the same way
     f = []
     for c in profiles:
@@ -1909,6 +1941,13 @@ def _compute(spec):
             S = explicit_rebuild(sc, S, along_dir(sc, S, profiles[0]), ex["deg_gen"], ex["deg_path"],
                                  ex["spans_gen"], ex["spans_path"])
         S, note = rail_continuity(sc, S, curves, spec)
+        if len(rails) == 1 and nprof == 2:
+            ends = [[np.array(c[2][e], dtype=np.float64) for e in (0, -1)] for c in profiles]
+            size = max(float(np.linalg.norm(a - b)) for a, b in ends)
+            if min(float(np.linalg.norm(a - b)) for a in ends[0] for b in ends[1]) <= 1e-6 * size:
+                from .filletcheck import fold
+                if fold(S, sc):
+                    onotes.append("the surface folds where the two generation curves meet: pick the rail as the generation curve and these two as rails")
         note = "; ".join(onotes + ([note] if note else []))
         if len(rails) == 1 and nprof > 2:
             note = "; ".join(x for x in (note, "one rail: the first two generation curves are used") if x)
@@ -2030,6 +2069,9 @@ def _compute(spec):
         crv, vary = _draft_input(sc, crv, spec, lambda a: 90.0 - np.abs(a))
         as_alias = spec.get("rule") == "ALIAS2027"          # (Type Normal since 2026-12-26; without it the core's flange as before)
         if vary or as_alias:
+            from .pointedge import beside
+            sc = beside(sc, spec, crv)
+
             def direction(p, tg, ang):
                 cu, cv, _d = sc.surface_closest(surfs[0], tuple(map(float, p)))
                 n = np.array(sc.surface_eval(surfs[0], [(cu, cv)])[1][0])
@@ -2151,10 +2193,11 @@ def _compute(spec):
         from .panelgap import panel_gap
         from .surfedit import line_uv
         uv = line_uv(spec, curves[0], surfs[0])
-        pieces, cuts, _worst = panel_gap(sc, surfs[0], uv, spec["gap"], spec["center_radius"], spec["form"], spec["length"],
+        from .pointedge import beside
+        pieces, cuts, _worst = panel_gap(beside(sc, spec, curves[0]), surfs[0], uv, spec["gap"], spec["center_radius"], spec["form"], spec["length"],
                                          spec.get("down", 1.0), center=spec.get("center", False),
                                          flip_gap=spec.get("flip_gap", False), closeout=spec.get("closeout", False),
-                                         sides=spec.get("sides"))
+                                         sides=spec.get("sides"), smooth=spec.get("smooth", False))
         contacts = None
         if spec.get("retrim"):
             sides = spec.get("retrim_sides", {})
@@ -2183,7 +2226,7 @@ def _compute(spec):
             runs = [[(surface_world(n), e, r) for n, e, r in spec[k]] if spec.get(k) else None for k in ("run_a", "run_b")]
             A, B = ((rn, None) if rn else blend_side(*x) for rn, x in zip(runs, (a, b)))
             S, su, _dev = profile_blend(sc, *A, *B, joined_profiles(sc, spec, curves), spec.get("ca", "G1"), spec.get("cb", "G1"),
-                                         spec.get("tol", 1e-5), 31 * max(len(rn or ()) for rn in runs), explicit=spec.get("explicit"))
+                                         spec.get("tol", 1e-5), 31 * max(len(rn or ()) for rn in runs), explicit=spec.get("explicit"), rule=spec.get("rule"))
             note = [run_note(sc, [X for X, _e, _r in rn], S, side) if rn else continuity_note(sc, a, b, S, only=side)
                     for rn, side in zip(runs, ("V0", "V1"))]
             return S, f"{su} span(s) along, " + ", ".join(x for x in note if x)
@@ -2193,12 +2236,12 @@ def _compute(spec):
             most = max(len(set(M[2 if e[0] == "V" else 3])) - 1 for M, e in (A, B))
             tol, stations = 0.1 * tol, max(61, 8 * most + 5)
         S, su, _dev = profile_blend(sc, *A, *B, joined_profiles(sc, spec, curves), spec.get("ca", "G1"), spec.get("cb", "G1"), tol, stations,
-                                     explicit=spec.get("explicit"))
+                                     explicit=spec.get("explicit"), rule=spec.get("rule"))
         return S, f"{su} span(s) along, " + continuity_note(sc, a, b, S)
     if tool == "BRIDGEFILLET":
         ex = spec.get("explicit") or (5, 5, 24)
         f, ua, uc, r0, r1 = sc.surface_fillet_bridge(surfs[0], surfs[1], surfs[2], *spec["sides"], spec.get("tol", 0.0),
-                                                       int(ex[0]), int(ex[1]), int(ex[2]), **held(spec))
+                                                       int(ex[0]), int(ex[1]), int(ex[2]), extend=spec.get("ends"), **held(spec))
         F = _transposed(f)
         if spec.get("range"):
             F = clip_along_u(sc, F, *spec["range"])
@@ -2266,6 +2309,8 @@ def _compute(spec):
             from .surfopts import rebuild_inputs
             curves = rebuild_inputs(sc, curves, spec["rebuild"], onotes)
         s, gap = sc.surface_square(curves, spec.get("min_degree", 3))
+        if spec.get("corners") == "NEAREST" and gap > 0.0:      # (without it the core's first choice of what lies beside Boundary 1)
+            s, gap = _square_nearest(sc, curves, spec.get("min_degree", 3), s, gap)
         from . import squarerule
         blended = squarerule.covers(s, spec, {})
         if blended:
@@ -3993,7 +4038,7 @@ def _tube_flange_stations(sc, crv, surf, spec):
     flange, "side" from _tube_side, "flip" Alias' Tube Flip (the arc turns against the normal)."""
     from .fflange import _tol, tube_flange
     extra = {k: spec[k] for k in ("flange_type", "parting_angle", "pull_vector", "pull_dir", "range", "range_start",
-                                  "range_end", "variable", "end_value")
+                                  "range_end", "variable", "end_value", "tip")
              if k in spec}
     r = tube_flange(sc, surf, crv, spec["radius"], spec["sweep"], spec["length"], _longest(spec) > 0,
                     spec.get("flip", False), spec.get("side", 1.0), _tol(), spec.get("explicit"), extra)
@@ -5576,6 +5621,8 @@ class SURFCORE_OT_skin(_CurveTool, bpy.types.Operator):
         if len(curves) < 2:
             self.report({'INFO'}, "Pick two or more curves or surface edges (in order)")
             return {'CANCELLED'}
+        if not self._some_length([["C", o.name] for o in curves]):
+            return {'CANCELLED'}
         names = [o.name for o in curves]
         if self.chain_select:
             return self._chains(context, names)
@@ -5638,11 +5685,23 @@ class SURFCORE_OT_skin(_CurveTool, bpy.types.Operator):
             specs = out
         return self.run(context, lambda g: g[1], "skin", [[ob, s] for s in specs])
 
+    def _some_length(self, inputs):
+        """Told when two neighbouring inputs have no length (sides of surfaces closed to a point): there is no surface between two points."""
+        from .pointedge import name_of, points_in
+        bad = points_in(inputs)
+        n = len(inputs)
+        two = next(((i, k) for i in bad for k in ((i + 1) % n if self.structure == "CLOSED" else i + 1,) if k != i and k in bad), None)
+        if two:
+            self.report({'WARNING'}, f"Skin: {name_of(inputs[two[0]])} and {name_of(inputs[two[1]])} have no length")
+        return two is None
+
     def _with_edges(self, context):
         """Surface edges (Pick > Edge) among the inputs, in pick order with the curves."""
         inputs = picked_inputs(context)
         if len(inputs) < 2:
             self.report({'INFO'}, "Pick two or more curves or surface edges (in order)")
+            return {'CANCELLED'}
+        if not self._some_length(inputs):
             return {'CANCELLED'}
         closed = self.structure == "CLOSED" and len(inputs) >= 3
         if closed and not self.multiple:            # one periodic surface through all inputs (Alias help)
@@ -5757,9 +5816,10 @@ class SURFCORE_OT_square(_CurveTool, bpy.types.Operator):
             spec = {"tool": "SQUARE", "inputs": inputs, "curves": [it[1] for it in inputs if it[0] == "C"],
                     "surfaces": sorted({n[0] for n in neighbours.values()}), "neighbours": neighbours,
                     "min_degree": self.min_degree}
+        spec["corners"] = "NEAREST"
         spec["rule"] = "ALIAS2027"                  # older specs (no key): surftools.square_blend and square_continuity
         if any(getattr(self, key) == "G2" for key in SQUARE_BOUNDS):
-            spec["rule_g2"] = "ALIAS2027"           # (without it: Surfcore's own construction for G2)
+            spec["rule_g2"] = "ALIAS2027B"          # (without it: Surfcore's own construction for G2)
         for key in SQUARE_BOUNDS:
             if getattr(self, key) != "G0":
                 spec[key] = getattr(self, key)
@@ -6438,6 +6498,23 @@ class SURFCORE_OT_rail(_CurveTool, bpy.types.Operator):
                 for p in ("seg_gen1", "seg_rail1", "seg_rail2"):
                     lay.prop(self, p)
 
+    def _without_points(self, inputs):
+        """The inputs without a first or last generation curve of no length (the side of a surface closed to a point) where both rails run into it: the
+        surface then ends in that point by itself. (inputs, the place of the one left out or None); inputs None: told that it cannot be built."""
+        from .pointedge import name_of, points_in
+        n, bad = self.profiles, points_in(inputs)
+        if not bad:
+            return inputs, None
+        curves = [np.array(rail_input_curve(it)[2], dtype=np.float64) for it in inputs]
+        rails, i = curves[n:], bad[0]
+        if len(bad) == 1 and n > 1 and i in (0, n - 1) and len(rails) == 2 \
+                and all(min(np.linalg.norm(r[e] - curves[i][0]) for e in (0, -1)) <= 1e-6 * np.linalg.norm(np.ptp(r, axis=0)) for r in rails):
+            self.report({'INFO'}, f"Rail: {name_of(inputs[i])} has no length: the surface runs into that point, where the rails meet")
+            return inputs[:i] + inputs[i + 1:], i
+        self.report({'WARNING'}, f"Rail: {' and '.join(name_of(inputs[k]) for k in bad)} {'has' if len(bad) == 1 else 'have'} no length"
+                    + (" (it can be the first or last of several generation curves, where two rails meet)" if i < n else ""))
+        return None, None
+
     def execute(self, context):
         from .edges import edge_key, picked
         items = [(o.name, ["C", o.name]) for o in _input_curves(context)]
@@ -6448,12 +6525,23 @@ class SURFCORE_OT_rail(_CurveTool, bpy.types.Operator):
         if len(inputs) < self.profiles + 1:
             self.report({'INFO'}, "Pick the generation curve(s), then one or two rails (curves or surface edges)")
             return {'CANCELLED'}
+        inputs, gone = self._without_points(inputs)
+        if inputs is None:
+            return {'CANCELLED'}
+        # (gone: the options of the boundaries that are left)
+        level = {key: getattr(self, key) for key in RAIL_BOUNDS}
+        straight = {key: getattr(self, "colinear_" + key[5:]) for key in RAIL_BOUNDS}
+        if gone is not None:
+            one, other = ("cont_gen_start", "cont_gen_end") if gone == 0 else ("cont_gen_end", "cont_gen_start")
+            level[one], straight[one] = (level[other], straight[other]) if gone == 0 and self.profiles == 2 else ("G0", True)
+            if gone == 0 and self.profiles == 2:
+                level[other] = "G0"
         # as Alias: continuity applies to inputs that are surface edges (Pick > Edge); a plain curve has
         # no surface to be tangent to (one lying on several edges would be ambiguous)
         neighbours = {str(k): [it[1], it[2]] for k, it in enumerate(inputs) if it[0] == "E"}
         spec = {"tool": "RAIL", "rule": "ALIAS2027", "inputs": inputs, "curves": [it[1] for it in inputs if it[0] == "C"],
                 "surfaces": sorted({it[1] for it in inputs if it[0] == "E"} | {n[0] for n in neighbours.values()}),
-                "profiles": self.profiles, "end_scale": self.end_scale, "neighbours": neighbours}
+                "profiles": self.profiles - (gone is not None), "end_scale": self.end_scale, "neighbours": neighbours}
         if abs(self.rotate_xform) > 1e-12:
             spec["rotate"] = self.rotate_xform
         if self.sweep_mode != "NATURAL":
@@ -6476,6 +6564,8 @@ class SURFCORE_OT_rail(_CurveTool, bpy.types.Operator):
         rebuild = sorted({k for k, on in [(0, self.rebuild_gen_start), (p - 1, self.rebuild_gen_end and p > 1),
                                           (p, self.rebuild_rail1), (p + 1, self.rebuild_rail2)] if on}
                          | (set(range(1, p - 1)) if self.rebuild_gen_inner else set()))
+        if gone is not None:
+            rebuild = [k - (k > gone) for k in rebuild if k != gone]
         if rebuild:
             spec["rebuild"] = [k for k in rebuild if k < len(inputs)]
         if self.curve_segments and p == 1:
@@ -6484,8 +6574,8 @@ class SURFCORE_OT_rail(_CurveTool, bpy.types.Operator):
             if segs:
                 spec["segments"] = segs
         for key in RAIL_BOUNDS:
-            spec[key] = getattr(self, key)
-        off = [b for b in RAIL_BOUNDS if not getattr(self, "colinear_" + b[5:]) and getattr(self, b) in ("G1", "G2")
+            spec[key] = level[key]
+        off = [b for b in RAIL_BOUNDS if not straight[b] and level[b] in ("G1", "G2")
                and not self.explicit_control]
         if off:                                     # (older specs: colinear on every boundary)
             spec["colinear_off"] = off
@@ -6584,7 +6674,8 @@ class SURFCORE_OT_tube_flange(_CurveTool, bpy.types.Operator):
             more = [r for r in edge_runs(context, edges) if len(r) > 1]
             runs, edges = runs + more, [e for e in edges if not any(e == x for r in more for x, _s in r)]
         from .surfedit import COS_KEY
-        under = {c.name: ss[0] if ss else object_named(json.loads(c.get(COS_KEY, "{}")).get("surface", "")) for c in cs}
+        under = {c.name: object_named(json.loads(c.get(COS_KEY, "{}")).get("surface", "")) for c in cs}
+        under = {n: o if o in ss or not ss else ss[0] for n, o in under.items()}        # (several curves: each on its own one of the picked surfaces)
         if not runs and not edges and (not cs or not ss) or None in under.values():
             self.report({'INFO'}, "Pick a curve on a surface and the surface")
             return {'CANCELLED'}
@@ -6600,7 +6691,7 @@ class SURFCORE_OT_tube_flange(_CurveTool, bpy.types.Operator):
                 self.report({'WARNING'}, f"Tube Flange: {e}")
                 return {'CANCELLED'}
         from . import sc
-        opts = {"radius": self.radius, "sweep": self.sweep, "length": self.length if self.flange else 0.0, "flip": self.flip,
+        opts = {"radius": self.radius, "sweep": self.sweep, "length": self.length if self.flange else 0.0, "flip": self.flip, "tip": True,
                 "flange_type": self.flange_type, "parting_angle": self.parting_angle, "pull_vector": self.pull_vector, **vary,
                 **({"pull_dir": pdir} if pdir is not None else {}),
                 **({"range": True, "range_start": self.range_start, "range_end": self.range_end} if self.modify_range else {}),
@@ -6774,6 +6865,9 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
         edges = [e for e in picked(context.scene) if e[0] in bpy.data.objects]
         if not cs and not edges:
             self.report({'INFO'}, "Pick curves, or surface edges (Pick > Edge or the Round tool)")
+            return {'CANCELLED'}
+        from .pointedge import told
+        if told(self, "Draft", [["C", o.name] for o in cs] + [["E", *e] for e in edges], ""):
             return {'CANCELLED'}
         flip = -1.0 if self.flip else 1.0
         if self.draft_type == "NORMAL":
@@ -6974,7 +7068,7 @@ def _draft_normal(self, context, cs, edges, flip):
         return {'CANCELLED'}
 
     def spec_for(g):
-        sp = {"tool": "FLANGE", "angle": g[-1] * (90.0 - ang), "length": length, "side": flip * g[-1], "rule": "ALIAS2027",
+        sp = {"tool": "FLANGE", "angle": g[-1] * (90.0 - ang), "length": length, "side": flip * g[-1], "rule": "ALIAS2027", "tip": True,
               **({"crown": crown} if crown else {}), **({"away": g[-1]} if self.length_mode == "PROJECTED" else {})}
         if g[0].name in turn:                   # a member of a chain: along the run's normal, to the run's side
             n_sign, s_sign = turn[g[0].name]
@@ -7017,9 +7111,12 @@ def _edge_draft_side(ob, edge, pull):
     """+1 / -1 so that a positive draft angle tilts away from the surface the edge belongs to."""
     from . import sc
     from .edges import edge_curve
-    from .trimedge import inward, is_trim
+    from .trimedge import inward, is_trim, middle
     if is_trim(edge):
-        _p, tg, inner = inward(ob.name, edge)
+        try:
+            _p, tg, inner = inward(ob.name, edge)
+        except ValueError:                      # no ribbon along it (it ends in a cone's tip): its middle alone
+            tg, inner = middle(ob.name, edge)
         return -1.0 if np.dot(inner, np.cross(np.array(pull), tg)) > 0 else 1.0
     S = surface_world(ob.name)
     c = edge_curve(S, edge)
@@ -8309,6 +8406,10 @@ def _unit_m():
         return 1.0
 
 
+BRIDGE_ENDS = [("DEFAULT", "Default", "Where the first of the three surfaces ends"),
+               ("EXTEND", "Extend", "Where the last of the two walls ends, the other surfaces carried on for it")]
+
+
 class SURFCORE_OT_bridge_fillet(_CurveTool, bpy.types.Operator):
     """Bridge Fillet (Alias): a circular fillet tangent to three surfaces, e.g. the full round on top of a rib
     (pick the first wall, the top, the other wall); its radius follows from the surfaces"""
@@ -8325,6 +8426,8 @@ class SURFCORE_OT_bridge_fillet(_CurveTool, bpy.types.Operator):
     u_degree: bpy.props.IntProperty(name="(Length) U Degree", default=5, min=1, max=9)
     v_degree: bpy.props.IntProperty(name="(Section) V Degree", default=5, min=5, max=9)
     max_spans: bpy.props.IntProperty(name="Maximum Spans", default=100, min=1, max=100)
+    flow_start: EnumProperty(name="Start", items=BRIDGE_ENDS, default="DEFAULT", description="Where the fillet starts")
+    flow_end: EnumProperty(name="End", items=BRIDGE_ENDS, default="DEFAULT", description="Where the fillet ends")
     modify_range: bpy.props.BoolProperty(name="Modify range", default=False,
                                          description="Build the fillet over part of its length only (Alias: off)")
     range_start: bpy.props.FloatProperty(name="Start", default=0.0, min=0.0, max=1.0,
@@ -8347,6 +8450,8 @@ class SURFCORE_OT_bridge_fillet(_CurveTool, bpy.types.Operator):
                 box.prop(self, p)
         box = col.box()
         box.label(text="Flow Control")
+        box.prop(self, "flow_start")
+        box.prop(self, "flow_end")
         box.prop(self, "modify_range")
         if self.modify_range:
             box.prop(self, "range_start")
@@ -8363,11 +8468,12 @@ class SURFCORE_OT_bridge_fillet(_CurveTool, bpy.types.Operator):
         sides = [_side_toward_most(sc, A, C), _side_toward_most(sc, B, A), _side_toward_most(sc, C, A)]
         sides = [-x if f else x for x, f in zip(sides, (self.flip_a, self.flip_b, self.flip_c))]
         found = None
+        ends = [self.flow_start == "EXTEND", self.flow_end == "EXTEND"]
         import itertools
         for flips in itertools.product((1.0, -1.0), repeat=3):      # the chosen sides first
             trial = [x * f for x, f in zip(sides, flips)]
             try:
-                found = sc.surface_fillet_bridge(A, B, C, *trial, 1e-5 / _unit_m(), within=1e-5 / _unit_m())   # Alias: 0.01 mm
+                found = sc.surface_fillet_bridge(A, B, C, *trial, 1e-5 / _unit_m(), within=1e-5 / _unit_m(), extend=ends)     # Alias: 0.01 mm
             except ValueError:
                 continue
             note = other_side(("surface 1", "surface 2", "surface 3"), sides, trial)
@@ -8377,7 +8483,7 @@ class SURFCORE_OT_bridge_fillet(_CurveTool, bpy.types.Operator):
             self.report({'WARNING'}, "Bridge Fillet: no ball touches all three surfaces")
             return {'CANCELLED'}
         spec = {"tool": "BRIDGEFILLET", "curves": [], "surfaces": [o.name for o in ss], "sides": sides,
-                "tol": 1e-5 / _unit_m(), "within": 1e-5 / _unit_m(),
+                "tol": 1e-5 / _unit_m(), "within": 1e-5 / _unit_m(), "ends": ends,         # (without "ends": before 2026-12-27, from wall end to wall end)
                 "range": [self.range_start, self.range_end] if self.modify_range else None,
                 "explicit": [self.u_degree, self.v_degree, min(self.max_spans, 24)] if self.explicit else None}
         trim = trim_choice(self, False)

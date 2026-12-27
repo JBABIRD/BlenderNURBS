@@ -442,3 +442,22 @@ profiles' end points, beside the hole**, its facets included (cells 40 mm, facet
   0.53 / 0.52, 1.40 / 1.33 (what is left there is mostly Alias' smoothing of the profiles, up to 1 mm off its own mesh); case A as before.
 - Where the mesh has a gap along a side, Surfcore's older flowline is used. What Alias does there was not looked at.
 - Open: Alias' knots for profiles and sides (its sides also wander up to 2 mm within the sheet), the number of rows, dragging the points, other view directions.
+
+## Holes that touch at one vertex: Mesh Boundaries and Mesh Hole Fill (Alias 2027.1, 2026-12-27)
+
+Flat grid of 6 x 6 squares of 10 mm, two triangles each, 49 vertices, 68 triangles, made with `AlMesh.create` on the default layer. Mesh A: the squares at (20, 20) and (30, 30) left out (they share the
+vertex (30, 30)). Mesh B: the squares at (0, 0) and (10, 10) left out: the first is a notch in the outer border, the second a hole that touches it at (10, 10).
+
+Both tools first **repair** the picked mesh: a box "0 triangles removed. Number of boundaries - 2 (A) / 1 (B). Number of components - 1. Mesh topology repairs have been completed. Accept to proceed.
+Cancel to return mesh to previous condition." The shared vertex is doubled (A: 50 vertices), so the two parts of the border there become one. Accept was pressed.
+
+- **Mesh Boundaries, Extract All.** A: 2 curves, the outer border (25 CVs) and **one closed curve for both holes that passes the shared vertex twice** (9 CVs): (20, 20) (20, 30) **(30, 30)** (30, 40)
+  (40, 40) (40, 30) **(30, 30)** (30, 20) (20, 20). B: **one curve** for the outer border and the hole together (29 CVs), through (10, 10) twice: (0, 10) **(10, 10)** (10, 20) (20, 20) (20, 10)
+  **(10, 10)** (10, 0) (20, 0) ... (0, 20) (0, 10). It turns from one hole into the other at the vertex; degree 1, closed (form 2), as other boundaries.
+- **Mesh Hole Fill** (Faired, 150). A: one click on the edge of one hole closes **both**: 70 triangles, 48 vertices, area 3600 mm2, no inner border. The shared vertex is gone: neither copy of (30, 30) is in
+  the mesh any more, six triangles cover the two squares between their other six corners. B: the only border left is the outer one; a click on the hole's edge, then Fill All, filled that whole border: 126
+  triangles, 66 vertices, signed area 0, a second sheet back to back with the first. Which of the two did it was not looked at.
+
+Surfcore was not changed for this.
+
+Compared afterwards (2026-12-27, the same two meshes): Surfcore's Mesh Boundaries gives the same curves, 25 and 9 CVs for A and 29 for B.

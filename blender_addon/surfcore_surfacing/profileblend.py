@@ -7,7 +7,7 @@ The profile's CVs are expressed in the frame of the chord between the two edges 
 position (scaled by the chord length) and carried along the edges; at every station the second CV
 (and the second-to-last) is turned into the tangent plane of its surface, its distance to the edge
 kept (as Alias: alias_check/PROFILE_BLEND_2027.md, identical to 0.0001 mm), which makes the blend
-tangent (G1) to both surfaces. All sections share the profile's knots, so the blend is exact across
+tangent (G1) to both surfaces; the CVs between are led along (`_leaning`), G2 and G3 move the third and fourth. All sections share the profile's knots, so the blend is exact across
 (the profile's degree) and fitted along (degree 5 as Alias' default, the fewest spans within the
 tolerance).
 """
@@ -86,6 +86,17 @@ def _into_plane(p0, p1, n):
     return p0 + d * (L / m) if m > 1e-12 * max(L, 1e-300) else p1
 
 
+def _leaning(deg, knots):
+    """What the turned second and second-to-last CV do to the others in Alias 2027.1: the change of the section is one cubic over all of it whose ends
+    stay and whose tangents change; its CVs on the profile's degree and knots, for a second (second-to-last) CV moved by one."""
+    from .convertfit import basis
+    n = len(knots) - deg - 1
+    g = np.array([sum(knots[j + 1:j + deg + 1]) / deg for j in range(n)])
+    t = (g - knots[0]) / (knots[-1] - knots[0])
+    a, b = np.linalg.solve(np.asarray(basis(deg, knots, g)), np.column_stack([t * (1.0 - t) ** 2, t ** 2 * (1.0 - t)])).T
+    return a / a[1], b / b[-2]
+
+
 def _g2_cv(sc, S, cv, knots, deg, n_s):
     """G2 on the start of a section (CVs cv, clamped knots): the third CV moved along the surface normal n_s so the
     section's normal curvature at the start is the surface's in the section's direction (`section_curvature`, the
@@ -130,16 +141,23 @@ def _g3_cv(sc, S, cv, knots, deg, n_s):
     return cv
 
 
-def profile_blend(sc, SA, ea, SB, eb, prof, cont_a="G1", cont_b="G1", tol=1e-5, stations=31, explicit=None):
+def profile_blend(sc, SA, ea, SB, eb, prof, cont_a="G1", cont_b="G1", tol=1e-5, stations=31, explicit=None, rule=None):
     """prof: one profile curve or a list of them (same degree and number of CVs; the shape is
     interpolated between them along the edges). Returns (surface, along spans, largest CV fit
-    deviation)."""
+    deviation). rule "ALIAS2027" (histories from 2026-12-27): G2 and G3 as Alias 2027.1 (alias_check/PROFILE_BLEND_2027.md): degree 5 across with
+    G2 on one side as on both, 7 with G3, the tangent CVs turned before the degree is raised and the other CVs led along (`_leaning`). Only for
+    profiles of one span (Alias makes one span of the others first: not built); they and older histories are raised first and turned then."""
     profs = prof if isinstance(prof, list) else [prof]
-    # Alias 2027 help: the degree across is raised so the surface has enough CVs: G2 on one side 4, on both 5
+    # the degree across is raised so the surface has enough CVs, before the rule read in Alias: G2 on one side 4, on both 5
     # (G3 on one side 6, on both 7)
     g2 = (cont_a in ("G2", "G3")) + (cont_b in ("G2", "G3"))
     g3 = (cont_a == "G3") + (cont_b == "G3")
     need = {1: 6, 2: 7}[g3] if g3 else {0: 1, 1: 4, 2: 5}[g2]
+    raised = None
+    if rule == "ALIAS2027" and g2:
+        need = 7 if g3 else 5
+    if rule == "ALIAS2027" and (cont_a, cont_b) != ("G0", "G0") and all(len(q[2]) == q[0] + 1 for q in profs):
+        raised, need = (7 if g3 else 5 if g2 else 3), 3
     profs = [sc.curve_change_degree(q, need)[0] if q[0] < need else q for q in profs]
     ts = np.linspace(0.0, 1.0, stations)
     joints = []
@@ -209,14 +227,31 @@ def profile_blend(sc, SA, ea, SB, eb, prof, cont_a="G1", cont_b="G1", tol=1e-5, 
         h00, h10, h01, h11 = 2 * f ** 3 - 3 * f ** 2 + 1, f ** 3 - 2 * f ** 2 + f, -2 * f ** 3 + 3 * f ** 2, f ** 3 - f ** 2
         return h00 * LOC[k] + h10 * h * D[k] + h01 * LOC[k + 1] + h11 * h * D[k + 1]
 
-    grid = []
+    grid, deg0, knots0 = [], deg, knots
+    lean = _leaning(deg, knots) if raised else None
     for i in range(stations):
         L, f1, f2, f3 = _frame(PA[i], PB[i], TA[i], TB[i])
         cv = np.array([PA[i] + L * (x * f1 + y * f2 + z * f3) for x, y, z in loc_at(float(ts[i]))])
-        if cont_a != "G0" and len(cv) > 2:      # second CV turned into A's tangent plane
+        if raised:
+            d1 = _into_plane(cv[0], cv[1], NA[i]) - cv[1] if cont_a != "G0" else 0.0 * cv[1]
+            d2 = _into_plane(cv[-1], cv[-2], NB[i]) - cv[-2] if cont_b != "G0" else 0.0 * cv[1]
+            cv = cv + lean[0][:, None] * d1 + lean[1][:, None] * d2
+        elif cont_a != "G0" and len(cv) > 2:    # second CV turned into A's tangent plane
             cv[1] = _into_plane(cv[0], cv[1], NA[i])
-        if cont_b != "G0" and len(cv) > 2:
+        if not raised and cont_b != "G0" and len(cv) > 2:
             cv[-2] = _into_plane(cv[-1], cv[-2], NB[i])
+        for to in (5, 7) if raised else ():     # (G3: made G2 at degree 5 on the way)
+            if to > raised:
+                break
+            if to == 5:
+                deg, knots = deg0, knots0
+            if deg < to:
+                deg, knots, cv, _w = sc.curve_change_degree((deg, list(knots), [tuple(map(float, q)) for q in cv], None), to)[0]
+                cv = np.array(cv)
+            if to < raised:
+                rk = [knots[0] + knots[-1] - x for x in reversed(knots)]
+                cv = _g2_cv(sc, UA[i], cv, knots, deg, NA[i]) if cont_a in ("G2", "G3") else cv
+                cv = _g2_cv(sc, UB[i], cv[::-1], rk, deg, NB[i])[::-1] if cont_b in ("G2", "G3") else cv
         if cont_a in ("G2", "G3") and len(cv) > 4:
             cv = _g2_cv(sc, UA[i], cv, knots, deg, NA[i])
             if cont_a == "G3":
@@ -279,9 +314,9 @@ def _fit_with_joints(sc, ts, grid, joints, du, most, deg, knots, tol):
 
 
 LEVELS = [("G0", "G0", "Position only: the profile as it is"), ("G1", "G1", "Tangent (Alias default)"),
-          ("G2", "G2", "Curvature: the degree across is raised to 4 (5 with G2 on both sides), the third CV takes "
-                       "the surface's normal curvature (Alias 2027 help; not compared in Alias)"),
-          ("G3", "G3", "Rate of change of curvature: the degree across is raised to 6 (7 with G3 on both sides)")]
+          ("G2", "G2", "Curvature: the degree across is raised to 5, the third CV takes "
+                       "the surface's normal curvature as Alias 2027.1"),
+          ("G3", "G3", "Rate of change of curvature: the degree across is raised to 7")]
 
 
 class SURFCORE_OT_profile_blend(bpy.types.Operator):
@@ -332,7 +367,7 @@ class SURFCORE_OT_profile_blend(bpy.types.Operator):
             self.report({'WARNING'}, f"Profile Blend: {e}")
             return {'CANCELLED'}
         spec = {"tool": "PROFILEBLEND", "curves": [c.name for c in curves], "surfaces": [a.name, b.name],
-                "edge_a": ea, "edge_b": eb, "ca": self.continuity_a, "cb": self.continuity_b, "tol": self.tol}
+                "edge_a": ea, "edge_b": eb, "ca": self.continuity_a, "cb": self.continuity_b, "tol": self.tol, "rule": "ALIAS2027"}
         if self.chain_select:                   # each profile the run of tangent curves through a picked one, joined exactly
             chains = profile_chains(context, curves)
             if any(len(ch) > 1 for ch in chains):

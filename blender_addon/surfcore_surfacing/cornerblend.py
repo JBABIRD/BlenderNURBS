@@ -26,6 +26,7 @@ Four blend surfaces (compared in Alias 2027.1): four_blend.
 """
 
 import json
+import re
 
 import bpy
 import numpy as np
@@ -107,6 +108,8 @@ def corner_blend(sc, T, P, spec):
     tol = 1e-3 * max(_size(sc, S) for S in list(T) + [P])
     _e, A_a, A_b, _on = _top_ends(sc, F3, sa.F, sb.F, sa, sb, tol)
     L = _ref_length(sc, F3, A_a, A_b) or sa.radius(sa.station(A_a))
+    if not L > 1e-6 * tol:
+        raise ValueError("the blends come together in a point at the corner, there is no edge between them to start from")
     fillet = spec.get("base_curve") == "FILLET"
     if fillet:                                              # an arc of the Base Radius tangent to both lines
         ta, tb = sa._contact(sa.station(K))[1], sb._contact(sb.station(K))[1]
@@ -598,8 +601,10 @@ class SURFCORE_OT_corner_blend(bpy.types.Operator):
         context.view_layer.objects.active = ob
         remember_selection(context.view_layer)
         from .filletcheck import fold
-        folds = fold(surface_world(ob.name))
-        self.report({'WARNING'} if folds else {'INFO'}, f"Corner Blend: {'the surface folds; ' if folds else ''}{note}" + (f"; {len(cos)} curve(s) on surface" if cos else ""))
+        folds, off = fold(surface_world(ob.name)), re.search(r"tangent within ([0-9.e+-]+)", note)
+        wrong = "the surface folds; " if folds else "not tangent to its inputs; " if off and float(off.group(1).rstrip(".")) > max(1.0, 10.0 * self.tolerance) \
+            and " to the base" not in note else ""                  # (Align Base Edge off: meant to be, and said)
+        self.report({'WARNING'} if wrong else {'INFO'}, f"Corner Blend: {wrong}{note}" + (f"; {len(cos)} curve(s) on surface" if cos else ""))
         return {'FINISHED'}
 
 

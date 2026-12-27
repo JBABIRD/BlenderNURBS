@@ -13,7 +13,7 @@ import bpy
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 
-from . import curvefit
+from . import curvefit, dense
 from .nametable import object_named
 
 
@@ -985,7 +985,10 @@ def offset_cusps(crv, dist, normal, per_span=96):
         return 1.0 - dist * float(np.dot(np.cross(d1, d2), n)) / sp ** 3
 
     ts = np.unique(np.concatenate([np.linspace(lo, hi, per_span + 1) for lo, hi in zip(ks, ks[1:])]))
-    vs = [f(u) for u in ts]
+    d1, d2 = np.moveaxis(dense.along(crv, ts, 2)[:, 1:], 1, 0)
+    sp = np.sqrt((np.cross(n, d1) ** 2).sum(axis=1))
+    flat = sp < 1e-300
+    vs = np.where(flat, 1.0, 1.0 - dist * (np.cross(d1, d2) * n).sum(axis=1) / np.where(flat, 1.0, sp) ** 3).tolist()
     out = []
     for i in range(len(ts) - 1):
         if (vs[i] > 0) != (vs[i + 1] > 0):
@@ -2979,6 +2982,7 @@ class SURFCORE_OT_curve_duplicate(bpy.types.Operator):
         from . import is_surface, mm_per_unit, surface_tuple
         from .edges import picked
         from .surfedit import COS_KEY, sworld
+        from .pointedge import points_in
         from .trimedge import is_trim, label, outline
         made, notes = [], []
         sources = []                    # (new curve, what it was made from: a curve or a surface) for MinMax Display
@@ -3029,6 +3033,9 @@ class SURFCORE_OT_curve_duplicate(bpy.types.Operator):
         edges = [e for e in picked(context.scene) if e[0] in bpy.data.objects]
         for name, e in edges:
             ob = bpy.data.objects[name]
+            if points_in([["E", name, e]]):
+                self.report({'WARNING'}, f"Duplicate Curve: the {label(e)} of {name} has no length")
+                continue
             crv, pts = outline(name, e, self.fit_tol)
             add(f"{name} {label(e)}", crv, ob, pts, kind="trim edge" if is_trim(e) else f"edge {e}")
         edged = {name for name, _e in edges}
@@ -3048,6 +3055,8 @@ class SURFCORE_OT_curve_duplicate(bpy.types.Operator):
                         continue
                 add(f"{ob.name} iso {const.lower()}", crv, ob, kind=f"isoparm {const}")
                 notes.append(f"{ob.name}: isoparm {const} = {t:.4g}")
+        if not made and edges:
+            return {'CANCELLED'}
         if not made:
             self.report({'INFO'}, "Duplicate Curve: pick curves, curves on surface, surfaces (the isoparm where "
                                   "clicked) or surface edges (Pick > Edge)")
@@ -3359,8 +3368,7 @@ def _range_points(crv, t0, t1, per_span=30):
     d, kn = crv[0], crv[1]
     inside = [x for x in kn[d:len(kn) - d] if a + (b - a) * t0 < x < a + (b - a) * t1]
     n = max(2 * per_span, per_span * (len(set(inside)) + 1))
-    sc = _sc()
-    return [tuple(sc.curve_eval(crv, a + (b - a) * (t0 + (t1 - t0) * i / n), 0)[0]) for i in range(n + 1)]
+    return [tuple(p) for p in dense.along(crv, [a + (b - a) * (t0 + (t1 - t0) * i / n) for i in range(n + 1)])[:, 0].tolist()]
 
 
 def fit_tolerance():
@@ -3398,7 +3406,7 @@ def fit_from_curves(cs, degree, spans, rng=(0.0, 1.0)):
                 p = list(reversed(p))
             pts += [tuple(q) for q in (p if not pts else p[1:])]
         c, far = curvefit.fit(curvefit.PointSource(pts), degree, spans, fit_tolerance())
-    dev = max(float(np.linalg.norm(np.array(_sc().curve_closest(c, tuple(p))[1]) - np.array(p))) for p in pts)
+    dev = max(float(np.linalg.norm(np.array(q) - np.array(p))) for (_u, q), p in zip(_sc().curve_closest_many(c, [tuple(p) for p in pts]), pts))
     return c, max(dev, far)
 
 

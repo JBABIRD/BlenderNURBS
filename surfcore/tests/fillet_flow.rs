@@ -67,6 +67,33 @@ fn same(got: &[f64], want: &[f64], tol: f64, what: &str) {
 
 const TOL: f64 = 0.0035;
 
+/// Edges nearly along the fillet (recorded 2026-12-27): up to 80 degrees off square Edge Align takes their direction, beyond that it leaves the
+/// surface toward the end of the other one.
+#[test]
+fn steep_edges_as_alias() {
+    let lo = flat(-700.0);
+    let fl = Flows { steep: true, held: true, ..Flows::all(Flow::EdgeAlign) };
+    for (ew, ef, want) in [
+        (flat(100.0), (100.0, 5.6), [100.0, 100.0, 109.027, 118.055, 118.055, 100.0]),
+        (flat(100.0), (100.0, 5.8), [100.0; 6]),
+        (flat(100.0), (140.0, 5.5), [100.0, 100.0, 120.8816, 145.7169, 157.7323, 140.0]),
+        (flat(100.0), (140.0, 8.0), [100.0, 100.0, 105.5673, 115.0883, 127.1038, 140.0]),
+        (flat(100.0), (60.0, 8.0), [100.0, 100.0, 94.4327, 84.9117, 72.8963, 60.0]),
+        (flat(100.0), (140.0, -8.0), [100.0, 100.0, 105.5673, 115.0883, 127.1038, 140.0]),
+        ((100.0, 1.0), (100.0, 7.0), [100.0, 96.7759, 96.7759, 98.388, 100.0, 100.0]),
+        ((100.0, 7.0), (100.0, 1.0), [100.0, 100.0, 101.612, 103.2241, 103.2241, 100.0]),
+    ] {
+        same(&ys(&fillet(&wall(lo, ew), &floor(lo, ef), &fl), true), &want, 0.001, "steep edge");
+    }
+    // corners of 60 and 120 degrees
+    for (deg, want) in [(60.0f64, [100.0, 100.0, 101.9165, 107.6847, 119.7341, 140.0]), (120.0, [100.0, 100.0, 107.1105, 118.2119, 130.2149, 140.0])] {
+        let d = 10.0 / (0.5 * deg.to_radians()).tan();
+        let y = |x: f64| 140.0 + 8.0 * (x - (60.0 - d));
+        let f = NurbsSurface::bezier(2, 2, vec![v(0.0, -700.0, 0.0), v(0.0, y(0.0), 0.0), v(100.0, -700.0, 0.0), v(100.0, y(100.0), 0.0)]).unwrap();
+        same(&ys(&fillet(&wall_at(lo, flat(100.0), deg, d), &f, &fl), true), &want, 0.05, "steep edge, other corner");
+    }
+}
+
 #[test]
 fn ends_as_alias() {
     let (w, f) = (wall(flat(10.0), flat(90.0)), floor(flat(0.0), flat(100.0)));

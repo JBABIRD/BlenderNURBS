@@ -312,6 +312,8 @@ def top_curve(sc, F3, e3, A_a, A_b, n=61, arms=(TOP_A, TOP_B), heads=None):
         D = sc.surface_derivs(F3, *sc.surface_closest(F3, tuple(map(float, p)))[:2], 1)
         x, y = (D[1][0], D[0][1]) if s3.along_u else (D[0][1], D[1][0])
         x, y = sgn * np.array(x), np.sign(s3.cW - s3.cP) * np.array(y)
+        if min(np.linalg.norm(x), np.linalg.norm(y)) < 1e-9 * max(np.linalg.norm(x), np.linalg.norm(y), 1e-300):
+            raise ValueError("the blend between the walls comes together in a point at the corner, there is no edge to start from")
         x, y = x / np.linalg.norm(x), y / np.linalg.norm(y)
         g = np.linalg.lstsq(np.stack([x, y], 1), np.asarray(h, dtype=np.float64), rcond=None)[0]
         slope[m] = float(np.clip(g[1] / g[0], -1.0, 1.0)) if abs(g[0]) > 1e-9 else 0.0
@@ -511,6 +513,8 @@ def _fit_tangent(pts, deg, spans, t0, t1, passes=40):
     builds the edges: inner CVs and the two arms are free; the points' parameters follow the curve."""
     from .multiblend import basis
     Q = np.asarray(pts, dtype=np.float64)
+    if not min(np.linalg.norm(t0), np.linalg.norm(t1), np.linalg.norm(np.ptp(Q, axis=0))) > 1e-12 * np.abs(Q).max():
+        raise ValueError("a side of the corner has no length")
     t0, t1 = (np.asarray(t, dtype=np.float64) / np.linalg.norm(t) for t in (t0, t1))
     kn = [0.0] * (deg + 1) + [i / spans for i in range(1, spans)] + [1.0] * (deg + 1)
     n = deg + spans

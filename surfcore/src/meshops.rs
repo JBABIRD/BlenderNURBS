@@ -704,8 +704,9 @@ pub fn crossing_triangles(points: &[P], tris: &[T]) -> Vec<(u32, u32)> {
 
 // ------------------------------------------------------------------------------------------ a border closed
 
-/// Triangles between the points of a closed border (in its order) with the least area, whatever its shape in space.
-pub fn border_triangles(b: &[P]) -> Vec<T> {
+/// Triangles between the points of a closed border (in its order) with the least area, whatever its shape in space. `taken`: pairs of
+/// the border's points that must not be joined across the hole (the mesh has a side there already); empty when that leaves no way.
+pub fn border_triangles(b: &[P], taken: &[[u32; 2]]) -> Vec<T> {
     let n = b.len();
     if n < 3 {
         return Vec::new();
@@ -713,9 +714,18 @@ pub fn border_triangles(b: &[P]) -> Vec<T> {
     let area = |i: usize, j: usize, k: usize| 0.5 * len(cross(sub(b[j], b[i]), sub(b[k], b[i])));
     let mut w = vec![0.0f64; n * n];
     let mut s = vec![0usize; n * n];
+    for t in taken {
+        let (i, k) = (t[0].min(t[1]) as usize, t[0].max(t[1]) as usize);
+        if k < n && k > i + 1 && (i, k) != (0, n - 1) {
+            w[i * n + k] = f64::INFINITY;
+        }
+    }
     for d in 2..n {
         for i in 0..n - d {
             let k = i + d;
+            if w[i * n + k] == f64::INFINITY {
+                continue;
+            }
             let (mut best, mut at) = (f64::INFINITY, i + 1);
             for m in i + 1..k {
                 let c = w[i * n + m] + w[m * n + k] + area(i, m, k);
@@ -727,6 +737,9 @@ pub fn border_triangles(b: &[P]) -> Vec<T> {
             w[i * n + k] = best;
             s[i * n + k] = at;
         }
+    }
+    if w[n - 1] == f64::INFINITY {
+        return Vec::new();
     }
     let mut out = Vec::with_capacity(n - 2);
     let mut stack = vec![(0, n - 1)];
@@ -742,13 +755,200 @@ pub fn border_triangles(b: &[P]) -> Vec<T> {
     out
 }
 
+// ------------------------------------------------------------------------------------------ a thin plate over many points
+
+/// Least squares |A x - b| for a sparse A (`a`: row, column, value; numbers at the same place add up) with `n` unknowns whose rows join
+/// neighbours of a mesh only: the normal equations, the unknowns numbered so that they are a narrow band (reverse Cuthill-McKee),
+/// Cholesky. b: `d` numbers a row, so is the answer. None when the unknowns are not held.
+pub fn sparse_least_squares(a: &[(u32, u32, f64)], rows: usize, n: usize, b: &[f64], d: usize) -> Option<Vec<f64>> {
+    let mut at: Vec<Vec<(u32, f64)>> = vec![Vec::new(); rows];
+    for &(r, c, v) in a {
+        at[r as usize].push((c, v));
+    }
+    let mut normal: Vec<Vec<(u32, f64)>> = vec![Vec::new(); n];
+    let mut rhs = vec![0.0; n * d];
+    for (r, row) in at.iter_mut().enumerate() {
+        row.sort_unstable_by_key(|x| x.0);
+        row.dedup_by(|x, y| {
+            let same = x.0 == y.0;
+            if same {
+                y.1 += x.1;
+            }
+            same
+        });
+        for &(i, v) in row.iter() {
+            for k in 0..d {
+                rhs[i as usize * d + k] += v * b[r * d + k];
+            }
+            normal[i as usize].extend(row.iter().map(|&(j, w)| (j, v * w)));
+        }
+    }
+    let mut trace = 0.0;
+    for (i, row) in normal.iter_mut().enumerate() {
+        row.sort_unstable_by_key(|x| x.0);
+        row.dedup_by(|x, y| {
+            let same = x.0 == y.0;
+            if same {
+                y.1 += x.1;
+            }
+            same
+        });
+        trace += row.iter().find(|x| x.0 as usize == i).map_or(0.0, |x| x.1);
+    }
+    if n == 0 || trace <= 0.0 {
+        return None;
+    }
+    let held = BandCholesky::new(&normal, 1e-14 * trace / n as f64)?;
+    Some(held.solve(&rhs, d))
+}
+
+/// A x = b for a symmetric A with only positive curvature, most of it 0 (`a`: row, column, value of every number that is not 0, both
+/// halves, each place once): the unknowns numbered to a narrow band, Cholesky, the rest worked in once more. None when A is not such a matrix or
+/// so close to one that does not hold its unknowns that another way of solving would give other numbers.
+pub fn sparse_symmetric_solve(a: &[(u32, u32, f64)], n: usize, b: &[f64], d: usize) -> Option<Vec<f64>> {
+    let mut rows: Vec<Vec<(u32, f64)>> = vec![Vec::new(); n];
+    for &(i, j, v) in a {
+        rows[i as usize].push((j, v));
+    }
+    let held = BandCholesky::new(&rows, 0.0)?;
+    let (least, most) = held.l.iter().fold((f64::MAX, 0.0f64), |m, (_, v)| (m.0.min(v[v.len() - 1]), m.1.max(v[v.len() - 1])));
+    if (least / most).powi(2) < 1e-8 {
+        return None;
+    }
+    let mut x = held.solve(b, d);
+    let mut left = b.to_vec();
+    for (i, row) in rows.iter().enumerate() {
+        for &(j, v) in row {
+            for c in 0..d {
+                left[i * d + c] -= v * x[j as usize * d + c];
+            }
+        }
+    }
+    x.iter_mut().zip(held.solve(&left, d)).for_each(|(x, y)| *x += y);
+    Some(x)
+}
+
+/// A symmetric matrix as L times transposed L, its unknowns numbered so that they are a narrow band (reverse Cuthill-McKee).
+struct BandCholesky {
+    order: Vec<u32>,
+    /// every row of L from its first number on: (where that is, the numbers to the diagonal)
+    l: Vec<(usize, Vec<f64>)>,
+}
+
+impl BandCholesky {
+    fn new(normal: &[Vec<(u32, f64)>], more: f64) -> Option<BandCholesky> {
+        let n = normal.len();
+        // the numbering: rings round a point at the rim, backwards
+        let ring = |from: usize, seen: &mut Vec<bool>| {
+            let mut order = vec![from as u32];
+            seen[from] = true;
+            let mut i = 0;
+            while i < order.len() {
+                let mut next: Vec<u32> = normal[order[i] as usize].iter().map(|x| x.0).filter(|&j| !seen[j as usize]).collect();
+                next.sort_unstable_by_key(|&j| (normal[j as usize].len(), j));
+                next.iter().for_each(|&j| seen[j as usize] = true);
+                order.extend(next);
+                i += 1;
+            }
+            order
+        };
+        let (mut order, mut seen) = (Vec::with_capacity(n), vec![false; n]);
+        for i in 0..n {
+            if !seen[i] {
+                let mut from = i;
+                for _ in 0..2 {
+                    from = *ring(from, &mut seen.clone()).last().unwrap() as usize;
+                }
+                order.extend(ring(from, &mut seen));
+            }
+        }
+        order.reverse();
+        let mut place = vec![0usize; n];
+        order.iter().enumerate().for_each(|(k, &i)| place[i as usize] = k);
+        // Cholesky, every row kept from its first number on
+        let mut l: Vec<(usize, Vec<f64>)> = Vec::with_capacity(n);
+        for k in 0..n {
+            let row = &normal[order[k] as usize];
+            let first = row.iter().map(|e| place[e.0 as usize]).min().unwrap_or(k).min(k);
+            let mut v = vec![0.0; k + 1 - first];
+            for e in row {
+                let c = place[e.0 as usize];
+                if c <= k {
+                    v[c - first] = e.1;
+                }
+            }
+            v[k - first] += more;
+            for j in first..k {
+                let (fj, lj) = &l[j];
+                let lo = first.max(*fj);
+                let s: f64 = dots(&v[lo - first..j - first], &lj[lo - fj..j - fj]);
+                v[j - first] = (v[j - first] - s) / lj[j - fj];
+            }
+            let s = v[k - first] - dots(&v[..k - first], &v[..k - first]);
+            if s.is_nan() || s <= 0.0 {
+                return None;
+            }
+            v[k - first] = s.sqrt();
+            l.push((first, v));
+        }
+        Some(BandCholesky { order, l })
+    }
+
+    fn solve(&self, rhs: &[f64], d: usize) -> Vec<f64> {
+        let (order, l) = (&self.order, &self.l);
+        let n = l.len();
+        let mut x = vec![0.0; n * d];
+        for (k, (first, v)) in l.iter().enumerate() {
+            for c in 0..d {
+                let mut y = rhs[order[k] as usize * d + c];
+                for j in *first..k {
+                    y -= v[j - first] * x[j * d + c];
+                }
+                x[k * d + c] = y / v[k - first];
+            }
+        }
+        for k in (0..n).rev() {
+            let (first, v) = &l[k];
+            for c in 0..d {
+                x[k * d + c] /= v[k - first];
+                for j in *first..k {
+                    x[j * d + c] -= v[j - first] * x[k * d + c];
+                }
+            }
+        }
+        let mut out = vec![0.0; n * d];
+        for k in 0..n {
+            out[order[k] as usize * d..][..d].copy_from_slice(&x[k * d..][..d]);
+        }
+        out
+    }
+}
+
+/// The product of two rows, eight numbers at a time.
+fn dots(a: &[f64], b: &[f64]) -> f64 {
+    let mut s = [0.0; 8];
+    let (p, q) = (a.chunks_exact(8), b.chunks_exact(8));
+    let rest: f64 = p.remainder().iter().zip(q.remainder()).map(|(x, y)| x * y).sum();
+    for (x, y) in p.zip(q) {
+        for i in 0..8 {
+            s[i] += x[i] * y[i];
+        }
+    }
+    s.iter().sum::<f64>() + rest
+}
+
 // ------------------------------------------------------------------------------------------ a point cloud
 
 /// The `k` nearest points of every point, nearest first (a grid with about two points a cell).
 pub fn nearest(points: &[P], k: usize) -> Vec<Vec<u32>> {
+    nearest_of(points, &(0..points.len() as u32).collect::<Vec<_>>(), k)
+}
+
+/// The same for the points numbered in `who` only.
+fn nearest_of(points: &[P], who: &[u32], k: usize) -> Vec<Vec<u32>> {
     let n = points.len();
     if n < 2 {
-        return vec![Vec::new(); n];
+        return vec![Vec::new(); who.len()];
     }
     let k = k.min(n - 1);
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
@@ -775,10 +975,8 @@ pub fn nearest(points: &[P], k: usize) -> Vec<Vec<u32>> {
     for (i, p) in points.iter().enumerate() {
         grid.entry(at(*p)).or_default().push(i as u32);
     }
-    points
-        .iter()
-        .enumerate()
-        .map(|(i, &p)| {
+    crate::par::map_if(who.len() > 500, who, 256, |&i| {
+            let (i, p) = (i as usize, points[i as usize]);
             let c = at(p);
             let mut found: Vec<(f64, u32)> = Vec::new();
             let mut r = 0i64;
@@ -820,11 +1018,10 @@ pub fn nearest(points: &[P], k: usize) -> Vec<Vec<u32>> {
             }
             found.into_iter().map(|x| x.1).collect()
         })
-        .collect()
 }
 
-/// The eigenvector of the least eigenvalue of a symmetric 3 x 3 matrix (Jacobi).
-fn least_axis(mut a: [[f64; 3]; 3]) -> P {
+/// The eigenvector of the least eigenvalue of a symmetric 3 x 3 matrix (Jacobi) and the three eigenvalues, the least first.
+fn least_axis(mut a: [[f64; 3]; 3]) -> (P, [f64; 3]) {
     let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     for _ in 0..30 {
         let (mut p, mut q, mut m) = (0, 1, a[0][1].abs());
@@ -856,28 +1053,26 @@ fn least_axis(mut a: [[f64; 3]; 3]) -> P {
             row[q] = s * x + c * y;
         }
     }
-    let k = (0..3).min_by(|&i, &j| a[i][i].total_cmp(&a[j][j])).unwrap();
-    [v[0][k], v[1][k], v[2][k]]
+    let mut o = [0, 1, 2];
+    o.sort_by(|&i, &j| a[i][i].total_cmp(&a[j][j]));
+    let k = o[0];
+    ([v[0][k], v[1][k], v[2][k]], o.map(|i| a[i][i].max(0.0)))
 }
 
-/// Triangles for a point cloud lying on a surface of any shape (a closed object too): round every point the Delaunay
-/// triangles of its neighbours seen along the local normal; those that all three corners find come first, then those two
-/// find, as long as no edge gets more than two triangles and the triangles round a point stay one fan. No edge longer
-/// than `max_edge` (0: no limit). The triangles of each part are turned one way.
-pub fn cloud_triangles(points: &[P], max_edge: f64) -> Vec<T> {
-    let n = points.len();
-    let near = nearest(points, 24);
-    let mut votes: HashMap<T, u32> = HashMap::new();
-    for i in 0..n {
-        let p = points[i];
-        let nb: Vec<u32> = near[i].iter().copied().filter(|&j| dist2(points[j as usize], p) > 0.0).collect();
-        if nb.len() < 3 {
-            continue;
-        }
-        let m = nb.len().min(12);
-        let c = mul(nb[..m].iter().fold(p, |s, &j| add(s, points[j as usize])), 1.0 / (m + 1) as f64);
+/// What a cloud's point knows of the points round it.
+struct Around {
+    near: Vec<u32>,
+    normal: P,
+}
+
+/// The neighbours of every point and the direction square to the surface there. A point whose neighbours all lie along one line (a
+/// scanner's lines, dense along and far apart) looks farther; of 12, 24 and 48 neighbours those count that lie flattest (few at a
+/// rounded edge, many in a scan's noise).
+fn around(points: &[P]) -> Vec<Around> {
+    let axes = |p: P, nb: &[u32]| {
+        let c = mul(nb.iter().fold(p, |s, &j| add(s, points[j as usize])), 1.0 / (nb.len() + 1) as f64);
         let mut a = [[0.0; 3]; 3];
-        for q in nb[..m].iter().map(|&j| points[j as usize]).chain([p]) {
+        for q in nb.iter().map(|&j| points[j as usize]).chain([p]) {
             let d = sub(q, c);
             for x in 0..3 {
                 for y in 0..3 {
@@ -885,113 +1080,268 @@ pub fn cloud_triangles(points: &[P], max_edge: f64) -> Vec<T> {
                 }
             }
         }
-        let nrm = least_axis(a);
-        let ex = unit(if nrm[0].abs() < 0.9 { cross(nrm, [1.0, 0.0, 0.0]) } else { cross(nrm, [0.0, 1.0, 0.0]) });
-        let ey = cross(nrm, ex);
-        // seen along the normal, distances kept (a point round a bend does not come nearer)
-        let q: Vec<[f64; 2]> = nb
-            .iter()
-            .map(|&j| {
-                let d = sub(points[j as usize], p);
-                let (x, y) = (dot(d, ex), dot(d, ey));
-                let l = (x * x + y * y).sqrt();
-                let s = if l > 1e-12 * len(d) { len(d) / l } else { 0.0 };
-                [x * s, y * s]
-            })
-            .collect();
-        // the next corner of the fan of Delaunay triangles round p: the greatest angle over the edge p-a
-        let next = |from: usize, side: f64| -> Option<usize> {
-            let a = q[from];
-            let mut best: Option<(f64, usize)> = None;
-            for (j, b) in q.iter().enumerate() {
-                let turn = side * (a[0] * b[1] - a[1] * b[0]);
-                if j == from || turn <= 1e-9 * (a[0].hypot(a[1]) * b[0].hypot(b[1])) {
-                    continue;
-                }
-                let (u, v) = ([-b[0], -b[1]], [a[0] - b[0], a[1] - b[1]]);
-                let cosine = (u[0] * v[0] + u[1] * v[1]) / (u[0].hypot(u[1]) * v[0].hypot(v[1])).max(1e-300);
-                if best.is_none_or(|x| cosine < x.0) {
-                    best = Some((cosine, j));
-                }
-            }
-            best.map(|x| x.1)
-        };
-        for side in [1.0, -1.0] {
-            let (mut at, mut closed) = (0usize, false);
-            for _ in 0..nb.len() {
-                let Some(j) = next(at, side) else { break };
-                let mut t = [i as u32, nb[at], nb[j]];
-                t.sort_unstable();
-                *votes.entry(t).or_insert(0) += 1;
-                at = j;
-                if at == 0 {
-                    closed = true;
-                    break;
-                }
-            }
-            if closed {
+        least_axis(a)
+    };
+    let look = |i: usize, near: Vec<u32>| {
+        let p = points[i];
+        let near: Vec<u32> = near.into_iter().filter(|&j| dist2(points[j as usize], p) > 0.0).collect();
+        let (mut best, mut need): (Option<(f64, P)>, usize) = (None, 0);
+        for m in [12, 24, 48, 96, 192, 384] {
+            if m > 12 && near.len() <= m / 2 || best.is_some_and(|b| m > 48 || b.0 < 0.01) {
                 break;
+            }
+            let (n, e) = axes(p, &near[..m.min(near.len())]);
+            if e[1] > 0.05 * e[2] && best.is_none_or(|b| e[0] / e[1] < 0.7 * b.0) {
+                if best.is_none() {
+                    need = m;
+                }
+                best = Some((e[0] / e[1], n));
+            }
+        }
+        (best, need, near)
+    };
+    let n = points.len();
+    let mut out: Vec<Around> = Vec::with_capacity(n);
+    let mut lines: Vec<u32> = Vec::new();
+    let all: Vec<u32> = (0..n as u32).collect();
+    let first = nearest(points, 48);
+    for (i, (b, need, mut near)) in crate::par::map_if(n > 500, &all, 256, |&i| look(i as usize, first[i as usize].clone())).into_iter().enumerate() {
+        if b.is_none() || need > 24 {
+            lines.push(i as u32);
+        }
+        near.truncate(24);
+        out.push(Around { near, normal: b.map_or([0.0; 3], |b| b.1) });
+    }
+    if !lines.is_empty() && n > 49 {
+        let near = nearest_of(points, &lines, 384);
+        let at: Vec<usize> = (0..lines.len()).collect();
+        for (&i, (b, need, mut near)) in lines.iter().zip(crate::par::map_if(at.len() > 100, &at, 64, |&k| look(lines[k] as usize, near[k].clone()))) {
+            near.truncate(4 * need.max(24));
+            out[i as usize] = Around { near, normal: b.map_or([0.0; 3], |b| b.1) };
+        }
+    }
+    out
+}
+
+/// Turn the normals of neighbours one way: from the highest point of each part (its normal up) over the flattest ways first. Between two
+/// points the surface is taken as an arc: over a sharp edge too the second normal is the first one mirrored in the plane between them.
+/// Neighbours: joined by a triangle of `found`.
+fn one_way(points: &[P], a: &mut [Around], found: &[T]) {
+    let n = points.len();
+    let mut links: Vec<Vec<u32>> = vec![Vec::new(); n];
+    for t in found {
+        for k in 0..3 {
+            links[t[k] as usize].push(t[(k + 1) % 3]);
+            links[t[(k + 1) % 3] as usize].push(t[k]);
+        }
+    }
+    links.iter_mut().for_each(|l| {
+        l.sort_unstable();
+        l.dedup();
+    });
+    let over = |a: &[Around], i: u32, j: u32| {
+        let (e, n) = (unit(sub(points[j as usize], points[i as usize])), a[i as usize].normal);
+        sub(n, mul(e, 2.0 * dot(e, n)))
+    };
+    let mut order: Vec<u32> = (0..n as u32).collect();
+    order.sort_by(|&i, &j| points[j as usize][2].total_cmp(&points[i as usize][2]).then(i.cmp(&j)));
+    let mut done = vec![false; n];
+    // (least first: how much the normals differ, in steps that sort as whole numbers; the point; the one it comes from)
+    let mut heap: BinaryHeap<std::cmp::Reverse<(u64, u32, u32)>> = BinaryHeap::new();
+    for s in order {
+        if done[s as usize] {
+            continue;
+        }
+        if a[s as usize].normal[2] < 0.0 {
+            a[s as usize].normal = mul(a[s as usize].normal, -1.0);
+        }
+        heap.push(std::cmp::Reverse((0, s, s)));
+        while let Some(std::cmp::Reverse((_, i, from))) = heap.pop() {
+            if done[i as usize] {
+                continue;
+            }
+            done[i as usize] = true;
+            if dot(a[i as usize].normal, over(a, from, i)) < 0.0 {
+                a[i as usize].normal = mul(a[i as usize].normal, -1.0);
+            }
+            for &j in &links[i as usize] {
+                if !done[j as usize] {
+                    let c = 1.0 - dot(over(a, i, j), a[j as usize].normal).abs();
+                    heap.push(std::cmp::Reverse(((c.max(0.0) * 1e12) as u64, j, i)));
+                }
             }
         }
     }
+}
+
+/// Two directions square to a unit vector and to each other, so that x, y, n turn right.
+fn frame(n: P) -> (P, P) {
+    let ex = unit(if n[0].abs() < 0.9 { cross(n, [1.0, 0.0, 0.0]) } else { cross(n, [0.0, 1.0, 0.0]) });
+    (ex, cross(n, ex))
+}
+
+/// The Delaunay triangles round point i of its neighbours, seen along the normal there.
+fn fan(points: &[P], i: usize, a: &Around) -> Vec<T> {
+    let p = points[i];
+    let nb = &a.near;
+    if nb.len() < 2 || a.normal == [0.0; 3] {
+        return Vec::new();
+    }
+    let (ex, ey) = frame(a.normal);
+    // seen along the normal, distances kept (a point round a bend does not come nearer)
+    let q: Vec<[f64; 2]> = nb
+        .iter()
+        .map(|&j| {
+            let d = sub(points[j as usize], p);
+            let (x, y) = (dot(d, ex), dot(d, ey));
+            let l = (x * x + y * y).sqrt();
+            let s = if l > 1e-12 * len(d) { len(d) / l } else { 0.0 };
+            [x * s, y * s]
+        })
+        .collect();
+    // the next corner of the fan of Delaunay triangles round p: the greatest angle over the edge p-a
+    let next = |from: usize, side: f64| -> Option<usize> {
+        let a = q[from];
+        let mut best: Option<(f64, usize)> = None;
+        for (j, b) in q.iter().enumerate() {
+            let turn = side * (a[0] * b[1] - a[1] * b[0]);
+            if j == from || turn <= 1e-9 * (a[0].hypot(a[1]) * b[0].hypot(b[1])) {
+                continue;
+            }
+            let (u, v) = ([-b[0], -b[1]], [a[0] - b[0], a[1] - b[1]]);
+            let cosine = (u[0] * v[0] + u[1] * v[1]) / (u[0].hypot(u[1]) * v[0].hypot(v[1])).max(1e-300);
+            if best.is_none_or(|x| cosine < x.0) {
+                best = Some((cosine, j));
+            }
+        }
+        best.map(|x| x.1)
+    };
+    let mut out = Vec::new();
+    for side in [1.0, -1.0] {
+        let mut at = 0usize;
+        for _ in 0..nb.len() {
+            let Some(j) = next(at, side) else { break };
+            let mut t = [i as u32, nb[at], nb[j]];
+            t.sort_unstable();
+            out.push(t);
+            at = j;
+            if at == 0 {
+                return out;
+            }
+        }
+    }
+    out
+}
+
+/// Triangles for a point cloud lying on a surface of any shape (a closed object too): round every point the Delaunay triangles of its
+/// neighbours seen along the surface's normal there; those that all three corners find come first, then those two find, then those of one
+/// that close a notch or are no longer than the points' distance allows. All are turned one way (the points' normals); a triangle is taken only when no side gets a second triangle on the
+/// same hand and it lies over no other at any of its corners, so every side has at most two triangles and they run one way round.
+/// No edge longer than `max_edge` (0: no limit).
+pub fn cloud_triangles(points: &[P], max_edge: f64) -> Vec<T> {
+    let n = points.len();
+    // points exactly on a grid have several Delaunay triangulations: every point sees the same tiny shifts, so that all choose the same
+    let (lo, hi) = points.iter().fold(([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]), |(l, h), p| {
+        ([0, 1, 2].map(|k| l[k].min(p[k])), [0, 1, 2].map(|k| h[k].max(p[k])))
+    });
+    let tiny = 1e-5 * len(sub(hi, lo)) / (n as f64).sqrt().max(1.0);
+    let moved: Vec<P> = points
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let mut h = (i as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            [0, 1, 2].map(|k| {
+                h ^= h >> 29;
+                h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+                h ^= h >> 32;
+                p[k] + tiny * ((h & 0xFFFF_FFFF) as f64 / 4_294_967_296.0 - 0.5)
+            })
+        })
+        .collect();
+    let mut a = around(points);
+    let all: Vec<u32> = (0..n as u32).collect();
+    let mut found: Vec<T> = crate::par::map_if(n > 500, &all, 256, |&i| fan(&moved, i as usize, &a[i as usize])).into_iter().flatten().collect();
+    found.sort_unstable();
+    one_way(points, &mut a, &found);
     let longest = |t: &T| {
         let q = t.map(|x| points[x as usize]);
         dist2(q[0], q[1]).max(dist2(q[1], q[2])).max(dist2(q[2], q[0]))
     };
-    let mut todo: Vec<(u32, f64, T)> = votes
-        .into_iter()
-        .map(|(t, c)| (c.min(3), longest(&t), t))
-        .filter(|x| x.0 >= 2 && (max_edge <= 0.0 || x.1 <= max_edge * max_edge))
-        .collect();
-    todo.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
-    let mut uses: HashMap<(u32, u32), Vec<u32>> = HashMap::new();
-    let mut fans: Vec<Vec<(u32, u32)>> = vec![Vec::new(); n];
-    let mut out: Vec<T> = Vec::new();
-    for (_, _, t) in todo {
-        let e = [ekey(t[0], t[1]), ekey(t[1], t[2]), ekey(t[2], t[0])];
-        if e.iter().any(|k| uses.get(k).is_some_and(|u| u.len() >= 2)) {
+    let mut todo: Vec<(u32, f64, T)> = Vec::new();
+    for g in found.chunk_by(|a, b| a == b) {
+        let mut t = g[0];
+        let e = longest(&t);
+        if max_edge > 0.0 && e > max_edge * max_edge {
             continue;
         }
-        // a point already closed round takes no more
-        let full = |v: u32| {
-            let f = &fans[v as usize];
-            let ends: HashSet<u32> = f.iter().flat_map(|x| [x.0, x.1]).collect();
-            !f.is_empty() && ends.len() == f.len()
-        };
-        if t.iter().any(|&v| full(v)) {
-            continue;
+        let q = t.map(|x| points[x as usize]);
+        if len(cross(sub(q[1], q[0]), sub(q[2], q[0]))) <= 1e-5 * e {
+            continue;                                // (three points in a line)
         }
-        for k in e {
-            uses.entry(k).or_default().push(out.len() as u32);
+        let up = t.iter().fold([0.0; 3], |s, &x| add(s, a[x as usize].normal));
+        if dot(cross(sub(q[1], q[0]), sub(q[2], q[0])), up) < 0.0 {
+            t.swap(1, 2);
         }
-        fans[t[0] as usize].push((t[1], t[2]));
-        fans[t[1] as usize].push((t[2], t[0]));
-        fans[t[2] as usize].push((t[0], t[1]));
-        out.push(t);
+        todo.push((g.len().min(3) as u32, e, t));
     }
-    // one direction per part
-    let mut seen = vec![false; out.len()];
-    for s in 0..out.len() {
-        if seen[s] {
-            continue;
+    todo.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
+    let frames: Vec<(P, P)> = a.iter().map(|x| frame(x.normal)).collect();
+    let turn = std::f64::consts::TAU;
+    let sector = |v: u32, x: u32, y: u32| {
+        let (ex, ey) = frames[v as usize];
+        let at = |j: u32| {
+            let d = sub(moved[j as usize], moved[v as usize]);
+            dot(d, ey).atan2(dot(d, ex))
+        };
+        let s = at(x);
+        (s, (at(y) - s).rem_euclid(turn))
+    };
+    let mut sides: HashSet<(u32, u32)> = HashSet::with_capacity(3 * todo.len());
+    let mut fans: Vec<Vec<(f64, f64)>> = vec![Vec::new(); n];
+    let mut out: Vec<T> = Vec::new();
+    let mut add_one = |t: T, joined: usize, sides: &mut HashSet<(u32, u32)>| {
+        let e = [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])];
+        if e.iter().any(|x| sides.contains(x)) || joined > 0 && e.iter().filter(|x| sides.contains(&(x.1, x.0))).count() < joined {
+            return false;
         }
-        seen[s] = true;
-        let mut stack = vec![s];
-        while let Some(i) = stack.pop() {
-            let t = out[i];
-            for k in 0..3 {
-                let (a, b) = (t[k], t[(k + 1) % 3]);
-                for &j in &uses[&ekey(a, b)] {
-                    let j = j as usize;
-                    if !seen[j] {
-                        seen[j] = true;
-                        let u = out[j];
-                        if (0..3).any(|m| u[m] == a && u[(m + 1) % 3] == b) {
-                            out[j] = [u[0], u[2], u[1]];
-                        }
-                        stack.push(j);
-                    }
-                }
+        let w = [sector(t[0], t[1], t[2]), sector(t[1], t[2], t[0]), sector(t[2], t[0], t[1])];
+        for (&v, &(s, d)) in t.iter().zip(&w) {
+            if d <= 0.0 || d >= 0.5 * turn {
+                return false;
+            }
+            if fans[v as usize].iter().any(|&(r, f)| {
+                let gap = (s - r).rem_euclid(turn);
+                gap < f - 1e-9 || turn - gap < d - 1e-9
+            }) {
+                return false;
+            }
+        }
+        sides.extend(e);
+        for (&v, &x) in t.iter().zip(&w) {
+            fans[v as usize].push(x);
+        }
+        out.push(t);
+        true
+    };
+    let one = todo.partition_point(|x| x.0 > 1);
+    for x in &todo[..one] {
+        add_one(x.2, 0, &mut sides);
+    }
+    // (over a sharp edge every corner of a square of points may see another half of it: those not much longer than the least triangle that
+    // several see at their corners, or than four points in a row)
+    let mut apart: Vec<f64> = (0..n).map(|i| a[i].near.get(3).map_or(0.0, |&j| dist2(points[i], points[j as usize]))).collect();
+    let mut least = vec![f64::INFINITY; n];
+    for x in &todo[..one] {
+        x.2.iter().for_each(|&i| least[i as usize] = least[i as usize].min(x.1));
+    }
+    apart.iter_mut().zip(&least).filter(|x| x.1.is_finite()).for_each(|(a, &l)| *a = a.max(l));
+    let mut rest: Vec<(T, bool)> = todo[one..].iter().map(|x| (x.2, x.1 <= 4.0 * x.2.iter().map(|&i| apart[i as usize]).sum::<f64>() / 3.0)).collect();
+    for joined in [2, 1, 2] {
+        loop {
+            let before = rest.len();
+            rest.retain(|&(t, short)| !((joined > 1 || short) && add_one(t, joined, &mut sides)));
+            if rest.len() == before {
+                break;
             }
         }
     }
@@ -1083,8 +1433,11 @@ mod tests {
 
     #[test]
     fn a_square_border_gets_two_triangles() {
-        let t = border_triangles(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]]);
-        assert_eq!(t.len(), 2);
+        let q = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]];
+        assert_eq!(border_triangles(&q, &[]).len(), 2);
+        let across = |t: &[T], a: u32, b: u32| t.iter().all(|t| t.contains(&a) && t.contains(&b));
+        assert!(across(&border_triangles(&q, &[[2, 0]]), 1, 3) && across(&border_triangles(&q, &[[1, 3]]), 0, 2));
+        assert!(border_triangles(&q, &[[1, 3], [0, 2]]).is_empty());
     }
 
     #[test]
@@ -1102,6 +1455,115 @@ mod tests {
         assert_eq!(t.len(), 2 * n - 4);
         let vol: f64 = t.iter().map(|t| dot(p[t[0] as usize], cross(p[t[1] as usize], p[t[2] as usize]))).sum::<f64>() / 6.0;
         assert!((vol.abs() - 4.0 / 3.0 * std::f64::consts::PI).abs() < 0.05, "{vol}");
+    }
+
+    /// Every side at most twice, the two ways round; (sides with one triangle, volume).
+    fn whole(p: &[P], t: &[T]) -> (usize, f64) {
+        let mut way: HashSet<(u32, u32)> = HashSet::new();
+        for t in t {
+            for k in 0..3 {
+                assert!(way.insert((t[k], t[(k + 1) % 3])), "a side twice the same way: {t:?}");
+            }
+        }
+        let vol: f64 = t.iter().map(|t| dot(p[t[0] as usize], cross(p[t[1] as usize], p[t[2] as usize]))).sum::<f64>() / 6.0;
+        (way.iter().filter(|x| !way.contains(&(x.1, x.0))).count(), vol)
+    }
+
+    #[test]
+    fn clouds_of_a_box_on_a_grid_and_at_random() {
+        // the corners and sides once each: 12 x 8 x 6 cells
+        let (a, b, c) = (12, 8, 6);
+        let mut p: Vec<P> = Vec::new();
+        for i in 0..=a {
+            for j in 0..=b {
+                for k in 0..=c {
+                    if i == 0 || i == a || j == 0 || j == b || k == 0 || k == c {
+                        p.push([i as f64, j as f64, k as f64]);
+                    }
+                }
+            }
+        }
+        let t = cloud_triangles(&p, 0.0);
+        let (open, vol) = whole(&p, &t);
+        assert_eq!((t.len(), open), (2 * p.len() - 4, 0));
+        assert!((vol - 576.0).abs() < 1e-9, "{vol}");
+        // the same with sharp edges between coarse cells, turned
+        let mut q: Vec<P> = Vec::new();
+        for i in 0..=24 {
+            for j in 0..=16 {
+                for k in 0..=10 {
+                    if i == 0 || i == 24 || j == 0 || j == 16 || k == 0 || k == 10 {
+                        let (x, y, z) = (i as f64, j as f64, k as f64);
+                        q.push([0.8 * x - 0.6 * y, 0.6 * (0.6 * x + 0.8 * y) - 0.8 * z, 0.8 * (0.6 * x + 0.8 * y) + 0.6 * z].map(|v| (v as f32) as f64));
+                    }
+                }
+            }
+        }
+        let t = cloud_triangles(&q, 0.0);
+        let (open, vol) = whole(&q, &t);
+        assert_eq!((t.len(), open), (2 * q.len() - 4, 0));
+        assert!((vol - 3840.0).abs() < 1e-3, "{vol}");
+        // a ball's points at random: some close together, some far apart
+        let mut h = 7u64;
+        let mut rnd = || {
+            h ^= h << 13;
+            h ^= h >> 7;
+            h ^= h << 17;
+            (h >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let q: Vec<P> = (0..4000)
+            .map(|_| {
+                let (z, f) = (2.0 * rnd() - 1.0, std::f64::consts::TAU * rnd());
+                let r = (1.0 - z * z).sqrt();
+                [r * f.cos(), r * f.sin(), z]
+            })
+            .collect();
+        let t = cloud_triangles(&q, 0.0);
+        let (open, _) = whole(&q, &t);
+        assert!(t.len() > 7950 && open < 40, "{} {open}", t.len());
+    }
+
+    #[test]
+    fn sparse_symmetric_solve_finds_the_numbers() {
+        // springs between neighbours of a 30 x 20 grid and to the ground
+        let (w, h) = (30u32, 20u32);
+        let n = (w * h) as usize;
+        let mut full = vec![0.0; n * n];
+        for i in 0..w * h {
+            full[i as usize * (n + 1)] += 0.01 + (i % 7) as f64;
+            for j in [(i % w + 1 < w).then_some(i + 1), (i + w < w * h).then_some(i + w)].into_iter().flatten() {
+                let (i, j, k) = (i as usize, j as usize, 1.0 + (i % 3) as f64);
+                full[i * (n + 1)] += k;
+                full[j * (n + 1)] += k;
+                full[i * n + j] -= k;
+                full[j * n + i] -= k;
+            }
+        }
+        let want: Vec<f64> = (0..2 * n).map(|i| (i as f64).sin() * 100.0).collect();
+        let b: Vec<f64> = (0..2 * n).map(|i| (0..n).map(|j| full[i / 2 * n + j] * want[2 * j + i % 2]).sum()).collect();
+        let a: Vec<_> = (0..n * n).filter(|&i| full[i] != 0.0).map(|i| ((i / n) as u32, (i % n) as u32, full[i])).collect();
+        let x = sparse_symmetric_solve(&a, n, &b, 2).unwrap();
+        assert!(x.iter().zip(&want).all(|(x, y)| (x - y).abs() < 1e-11), "{:?}", x.iter().zip(&want).map(|(x, y)| (x - y).abs()).fold(0.0, f64::max));
+        assert!(sparse_symmetric_solve(&[(0, 0, 1.0), (1, 1, 1e-9)], 2, &[1.0, 1.0], 1).is_none(), "nearly not held");
+        assert!(sparse_symmetric_solve(&[(0, 0, 1.0), (0, 1, 2.0), (1, 0, 2.0), (1, 1, 1.0)], 2, &[1.0, 1.0], 1).is_none(), "a saddle");
+    }
+
+    #[test]
+    fn sparse_least_squares_of_a_plate() {
+        // u_xx = 0 along a chain held at both ends by heavy rows: the straight line
+        let n = 50;
+        let mut a: Vec<(u32, u32, f64)> = vec![(0, 0, 100.0), (1, n - 1, 100.0)];
+        for i in 1..n - 1 {
+            a.extend([(i + 1, i - 1, 1.0), (i + 1, i, -1.5), (i + 1, i, -0.5), (i + 1, i + 1, 1.0)]);
+        }
+        let mut b = vec![0.0; 2 * n as usize];
+        (b[0], b[1], b[2], b[3]) = (100.0, 0.0, 300.0, 700.0);
+        let x = sparse_least_squares(&a, n as usize, n as usize, &b, 2).unwrap();
+        for i in 0..n as usize {
+            let s = i as f64 / 49.0;
+            assert!((x[2 * i] - 1.0 - 2.0 * s).abs() < 1e-5 && (x[2 * i + 1] - 7.0 * s).abs() < 1e-5, "{i} {:?}", &x[2 * i..2 * i + 2]);
+        }
+        assert!(sparse_least_squares(&[], 1, 2, &[0.0], 1).is_none());
     }
 
     #[test]

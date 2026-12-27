@@ -207,7 +207,7 @@ def base_spec(tool, run, others=(), crease=False, **more):
     return {"tool": tool, "curves": [items[i][1] for i in order if items[i][0] == "C"], "surfaces": [s.name for s in surfs],
             "run": {"of": [surfs.index(run[i][1]) for i in order], "flags": [[bool(m.rev), m.sign < 0] for m in R.members], **more_run},
             "loops": {s.name: json.loads(s[TRIM_KEY])["loops"] if TRIM_KEY in s and not any(s.name == it[1] for it in items if it[0] == "E")
-                      else None for s in surfs}, **more}                  # (of edges: read when it is built, see `result`)
+                      else None for s in surfs}, "tip": True, **more}                  # (of edges: read when it is built, see `result`)
 
 
 # --------------------------------------------------------------------------- the surfaces under a run
@@ -844,7 +844,8 @@ def result(sc, spec, curves=None, surfs=None):
     key = json.dumps({k: v for k, v in spec.items() if k not in _OWN and k != "loops"}, sort_keys=True) + json.dumps(loops) \
         + repr((curves, surfs))
     if _cache.get("key") != key:
-        rn = spec["run"]
+        from .pointedge import beside
+        rn, sc = spec["run"], beside(sc, spec, *curves)
         na = spec.get("n_a", len(surfs))                        # (Symmetric Fillet: then the second set)
         R = Run(sc, curves, surfs[:na], rn["of"], [loops[n] for n in spec["surfaces"][:na]], rn["flags"], angle=SHARP if rn.get("crease") else ANGLE)
         _cache["res"] = _maker(spec["tool"])(sc, R, spec, surfs[na:], [loops[n] for n in spec["surfaces"][na:]])

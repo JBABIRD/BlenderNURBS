@@ -57,6 +57,8 @@ def reach(g, f, D, h):
 def accelerated_surface(sc, S, crv, opts, tol, stations=41):
     """(SurfT, contact (u, v) list, contact points O) of the Accelerated Surface along `crv` on S."""
     from .fflange import _fit_tracks
+    from .pointedge import beside
+    sc = beside(sc, opts, crv)
     g = {"G1": 1, "G2": 2, "G3": 3}[opts.get("continuity", "G2")]
     m = g + 1
     L = float(opts.get("length", 20.0))
@@ -310,7 +312,7 @@ class SURFCORE_OT_accelerated_surface(bpy.types.Operator):
             self.report({'INFO'}, "Accelerated Surface: pick a curve on a surface (or a curve and its surface), or a surface edge (Pick > Edge)")
             return {'CANCELLED'}
         opts = {"length": self.length, "normal_distance": self.normal_distance, "continuity": self.continuity,
-                "form": self.form, "flip": self.flip, "rule": "ALIAS2027B"}
+                "form": self.form, "flip": self.flip, "rule": "ALIAS2027B", "tip": True}
         if self.explicit:
             opts["explicit"] = [self.u_degree, self.u_spans]
         made, notes = [], []

@@ -274,6 +274,32 @@ def _start_binormal(crv, t0):
     return np.cross(t, n)
 
 
+_frames = {}                                    # {bend curve: _bend_frames}: the same for every target and every part of its fit
+
+
+def _bend_frames(crv):
+    """Along the bend curve: lengths, points, tangents and the two directions across."""
+    key = crv[0], tuple(crv[1]), tuple(map(tuple, crv[2])), None if crv[3] is None else tuple(crv[3])
+    if key in _frames:
+        return _frames[key]
+    L, C, T = _curve_frames(crv, 4000)                # fine: the lengths along it within ~1e-4 mm
+    # the frame at the start, as Alias 2027.1's Bend Rig: the first cross direction along the curve's Frenet binormal
+    # there (a straight start: along T x (T x Z)), the second against its normal; then carried rotation-minimising
+    N = [_start_binormal(crv, T[0])]
+    for a, b in zip(T[:-1], T[1:]):                  # parallel transport (double reflection would do the same)
+        N.append(_rotate_between(a, b, N[-1]))
+    N = np.array(N)
+    N -= (N * T).sum(axis=1, keepdims=True) * T
+    N /= np.linalg.norm(N, axis=1, keepdims=True)
+    out = L, C, T, N, np.cross(T, N)
+    for x in out:
+        x.flags.writeable = False
+    while len(_frames) > 3:
+        _frames.pop(next(iter(_frames)))
+    _frames[key] = out
+    return out
+
+
 def bend_points(P, axis, lo, hi, crv, fit_length=False, slide=0.0, rotate=0.0, scale=1.0, width=1.0):
     """Points of targets laid along `axis` bent onto the world curve `crv` (see the module docstring); `slide`: where
     the targets' middle goes along the curve (its length from the start; Fit Length off); before that they are
@@ -286,16 +312,7 @@ def bend_points(P, axis, lo, hi, crv, fit_length=False, slide=0.0, rotate=0.0, s
         Q = scale * D
         Q[:, i], Q[:, j] = width * (cr * D[:, i] - sr * D[:, j]), width * (sr * D[:, i] + cr * D[:, j])
         P, lo, hi = c + Q, c + scale * (lo - c), c + scale * (hi - c)
-    L, C, T = _curve_frames(crv, 4000)                # fine: the lengths along it within ~1e-4 mm
-    # the frame at the start, as Alias 2027.1's Bend Rig: the first cross direction along the curve's Frenet binormal
-    # there (a straight start: along T x (T x Z)), the second against its normal; then carried rotation-minimising
-    N = [_start_binormal(crv, T[0])]
-    for a, b in zip(T[:-1], T[1:]):                  # parallel transport (double reflection would do the same)
-        N.append(_rotate_between(a, b, N[-1]))
-    N = np.array(N)
-    N -= (N * T).sum(axis=1, keepdims=True) * T
-    N /= np.linalg.norm(N, axis=1, keepdims=True)
-    B = np.cross(T, N)
+    L, C, T, N, B = _bend_frames(crv)
     length = (hi[k] - lo[k]) or 1.0
     if fit_length:
         s = (P[:, k] - lo[k]) * (L[-1] / length)

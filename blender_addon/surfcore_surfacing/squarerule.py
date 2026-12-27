@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Square as Alias 2027.1 builds it (alias_check/SQUARE_2027.md): Boundary Blend, G1 boundaries with Blend Type Linear and Cubic, Influence, Max. New
-Spans, Colinear; G2 boundaries with Linear (class Curvature, key "rule_g2"). Used when the history holds "rule": "ALIAS2027"; older histories keep surftools.square_blend / square_continuity. numpy only besides the core.
+Spans, Colinear; G2 boundaries with Linear (class Curvature, key "rule_g2": "ALIAS2027B", before 2026-12-27 "ALIAS2027": other places where a span is added). Used when the history holds "rule": "ALIAS2027"; older histories keep surftools.square_blend / square_continuity. numpy only besides the core.
 
 Nets are arrays (nu, nv, 3) on knots over 0 .. 1; boundaries: "V0" (v = 0, along u), "U1", "V1", "U0"."""
 import numpy as np
@@ -11,7 +11,8 @@ MAX_NEW = 10                    # Alias: Max. New Spans per boundary
 TOL = 0.1                       # degrees: Alias' tangent tolerance
 SAMPLES = 1001                  # where the angle along a boundary is looked at
 CTOL = 0.1                      # Alias: relative curvature difference
-CPLACES = 20                    # G2: places a span where the curvature is looked at (a stand-in, see `Curvature.worst`)
+CPLACES = 20                    # G2, histories with "rule_g2": "ALIAS2027": places a span where the curvature is looked at (a stand-in, see `Curvature.worst`)
+ELEVENTHS = np.arange(12) / 11.0    # G2 since 2026-12-27 ("ALIAS2027B"): where in every span Alias looks at the angle and the curvature
 FADE = 11                       # Linear: a boundary's change of tangent reaches at most that many CV rows inwards
 
 
@@ -367,11 +368,11 @@ def curvature_sites(k, p):
 
 
 class Curvature(Tangent):
-    """Square with G2 Curvature on some boundaries (levels: {boundary: "G1" or "G2"}), Blend Type Linear: the second CV row as in Tangent, the third moved
+    """Square with G2 Curvature on some boundaries (levels: {boundary: "G1" or "G2"}), Blend Type Linear or Cubic (the same with G2): the second CV row as in Tangent, the third moved
     along the neighbour's normal until the second derivative across has the neighbour's curvature in that direction. C has degree 5 or more."""
-    def __init__(self, C, sides, levels, max_new=MAX_NEW, at_middle=True):
-        super().__init__(C, sides, max_new=max_new, at_middle=at_middle)
-        self.levels, self.jets = levels, {}
+    def __init__(self, C, sides, levels, max_new=MAX_NEW, at_middle=True, elevenths=True, held=()):
+        super().__init__(C, sides, max_new=max_new, at_middle=at_middle, held=held)
+        self.levels, self.jets, self.elevenths = levels, {}, elevenths
 
     def _steps(self, e):
         a = 1 - _along(e)
@@ -418,7 +419,7 @@ class Curvature(Tangent):
         for e, rows in [(e, self._rows(e)) for e in self.sides]:
             V = _rows(self.N.P, e)
             for x, i in (("0", 0), ("1", -1)):
-                if ("U" if e[0] == "V" else "V") + x in self.sides:
+                if any(("U" if e[0] == "V" else "V") + x in b for b in (self.sides, self.held)):
                     continue
                 for j, r in enumerate(rows):
                     if np.linalg.norm(V[i, j + 1] - r[i]) > 1e-9 * size:
@@ -465,9 +466,50 @@ class Curvature(Tangent):
         A, q = _dot(A, n) / s, q / s
         return np.abs(A - q) / np.maximum(np.maximum(np.abs(A), np.abs(q)), max(floor * np.abs(q).max(), 1e-12 / self.sides[e].size))
 
+    def beside(self, e, x):
+        """at the parameters x of boundary e: the angle to the neighbour (degrees) and the difference of the normal curvatures square to the edge as part of
+        their sum (sizes)"""
+        a = _along(e)
+        k, d = self.N.k[a], self.N.d[a]
+        B, V, J = _basis(k, d, x), _rows(self.N.P, e), self._jet(e, x)
+        h1, h2, h = self._steps(e)
+
+        def along(row, p, q):                       # the derivative of a CV row: its degree and knots afterwards too
+            return (p * np.diff(row, axis=0).T / (q[p + 1:-1] - q[1:-p - 1])).T, p - 1, q[1:-1]
+        cross = (V[:, 1] - V[:, 0]) / h1
+        one = along(V[:, 0], d, k)
+        two = along(*one)
+        mixed = along(cross, d, k)
+        own = [_basis(one[2], one[1], x) @ one[0], B @ cross, _basis(two[2], two[1], x) @ two[0], _basis(mixed[2], mixed[1], x) @ mixed[0]]
+        own.append((B @ (V[:, 2] - V[:, 1]) / h2 - own[1]) / h)
+        n, t = _unit(np.cross(J[0], J[1])), _unit(own[0])
+        w = np.cross(n, t)
+
+        def bend(X, Y, XX, XY, YY):
+            Xt, Xw, Yt, Yw = _dot(X, t), _dot(X, w), _dot(Y, t), _dot(Y, w)
+            D = Xt * Yw - Xw * Yt
+            r, s = -Yt / D, Xt / D
+            return r * r * _dot(XX, n) + 2.0 * r * s * _dot(XY, n) + s * s * _dot(YY, n)
+        A, G = bend(*own), bend(*J)
+        turn = np.degrees(np.arcsin(np.clip(np.linalg.norm(np.cross(_unit(np.cross(t, own[1])), n), axis=1), 0.0, 1.0)))
+        return turn, np.abs(A - G) / np.maximum(np.abs(A) + np.abs(G), 1e-12 / self.sides[e].size)
+
+    def looked_at(self, e):
+        """the places Alias looks at on boundary e, and `beside` there"""
+        k, d = self.N.k[_along(e)], self.N.d[_along(e)]
+        br = np.unique(np.round(k[d:len(k) - d], 12))
+        x = np.unique((br[:-1, None] + np.diff(br)[:, None] * ELEVENTHS).ravel())
+        return (x,) + self.beside(e, x)
+
     def worst(self, e, ang):
-        """where boundary e needs a span: at the largest angle over the tolerance, else (G2) at the largest relative curvature difference over 10 %. At
-        how many places Alias looks was not found out: 20 a span give its spans in 7 of 8 recordings, more in the last."""
+        """where boundary e needs a span: at the largest angle over the tolerance, else (G2) at the largest relative curvature difference. Alias looks at
+        the ends and ten places between of every span, at the curvature square to the edge, and lets it differ by 10 % of both together
+        (`elevenths`). Histories from before that was known: at 20 places a span, by 10 % of the larger one, the angle everywhere."""
+        if self.elevenths:
+            x, turn, off = self.looked_at(e)
+            if turn.max() > TOL:
+                return float(x[int(np.argmax(turn))])
+            return float(x[int(np.argmax(off))]) if self.levels[e] == "G2" and off.max() > CTOL else None
         if ang.max() > TOL:
             return float(self.x[int(np.argmax(ang))])
         if self.levels[e] == "G2":
@@ -487,7 +529,11 @@ class Curvature(Tangent):
             for e in self.sides:
                 ang = self.angles(e)
                 t = self.worst(e, ang)
-                left[e] = float(ang.max()), float(self.curvature_off(e, self.x[::5], 0.05).max()) if self.levels[e] == "G2" else 0.0
+                if self.elevenths:
+                    _x, turn, off = self.looked_at(e)
+                    left[e] = float(turn.max()), float(off.max()) if self.levels[e] == "G2" else 0.0
+                else:
+                    left[e] = float(ang.max()), float(self.curvature_off(e, self.x[::5], 0.05).max()) if self.levels[e] == "G2" else 0.0
                 if t is not None and self.added[e] < self.max_new:
                     a = _along(e)
                     self.added[e] += 1
@@ -507,15 +553,15 @@ class Curvature(Tangent):
 
 
 def covers(S, spec, want):
-    """the cases compared with Alias: polynomial, degree 3 or more, only G1 Tangent boundaries; with "rule_g2" also G2 Curvature where Blend Type is
-    Linear, no boundary Colinear or at G0 Position and Explicit Control, if on, has degree 5 or more"""
+    """the cases compared with Alias: polynomial, degree 3 or more, only G1 Tangent boundaries; with "rule_g2" also G2 Curvature where no
+    boundary is Colinear and Explicit Control, if on, has degree 5 or more ("ALIAS2027": only Blend Type Linear and no G0 Position)"""
     if spec.get("rule") != "ALIAS2027" or S[0] < 3 or S[1] < 3 or not (S[7] is None or all(abs(w - 1.0) < 1e-12 for w in S[7])):
         return False
     if all(lv == "G1" for lv in want.values()):
         return True
     ex = spec.get("explicit")
-    return spec.get("rule_g2") == "ALIAS2027" and all(lv in ("G1", "G2") for lv in want.values()) and spec.get("blend_type") != "CUBIC" \
-        and not any(spec.get(f"cont_b{i}") == "POSITION" for i in range(1, 5)) \
+    plain = spec.get("blend_type") != "CUBIC" and not any(spec.get(f"cont_b{i}") == "POSITION" for i in range(1, 5))
+    return (spec.get("rule_g2") == "ALIAS2027B" or spec.get("rule_g2") == "ALIAS2027" and plain) and all(lv in ("G1", "G2") for lv in want.values()) \
         and (min(ex["deg_u"], ex["deg_v"]) >= 5 if ex else all(f"cont_b{k + 1}" in (spec.get("colinear_off") or ()) for k in want))
 
 
@@ -527,6 +573,12 @@ def boundary_curve(S, e):
     return lambda t: _basis(N.k[a], N.d[a], np.asarray(t, dtype=np.float64)) @ row
 
 
+def _held(first, spec):
+    """the boundaries at G0 Position: they keep their CVs"""
+    return [b for e, keys in zip(first, (("cont_b1", "cont_b3"), ("cont_b2", "cont_b4"))) for b, key in zip((e, e[0] + "10"[int(e[1])]), keys)
+            if spec.get(key) == "POSITION"]
+
+
 def curvature(sc, S, first, masters, levels, spec):
     """S as in `tangent`, with G2 Curvature on the edges where `levels` says so. Returns (surface, {edge of S: (largest angle, degrees, largest relative
     curvature difference)})."""
@@ -534,7 +586,7 @@ def curvature(sc, S, first, masters, levels, spec):
     blends = spec.get("blend_13", 0.5), spec.get("blend_24", 0.5)
     S = coons(S, first, *blends)
     sides = {e: Neighbour(sc, M, me, boundary_curve(S, e)) for e, (M, me) in masters.items()}
-    more = levels, spec.get("max_new_spans", MAX_NEW), spec.get("insert_mid", True) is not False
+    more = levels, spec.get("max_new_spans", MAX_NEW), spec.get("insert_mid", True) is not False, spec.get("rule_g2") == "ALIAS2027B", _held(first, spec)
     T = Curvature(Net.of(S), sides, *more)
     if T.free_ends():                           # the patch between the boundaries as they are now
         T = Curvature(Net.of(coons(T.N.surface(S), first, *blends)), sides, *more)
@@ -546,9 +598,7 @@ def tangent(sc, S, first, masters, spec, colinear):
     """S (a Coons patch, or with Explicit Control its rebuilt form) tangent to the neighbours. first: Boundary 1 and 2 as edges of S; masters:
     {edge of S: (surface, its edge)}; colinear: edges of S. Returns (surface, {edge of S: largest angle, degrees})."""
     sides = {e: Neighbour(sc, M, me, boundary_curve(S, e)) for e, (M, me) in masters.items()}
-    inf, held = [1.0, 1.0], []
-    for e, keys in zip(first, (("cont_b1", "cont_b3"), ("cont_b2", "cont_b4"))):
-        held += [b for b, key in zip((e, e[0] + "10"[int(e[1])]), keys) if spec.get(key) == "POSITION"]
+    inf, held = [1.0, 1.0], _held(first, spec)
     for e, key in zip(first, ("influence_13", "influence_24")):
         inf[1 - _along(e)] = spec.get(key, 1.0)
     more = spec.get("blend_type") == "CUBIC", inf, colinear, spec.get("max_new_spans", MAX_NEW), spec.get("insert_mid", True) is not False, held

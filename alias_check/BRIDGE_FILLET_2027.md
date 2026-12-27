@@ -68,3 +68,26 @@ Fillet group shows Surface Fillet again.
 Surfcore v0.336.0: arc::bridge_arc_degree, build::fillet_bridge_explicit, surftools.clip_along_u; Rust test
 bridge_arc_degree_matches_alias_2027_1, smoke test "Bridge fillet range Alias".
 
+
+## Start and End (Alias 2027.1, 2026-12-27, `bridge_fillet_ends_2027.json`)
+
+31 fillets on ribs along z (flat surfaces of degree 1 x 1, made over the MCP server, tool run with its defaults): the walls and the
+bridge surface of different lengths, tilted walls, bridge surfaces with a slanted end, primary and secondary swapped, Start / End
+Default and Extend. All results: degree 5 x 5, 1 x 1 span.
+
+- **Default**: the fillet ends where the first of the three surfaces ends. It does not run on past the bridge surface.
+- **Extend**: it ends where the last of the two walls ends (the other surfaces are carried on). The length of the bridge surface plays
+  no part.
+- Every end is square to the fillet: one place along it for the whole section, not the plane of the walls' edges. The tapered rib of
+  2026-11-11 has its CV box from that (y to 100.1118; an end in the plane y = 100 gives 100.0).
+- Slanted end of the bridge surface: the smaller of two places counts, where the ball's centre and where the contact on the
+  *primary* wall pass over its border. The contact on the secondary wall is not looked at (cells 18 to 32).
+- Direction: from start to end along (normal of the bridge surface) x (normal of the primary wall), both toward the ball.
+- The bridge surface has to reach past both walls: x 20 .. 30, 22 .. 29 and 23 .. 60 between walls at 20 and 30 give "Could not
+  build the guide rail."
+
+Surfcore from 2026-12-27 (`build::fillet_bridge_ends`, history key `ends` = [Extend at start, Extend at end]): all 31 recordings
+within 0.021 mm, 17 of them within 0.0001 mm (the others: tilted walls and Extend, the fit along the fillet, tolerance 0.01 mm); the
+tapered rib within 0.0002 mm. Where the bridge surface does not reach the walls Surfcore still builds the fillet, over the part where
+the ball's centre is above it. Older histories (no `ends`) run from wall end to wall end as before, with their message.
+Not compared: curved bridge surfaces with a slanted end, trimmed inputs, several surfaces on a side, Bridge Treatment.

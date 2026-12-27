@@ -5,6 +5,7 @@ first, each on its own, so that they stay on the neighbours' edges; the CVs insi
 also their tangent planes there. Surfcore's own fit: Alias' for such pieces is not recorded."""
 import numpy as np
 
+from . import dense
 from .combinefit import Piece, basis
 
 SIDE = 161                      # points along a side
@@ -156,6 +157,7 @@ class Run:
             d = np.diff(np.eye(n), 2, axis=0)
             D2.append(np.kron(d, np.eye(m)) * np.sqrt(w) if ax == 0 else np.kron(np.eye(m), d) * np.sqrt(w))
         D2 = np.concatenate(D2)
+        fair2 = dense.gram(D2) if max(smooth) > 0 else 0.0
         u = v = kept = None
         for turn in range(ROUNDS + 1):
             S = Piece((p, q, ku.tolist(), kv.tolist(), nu, nv, X.reshape(-1, 3), None), 0, (0, 0))
@@ -176,7 +178,7 @@ class Run:
             A = np.zeros((3 * m, 3 * m))
             for i in range(3):
                 for j in range(i, 3):
-                    A[i * m:(i + 1) * m, j * m:(j + 1) * m] = W.T @ (K[:, i, j, None] * W)
+                    A[i * m:(i + 1) * m, j * m:(j + 1) * m] = dense.tdot(W, K[:, i, j, None] * W)
                     A[j * m:(j + 1) * m, i * m:(i + 1) * m] = A[i * m:(i + 1) * m, j * m:(j + 1) * m]
             r = (W.T @ (K @ self.P[:, :, None])[:, :, 0]).T.ravel()
             t = np.linspace(0.0, 1.0, SIDE)
@@ -184,12 +186,12 @@ class Run:
             for M, cross in zip(self.normals, (np.einsum("ai,j->aij", Bu, basis(kv, q, [0.0], 1)[0]), np.einsum("i,aj->aij", basis(ku, p, [1.0], 1)[0], Bv),
                                                np.einsum("ai,j->aij", Bu, basis(kv, q, [1.0], 1)[0]), np.einsum("i,aj->aij", basis(ku, p, [0.0], 1)[0], Bv))):
                 J = (M[:, :, None] * cross.reshape(SIDE, 1, m)).reshape(SIDE, 3 * m) * (TANGENT / np.sqrt(SIDE))
-                A += J.T @ J
-            fair = D2.T @ D2 * (np.trace(A[:m, :m]) / max(np.trace(D2.T @ D2), 1e-300)) * max(smooth) if max(smooth) > 0 else 0.0
+                A += dense.gram(J)
+            fair = fair2 * (np.trace(A[:m, :m]) / max(np.trace(fair2), 1e-300)) * max(smooth) if max(smooth) > 0 else 0.0
             for i in range(3):
                 A[i * m:(i + 1) * m, i * m:(i + 1) * m] += fair + 1e-12 * np.eye(m)
             f3, x = np.tile(inner, 3), X.reshape(-1, 3).T.ravel()
-            x[f3] = np.linalg.solve(A[np.ix_(f3, f3)], r[f3] - A[np.ix_(f3, ~f3)] @ x[~f3])
+            x[f3] = dense.solve(A[np.ix_(f3, f3)], r[f3] - A[np.ix_(f3, ~f3)] @ x[~f3])
             X = x.reshape(3, m).T.reshape(nu, nv, 3)
         dev, X, S = kept
         if dev > tol:

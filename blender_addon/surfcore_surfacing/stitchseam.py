@@ -439,7 +439,8 @@ def stations(sc, S, crv, flow0, flow1, rng=(0.0, 1.0), n=41, SX=None, pad=0.0, w
     (the centres then lie on SX, S extended). Alias: a curve that ends inside S goes on straight to S's edge; width:
     Flow Extend goes on until the strip's corners, width off the curve on both sides (sides: 0 the curve itself),
     have left S too, Default draws
-    the ends back until both corners lie in S: (arc lengths, centres, tangents, sides n x t, normals)."""
+    the ends back until both corners lie in S: (arc lengths, centres, tangents, sides n x t, normals). At a side of S closed to a point (sc: a
+    pointedge.Beside) S has no width and cannot be carried on: there the other flows begin where the strip's width is reached."""
     P, T, sl = _sample_curve(sc, crv)
     L = float(sl[-1])
     (u0, u1), (v0, v1) = _domain(S)
@@ -533,6 +534,24 @@ def stations(sc, S, crv, flow0, flow1, rng=(0.0, 1.0), n=41, SX=None, pad=0.0, w
             lo, hi = (mid, hi) if inside(mid) else (lo, mid)
         return abs(lo - s_end)
 
+    def wide_from(s_end, sign):
+        """How far inwards from s_end, a point of S, the strip has its width (0: the end does not lie in such a point, or nowhere on half the curve)."""
+        if not getattr(sc, "in_point", lambda *_a: False)(S, P[0 if s_end == 0.0 else -1]):
+            return 0.0
+
+        def fits(s):
+            c, t, sd, nn = (x[None] for x in frame(s))
+            return all(abs(float((strip_edge(sc, SX, c, t, g * sd, nn, 1.25 * width)[0][0] - c[0]) @ t[0])) < 1e-5 * width for g in sides if g)
+        lo, hi = 0.0, 0.0
+        while not fits(s_end + sign * hi):
+            lo, hi = hi, hi + L / 80.0
+            if hi > 0.5 * L:
+                return 0.0
+        for _ in range(30 if hi else 0):
+            mid = 0.5 * (lo + hi)
+            lo, hi = (lo, mid) if fits(s_end + sign * mid) else (mid, hi)
+        return hi
+
     a, b = sorted((min(max(rng[0], 0.0), 1.0) * L, min(max(rng[1], 0.0), 1.0) * L))
     if b - a <= 1e-9 * (1.0 + L):
         raise ValueError("the range along the curve is empty")
@@ -555,6 +574,10 @@ def stations(sc, S, crv, flow0, flow1, rng=(0.0, 1.0), n=41, SX=None, pad=0.0, w
             a += drawn_back(a, 1.0)
         if b >= L and flow1 == "DEFAULT":
             b -= drawn_back(b, -1.0)
+        if a == 0.0 and flow0 and flow0 != "DEFAULT":
+            a = wide_from(0.0, 1.0)
+        if b == L and flow1 and flow1 != "DEFAULT":
+            b -= wide_from(L, -1.0)
     ss = np.linspace(a, b, n)
     C, Tt, Sd, NN = [], [], [], []
     for s in ss:
@@ -994,18 +1017,20 @@ def compute(sc, crv, S, spec, loops=(), others=(), progress=None):
     corner_sides = (1.0, -1.0)
     if st == "DECK":                                     # the strip lies on one side only
         corner_sides = (0.0, next(sig for sig, side in sides.items() if side))
+    from .pointedge import beside
+    near = beside(sc, spec, crv)                         # (the normals along the curve, also where it runs into the surface's point)
     flows = (spec["flow_start"], spec["flow_end"])
     meet = [f not in ("DEFAULT", "EXTEND") for f in flows]
-    fr = stations(sc, S, crv, flows[0], flows[1], rng, SX=SX, width=W + g2,
+    fr = stations(near, S, crv, flows[0], flows[1], rng, SX=SX, width=W + g2,
                   sides=corner_sides)
     if any(meet):                                        # the seams run past S's edges first
-        fr_seam = stations(sc, S, crv, *("EXTEND" if m else f for f, m in zip(flows, meet)), rng, SX=SX,
+        fr_seam = stations(near, S, crv, *("EXTEND" if m else f for f, m in zip(flows, meet)), rng, SX=SX,
                            width=W + g2, sides=corner_sides)
     else:
         fr_seam = fr
     ss = fr[0]
     length = float(ss[-1] - ss[0])
-    fr_lines = stations(sc, S, crv, spec["flow_start"], spec["flow_end"], rng, n=81, SX=SX, pad=2.0 * (W + g2))
+    fr_lines = stations(near, S, crv, spec["flow_start"], spec["flow_end"], rng, n=81, SX=SX, pad=2.0 * (W + g2))
 
     def edge_points(sig, off):
         if off <= 0.0:
@@ -1015,6 +1040,9 @@ def compute(sc, crv, S, spec, loops=(), others=(), progress=None):
     up = -1.0 if spec["flip_surface_side"] else 1.0
     tol = spec["tol"]
     out = {"seams": [], "stitches": {}, "lines": {}, "edges": {}, "notes": []}
+    if spec.get("tip") and near.in_point(S, _sample_curve(sc, crv, 3)[0][0]) and rng[0] <= 0.0 and ss[0] > 1e-3 * W \
+            or spec.get("tip") and near.in_point(S, _sample_curve(sc, crv, 3)[0][-1]) and rng[1] >= 1.0 and L0 - ss[-1] > 1e-3 * W:
+        out["notes"].append("the strip ends where the surface has its width, short of the point the surface runs into")
 
     def add_line(sig, off):
         out["edges"][sig] = edge_points(sig, off)
@@ -1933,6 +1961,7 @@ class SURFCORE_OT_stitch_seam(bpy.types.Operator):
 
     def spec(self, context):
         sp = {k: getattr(self, k) for k in self.OPTIONS}
+        sp["tip"] = True
         sp["tol"] = max(float(getattr(context.scene, "surfcore_tol_position", 1e-5)), 1e-9)
         return sp
 

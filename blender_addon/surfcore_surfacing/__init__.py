@@ -662,7 +662,7 @@ def align_start(slave, link):
 
 def do_align_alias(slave, master, link):
     """Align with Alias' rule and options (link["rule"] == "ALIAS"; opts "planes" since 2026-12-27: where the slave's edge goes on the master's, older
-    links keep the fraction of arc length) and write the slave; `link` gets the slave's CVs
+    links keep the fraction of arc length; "cubic": two curved edges as Alias, links without it keep their shape) and write the slave; `link` gets the slave's CVs
     from before and after, so that the next update starts from the same ones. Returns (betas, far, contact uv, gap)."""
     from .surfedit import polynomial_surface
     M, loops, data, edge = polynomial_surface(surface_tuple(master, True)), [], [], link["master_edge"]
@@ -2399,6 +2399,7 @@ class SURFCORE_OT_blend_surface(bpy.types.Operator):
                 link["crown"] = cr
         if (self.flow_start, self.flow_end) != ("EDGE", "EDGE"):
             link["flow"] = [self.flow_start, self.flow_end]
+            link["narrow"] = True               # (near a surface's point: directions of unit length, freeform._Side.narrows)
         rng = [[round(self.primary_start, 6), round(self.primary_end, 6)], [round(self.secondary_start, 6), round(self.secondary_end, 6)]]
         if self.modify_range and "EDGE" not in (self.flow_start, self.flow_end) and rng != [[0.0, 1.0], [0.0, 1.0]]:
             link["range"] = rng
@@ -2665,7 +2666,7 @@ class SURFCORE_OT_align(bpy.types.Operator):
         tol = float(getattr(context.scene, "surfcore_tol_position", 1e-5))
         link = {"rule": "ALIAS", "master": master.name, **where, "level": self.continuity, "tangent_scale": self.tangent_scale,
                 "ends": ends, "refine_tol": 0.0 if self.explicit_control else tol,
-                "opts": {"influence": self.influence if self.use_influence else 0.0, "planes": True, "tangent_balance": self.tangent_balance,
+                "opts": {"influence": self.influence if self.use_influence else 0.0, "planes": True, "cubic": True, "tangent_balance": self.tangent_balance,
                          "partial": self.partial and not self.lock_position, "lock_position": self.lock_position,
                          "blend_rows": self.blend_rows if self.blending else 0, "blend_factor": self.blend_factor,
                          "skew_start": skew[0], "skew_end": skew[1]}}
@@ -2684,6 +2685,10 @@ class SURFCORE_OT_align(bpy.types.Operator):
             old = {}
         if all(old.get(x) == link.get(x) for x in ("rule", "master", "slave_edge", "mode")):
             link.update({x: old[x] for x in ("before", "made") if x in old})
+        from .pointedge import tips_of
+        if self.continuity != "G0" and where["slave_edge"] in [e for e, _p in tips_of(align_start(slave, dict(link)))]:
+            self.report({'WARNING'}, f"Align: {where['slave_edge']} of {slave.name} comes together in a point: no edge that could be made tangent (G0 opens it)")
+            return {'CANCELLED'}
         global _busy
         _busy = True
         try:

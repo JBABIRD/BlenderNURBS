@@ -1812,6 +1812,11 @@ fn closest_on_parts(s: &NurbsSurface, p: Vec3, mut dist: f64) -> Option<(f64, f6
     found
 }
 
+/// [`surface_closest`] of many points, each on its own, on all cores.
+pub fn surface_closest_each(s: &NurbsSurface, pts: &[Vec3]) -> Vec<(f64, f64, f64)> {
+    crate::par::map_if(pts.len() > 64, pts, 16, |&p| surface_closest(s, p))
+}
+
 /// Closest point on a surface: (u, v, distance).
 pub fn surface_closest(s: &NurbsSurface, p: Vec3) -> (f64, f64, f64) {
     let (mut u, mut v) = project_uv(s, p, None);

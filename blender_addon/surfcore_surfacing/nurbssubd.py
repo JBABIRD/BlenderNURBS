@@ -16,8 +16,9 @@ import math
 import numpy as np
 
 if __package__:
-    from . import subdnurbs as sn
+    from . import dense, subdnurbs as sn
 else:                                                           # (the test without Blender)
+    import dense
     import subdnurbs as sn
 
 SAME = 1e-6                 # of the size: positions that count as the same (Blender keeps single precision)
@@ -74,6 +75,11 @@ class Patch:
         self.hi = [self.k[d][self.n[d]] for d in (0, 1)]
         self.H = self.X if self.w is None else np.concatenate([self.X * self.w[..., None], self.w[..., None]], axis=2)
 
+    def span(self, d, t):
+        """The CVs along u (d 0) or v (1) that a point at t hangs on: [len(t), degree + 1]"""
+        p, k, n = self.deg[d], self.k[d], self.n[d]
+        return np.clip(np.searchsorted(k, t, side="right") - 1, p, n - 1)[:, None] + np.arange(-p, 1)
+
     def at(self, uv, ders=1):
         """Points and derivatives at (u, v) pairs: S, [Su, Sv], [Suu, Suv, Svv]"""
         uv = np.asarray(uv, float).reshape(-1, 2)
@@ -81,8 +87,11 @@ class Patch:
         for part in range(0, len(uv), 4096):
             q = uv[part:part + 4096]
             A, B = basis(self.deg[0], self.k[0], q[:, 0], self.n[0], ders), basis(self.deg[1], self.k[1], q[:, 1], self.n[1], ders)
-            C = [np.einsum("ai,ijk->ajk", A[r], self.H) for r in range(ders + 1)]
-            D = {(r, s): np.einsum("ajk,aj->ak", C[r], B[s]) for r in range(ders + 1) for s in range(ders + 1 - r)}
+            row, i, j = np.arange(len(q))[:, None], self.span(0, q[:, 0]), self.span(1, q[:, 1])       # (the rest of a row of A or B is 0)
+            H = self.H[i[:, :, None], j[:, None, :]]
+            A, B = [a[row, i] for a in A], [b[row, j] for b in B]
+            C = [sum(A[r][:, n, None, None] * H[:, n] for n in range(H.shape[1])) for r in range(ders + 1)]
+            D = {(r, s): sum(C[r][:, n] * B[s][:, n, None] for n in range(H.shape[2])) for r in range(ders + 1) for s in range(ders + 1 - r)}
             if self.w is not None:
                 w = {q: v[:, 3:] for q, v in D.items()}
                 E = {(0, 0): D[0, 0][:, :3] / w[0, 0]}
@@ -809,11 +818,11 @@ def fit(cage, turns=12, along=0.005, hold=None):
             H[np.arange(3 * n), np.arange(3 * n)] += keep
             g += keep * V.ravel()
             if hold is None:
-                V = np.linalg.solve(H, g).reshape(n, 3)
+                V = dense.solve(H, g).reshape(n, 3)
             else:
                 fix = np.repeat(hold, 3)
                 x = V.ravel()
-                x[~fix] = np.linalg.solve(H[np.ix_(~fix, ~fix)], g[~fix] - H[np.ix_(~fix, fix)] @ x[fix])
+                x[~fix] = dense.solve(H[np.ix_(~fix, ~fix)], g[~fix] - H[np.ix_(~fix, fix)] @ x[fix])
                 V = x.reshape(n, 3)
         else:
             if turn == 0:

@@ -31,3 +31,12 @@ n1 (382.8,150,5.69664) (400,150,25) (435,150,30) (455,150,14.25); n2 (374.1,250,
 
 Not compared: closed trim edges, Skin with crown on trim edges, G1 / G2 continuity of Rail and Square to a trimmed surface. Surface Fillet takes
 surfaces, not edges, in Surfcore; a trim edge as its input was not tried in Alias.
+
+## Closed trim edges in Skin and Rail (Alias 2027.1, 2026-12-27, closed_trim_edges_2027.json)
+
+Two flat plates, one sloping 0.2, each with a round hole cut by a fillet to a cylinder: the edges a circle and an ellipse, both starting at the cylinder's seam.
+- Alias takes the closed edge as one pick ("trimEdge") and builds one closed surface, starting at the edges' own start, not twisted. Skin 3 x 1 with 32 spans whose joints are double knots: the trim curves'
+  own. Rail (one generation curve, two rails, defaults) 3 x 3 with 47 spans, the knots of both edges united; every surface begins and ends on the generation curve.
+- Surfcore: Skin 3 x 1, 10 even spans, 0.012 mm away, rulings at the same places (0.12 mm along the edge). **Rail ran the second rail the other way round: 26.8 mm off, crossed.** At the seam a closed rail's
+  parameter is 0 as well as 1, and the way was read from that. Now read from the shape (`orient_rails`): 3 x 3, 10 spans, 0.019 mm away. Older links that were crossed are put right when they are built again.
+- Not compared: one closed rail alone, holes whose edges start at different places, a closed edge beside an open one.

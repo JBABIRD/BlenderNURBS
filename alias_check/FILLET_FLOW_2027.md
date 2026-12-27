@@ -25,6 +25,18 @@ Where a surface ends at its contact line: y_w (wall), y_f (floor).
   20.76, c 17.32; 120 degrees: 11.99, c 10); floor slope -0.6 / -0.45 / -0.3: 14.145, -0.15: 15.473, 0.15: 18.473, 0.45: 21.473, 0.6: 22.973; both 0.3: 22.971;
   0.3 and -0.3: 16.969.
 
+### Very oblique ends (2026-12-27; `fillet_oblique_2027.json`, 60 readings; built, history key `steep`)
+- **Edge Align and Connect Ends chosen by hand have no limit**: gaps up to 200 mm (14 chords) and slopes up to 5.6 follow the rules above to 0.0001 mm. Surfcore's `held` leaves all of these lines alone.
+- **An edge nearly along the fillet** (more than 80 degrees off square: slope 5.6 still counts, 5.8 not; corners of 60, 90 and 120 degrees, both signs) gives no direction. Edge Align then leaves that surface
+  toward the end on the other one: along the line between both ends, laid into the surface (floor, slope 8, gap 40: 140, 127.104, 115.088, 105.567, 100, 100). Found on corners of 60 and 120 degrees, right on nine others.
+  Surfcore took such an edge as it is up to a slope of 10 (38.7 mm off there) and ended square beyond.
+- **The middle CVs** lie 0.000386 of the gap y_w - y_f off the cubic raised to degree 5, whatever the slopes (11 readings of 20 .. 200 mm; the 0.3004 above). Surfcore now within 0.001 mm (before up to 0.015).
+- **Joints**: an edge over 80 degrees gives a square section. Up to a slope of 2 the rule below holds to 0.0006 mm; steeper ones meet the wall nearer than the edge run on straight (radius 10: slope 2.5 at 18.38
+  and not 25, 3 at 20.42, 4 at 17.92, 5 at 18.46, 5.5 at 18.68; the same in proportion with radius 5). That rule was not found; Surfcore goes on straight.
+- **Beside a side closed to a point**: Default and Auto are as in Surfcore. Edge Align and Connect Ends on the **dome** make Alias run one line from the dome's edge to the far end of the wall: 105 x 6 CVs, folded over
+  by 180 degrees, no message (three walls). Surfcore keeps laying such ends square with a message (`held`). On a **flat fan** Alias carries the fillet on past the tip to the end of the wall (x -60), flat and without a
+  fold; Surfcore stops within 1 mm of the tip (x 9.7), because it carries on the surfaces and there is nothing to carry on beyond a point. Not built.
+
 ### One surface runs on far beyond the end of the other (2026-12-27; fillet_pole_2027.json)
 With Auto the fillet does not follow the longer surface however far: where it runs on by **more than three chords** of the section it ends as with Default,
 square at the last station where BOTH surfaces are there. Up to three chords: Edge Align or Extend by the limits above.
@@ -35,8 +47,8 @@ square at the last station where BOTH surfaces are there. Up to three chords: Ed
   two contact lines, chord taken where the first surface ends". Not used to find the limit: bent plate 24.67 .. 24.77 mm in Alias, 24.69 .. 24.84 in Surfcore; z = 0.3 (x - 30) - 0.002 y^2:
   28.77 .. 28.87 and 28.75 .. 28.91; z = 0.3 y: 26.04 .. 26.13 and 26.09 .. 26.25; dome, radius 6: 22.03 .. 22.13 and 22.34 .. 22.50 (1.5 % off: Surfcore carries the dome on differently, see below).
 - Trimmed inputs the same (radius 10, three chords 42.4 mm): floor trimmed at y 230, wall to 270: runs on to 270; to 275 and 300: ends at 230 (Extend: 275, 300). Floor trimmed
-  at 150, wall to 100: ends at 100 up to radius 11.7 (gap 3.02 chords), runs to 150 from 11.9 (2.97). (These six were read after Alias had put up its "software error" box in the
-  background, see notes/al6_catalogue.md; the numbers fit the limit found before, but take them again when Alias has been restarted.)
+  at 150, wall to 100: ends at 100 up to radius 11.7 (gap 3.02 chords), runs to 150 from 11.9 (2.97). (Read again on 2026-12-27 after a restart of
+  Alias, on new inputs trimmed by a fillet against a cross wall: the same six numbers, and 11.8 (2.996 chords) runs on. The first six had been read after a "software error".)
 - Surfcore ran on to the end of the longer surface until 2026-12-27 (150 mm past the edge of the dome). Histories with "rule": "ALIAS2027" follow Alias; older ones keep their shape.
 
 ### How Extend goes on past a surface's end (not built)

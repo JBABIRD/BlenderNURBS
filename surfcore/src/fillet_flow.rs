@@ -26,6 +26,11 @@ const MAX_GAP: f64 = 1.2;
 /// longer between the two ends; beyond that the fillet ends where the first of the two surfaces ends (measured 2.994 .. 3.003 on flat inputs with
 /// corners of 60, 90 and 120 degrees, radius 3, 6 and 12 mm, 3.00 .. 3.01 on curved ones).
 const MAX_BEYOND: f64 = 3.0;
+/// Edge Align takes an edge's direction up to 80 degrees off square (tan 80 degrees; Alias: between slopes 5.6 and 5.8, corners of 60, 90 and 120 degrees).
+const STEEPEST: f64 = 5.671_281_819_617_709;
+/// Edge Align's middle CVs in Alias: off the cubic raised to degree 5 by this part of the way between the two ends, whatever the edges' slopes
+/// (`steep`; 11 recordings, 20 .. 200 mm). Histories from before 2026-12-27: BLEND_SHIFT of the way between the cubic's inner CVs.
+const SHIFT: f64 = 0.000386;
 /// Alias' middle CVs of Edge Align lie at 0.30035 / 0.69965 of the way where the cubic raised to degree 5 has 0.3 / 0.7.
 const BLEND_SHIFT: f64 = 0.00035;
 /// How far an end line may be off the ball's surface between the contacts, in chords of the section, when the fillet's sections follow it: above
@@ -57,6 +62,9 @@ pub struct Flows {
     /// An end line that the sections cannot follow ([`Track::held`]) is laid square, [`take_note`] tells (off: histories from before
     /// 2026-12-27, whose fillets folded there).
     pub held: bool,
+    /// Edge Align where a surface's edge lies within 10 degrees of the fillet's direction, as Alias (off: histories from before 2026-12-27, whose
+    /// limit was 5.7 degrees and which end square there).
+    pub steep: bool,
 }
 
 /// What the last fillets did with explicit end lines: bit 0 / 1: the start / the end laid square instead; and how far a line kept is off the
@@ -77,7 +85,7 @@ impl Flow {
 
 impl Flows {
     pub fn all(f: Flow) -> Flows {
-        Flows { start: f, interior: f, end: f, range: (0.0, 1.0), own_start: false, held: false }
+        Flows { start: f, interior: f, end: f, range: (0.0, 1.0), own_start: false, held: false, steep: false }
     }
 }
 
@@ -386,12 +394,12 @@ impl<'a> Track<'a> {
     }
 
     /// Alias' Edge Align line from `ya` on side A to `yb` on side B, leaving them with the slopes `ma`, `mb`.
-    fn edge_align(&self, ya: f64, yb: f64, a: &Side, b: &Side, ma: f64, mb: f64) -> Vec<f64> {
+    fn edge_align(&self, ya: f64, yb: f64, a: &Side, b: &Side, ma: f64, mb: f64, steep: bool) -> Vec<f64> {
         let c1 = ya + (ma * a.arm - a.drift) / a.speed / 3.0;
         let c2 = yb - (mb * b.arm - b.drift) / b.speed / 3.0;
         rows().map(|s| {
             let r = 1.0 - s;
-            let shift = BLEND_SHIFT * (c2 - c1) * 10.0 * s * s * r * r * (r - s);
+            let shift = if steep { SHIFT * (yb - ya) } else { BLEND_SHIFT * (c2 - c1) } * 10.0 * s * s * r * r * (r - s);
             ya * r * r * r + 3.0 * c1 * s * r * r + 3.0 * c2 * s * s * r + yb * s * s * s + shift
         }).collect()
     }
@@ -447,7 +455,7 @@ impl<'a> Track<'a> {
     }
 
     /// The line at an end: the surfaces stop at `ys` (A, B; `edges`: the directions of their edges there).
-    fn end(&self, flow: Flow, upper: bool, ys: [f64; 2], edges: [Option<Vec3>; 2]) -> Vec<f64> {
+    fn end(&self, flow: Flow, upper: bool, ys: [f64; 2], edges: [Option<Vec3>; 2], steep: bool) -> Vec<f64> {
         let (near, far) = if (ys[0] < ys[1]) == upper { (ys[0], ys[1]) } else { (ys[1], ys[0]) };
         let square = |y: f64| vec![y; ROWS];
         match flow {
@@ -457,11 +465,22 @@ impl<'a> Track<'a> {
             Flow::AutoNear if self.beyond(ys) => square(near),
             Flow::Auto | Flow::AutoNear | Flow::EdgeAlign => {
                 let (Some(a), Some(b)) = (self.side(0, ys[0], edges[0]), self.side(1, ys[1], edges[1])) else { return square(far) };
-                let (ma, mb) = (a.slope.unwrap_or(0.0), b.slope.unwrap_or(0.0));
+                let (mut ma, mut mb) = (a.slope.unwrap_or(0.0), b.slope.unwrap_or(0.0));
+                if steep && flow == Flow::EdgeAlign {
+                    // an edge nearly along the fillet gives no direction: that surface is left toward the other one's end
+                    let chord = self.point(1.0, ys[1]) - self.point(0.0, ys[0]);
+                    if ma.abs() > STEEPEST {
+                        ma = (ys[1] - ys[0]) * a.speed / chord.dot(a.toward);
+                    }
+                    if mb.abs() > STEEPEST {
+                        mb = (ys[1] - ys[0]) * b.speed / chord.dot(b.toward);
+                    }
+                    return if ma.is_finite() && mb.is_finite() { self.edge_align(ys[0], ys[1], &a, &b, ma, mb, steep) } else { square(far) };
+                }
                 if flow.is_auto() && !self.suits(ys[0], ys[1], &a, &b, ma, mb) || !usable(ma) || !usable(mb) {
                     return square(far);
                 }
-                self.edge_align(ys[0], ys[1], &a, &b, ma, mb)
+                self.edge_align(ys[0], ys[1], &a, &b, ma, mb, steep)
             }
         }
     }
@@ -502,7 +521,8 @@ impl<'a> Track<'a> {
     }
 
     /// The lines at the joints (where the surface changes on side A or B), in their order.
-    fn joints(&self, flow: Flow, near: f64) -> Vec<Vec<f64>> {
+    fn joints(&self, flow: Flow, near: f64, steep: bool) -> Vec<Vec<f64>> {
+        let usable = |m: f64| if steep { m.abs() <= STEEPEST } else { usable(m) };
         let n = self.parts.len();
         let square = |y: f64| vec![y; ROWS];
         // (place, the surfaces that end there: their edges)
@@ -523,7 +543,7 @@ impl<'a> Track<'a> {
             return js.iter().map(|j| square(j.0)).collect();
         }
         let line = |ya: f64, yb: f64, a: &Side, b: &Side, ma: f64, mb: f64| {
-            if flow == Flow::Connect { self.connect(ya, yb) } else { self.edge_align(ya, yb, a, b, ma, mb) }
+            if flow == Flow::Connect { self.connect(ya, yb) } else { self.edge_align(ya, yb, a, b, ma, mb, steep) }
         };
         let mut out = Vec::new();
         let mut k = 0;
@@ -537,7 +557,7 @@ impl<'a> Track<'a> {
                 if let (Some(a), Some(b)) = (self.side(0, ya, ea), self.side(1, yb, eb)) {
                     let (ma, mb) = (a.slope.unwrap_or(0.0), b.slope.unwrap_or(0.0));
                     if self.suits(ya, yb, &a, &b, ma, mb) {
-                        out.push(self.edge_align(ya, yb, &a, &b, ma, mb));
+                        out.push(self.edge_align(ya, yb, &a, &b, ma, mb, steep));
                         k += 1;
                         continue;
                     }
@@ -583,7 +603,7 @@ impl<'a> Track<'a> {
             // (a contact still on its surface where the fillet stops has no edge there)
             let edges = [0, 1].map(|s: usize| if ys[s] == if upper { hi } else { lo } { None } else { self.face(k, s).edge(self.point(s as f64, ys[s]), near) });
             let short = flows.held && flow == Flow::AutoNear && self.cut_short(ys, if upper { hi } else { lo }, k);
-            let line = self.end(if short { Flow::Default } else { flow }, upper, ys, edges);
+            let line = self.end(if short { Flow::Default } else { flow }, upper, ys, edges, flows.steep);
             if !flows.held || line.iter().all(|&y| y == line[0]) {
                 return line;
             }
@@ -595,7 +615,7 @@ impl<'a> Track<'a> {
                     None => note.0 |= if upper == back { 1 } else { 2 },
                 }
             }
-            kept.map_or_else(|| self.end(Flow::Extend, upper, ys, edges), |k| k.0)
+            kept.map_or_else(|| self.end(Flow::Extend, upper, ys, edges, flows.steep), |k| k.0)
         };
         let (mut start, mut stop) = (end(false, first), end(true, last));
         // Modify Range: fractions of the Default run, counted from the fillet's own start
@@ -628,9 +648,9 @@ impl<'a> Track<'a> {
         if !inner {
             return Ok(vec![start, stop]);
         }
-        let (out, crossed) = chain(self.joints(flows.interior, near));
+        let (out, crossed) = chain(self.joints(flows.interior, near, flows.steep));
         // (joints that run into each other: square ones)
-        Ok(if crossed { chain(self.joints(Flow::Default, near)).0 } else { out })
+        Ok(if crossed { chain(self.joints(Flow::Default, near, flows.steep)).0 } else { out })
     }
 
     /// Whether the track runs from the fillet's end to its start: the start is the end against (normal of A) x (normal of B),

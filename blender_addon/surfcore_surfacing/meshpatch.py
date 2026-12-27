@@ -590,17 +590,18 @@ class SURFCORE_OT_mesh_patch(bpy.types.Operator):
         """Every hole of the picked meshes filled whole (Surfcore's own; what this tool did before Alias' way was recorded)."""
         import bmesh
         from . import meshholes as mh
-        from .meshtools import _bm_apply, _meshes
+        from .meshtools import _in_world, _meshes
         ms = [o for o in {o.data: o for o in _meshes(context)}.values() if len(o.data.polygons)]       # (objects that share a mesh: it is changed once)
         if not ms:
-            self.report({'INFO'}, "Mesh Patch: pick one or more meshes")
+            bare = [o.name for o in _meshes(context)]
+            self.report({'WARNING'} if bare else {'INFO'}, "Mesh Patch: " + ("no faces in " + ", ".join(bare) if bare else "pick one or more meshes"))
             return {'CANCELLED'}
         out, made, total, left = [], [], 0, []
         for ob in ms:
             V, T, _F = mc.arrays(ob)
             P, F, n, why = mh.fill(V, T, 10 ** 9, size=self.tessellation_size)
             left += [f"{ob.name}: {w}" for w in why]
-            if len(T) and n > 1 and n == len(T):
+            if mc.unjoined(T):
                 self.report({'WARNING'}, f"Mesh Patch: {ob.name}: no two triangles are joined: Mesh Weld Vertices first")
                 continue
             total += n
@@ -615,13 +616,12 @@ class SURFCORE_OT_mesh_patch(bpy.types.Operator):
                     continue
                 if self.stitch_tolerance > 0.0:
                     rim = np.unique(F[F < len(V)])
-                    S = abs(ob.matrix_world.determinant()) ** (1.0 / 3.0)
 
-                    def weld(bm, rim=rim, tol=self.stitch_tolerance / S):
+                    def weld(bm, tol, rim=rim):
                         bm.verts.ensure_lookup_table()
                         bmesh.ops.remove_doubles(bm, verts=[bm.verts[i] for i in rim if bm.verts[i].is_boundary], dist=tol)
                     if rim.size and mc.boundaries(np.concatenate([T, F])) > 1:
-                        _bm_apply(ob, weld)
+                        _in_world(ob, self.stitch_tolerance, weld)
             else:
                 used, t = np.unique(F, return_inverse=True)
                 made.append(mc.new_object(ob.name + " patch", np.concatenate([V, P])[used], t.reshape(-1, 3), ob,

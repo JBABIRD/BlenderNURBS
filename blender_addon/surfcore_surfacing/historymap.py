@@ -109,6 +109,8 @@ def _range_explicit(sp):
     o, r, e = _trim_type(sp), sp.get("range"), sp.get("explicit")
     o.update({"modify_range": True, "range_start": r[0], "range_end": r[1]} if r else {"modify_range": False})
     o.update({"explicit": True, "u_degree": e[0], "v_degree": e[1], "max_spans": e[2]} if e else {"explicit": False})
+    if sp.get("ends"):                          # (Bridge Fillet's Start and End)
+        o.update(zip(("flow_start", "flow_end"), ("EXTEND" if x else "DEFAULT" for x in sp["ends"])))
     return [o]
 
 

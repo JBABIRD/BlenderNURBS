@@ -68,22 +68,49 @@ where it cuts the master's edge, the aligned edge passes. Then the rows across a
 | dome's side to a bent edge | 1.6 | 4.21 |
 
 - The rule was worked out on these eight pairs and four flat ones; the recordings of 2026-12-18 ("even", "uneven", the trimmed edge) were not used for it and score it (table above).
-- Open: both edges curved in the same plane (the last two rows). Alias' points lie there 0.2 to 1.0 mm further along the edge than the plane says, nearly the same amount at all points
-  of one edge; turning the slave about the chord does not explain it. Two more pairs were prepared for it (no result: Alias had stopped with a software error).
-  In all three recordings one of the two edges also ends in a side closed to a point, and no pair without one and with both edges curved in the same plane was recorded: which of the two causes it is
-  not known. The number of the slave's CVs matters too (4 and 6 CVs on the same two edges: 0.24 and 0.25 mm against 0.40, 0.29, 0.22, 0.27 mm). Further tried without success: the plane moved, turned
-  or scaled, closest points, few Newton steps, least squares at many places, the master's direction across, a mean of the two edges' tangents, arc length in part.
-  Recordings that would decide it: `notes/fin11_alias_wanted.md`.
-- Observation, not built (at most 0.015 mm): with 4 CVs along and a curved master the aligned edge lies on the master's edge at the parameters 0.33 and 0.67, not at 1/3 and 2/3 (0.33003 / 0.66998,
-  0.33001 / 0.66999, 0.3301 / 0.6699 on three pairs; "uneven", not used for it: 0.00003 mm off the master at 0.33, 0.0028 mm at 1/3). The plane across the slave still belongs to 1/3 and 2/3.
+- Both edges curved in the same plane (the last two rows): solved later the same day, see "Two curved edges".
 - **Several spans** (2026-12-27, calculated outside Surfcore, not built): the degree 2 slave with the knot 0.4, Explicit Control off, comes back with degree 3 and the knots 0.2, 0.4, 0.7. Its slave is
   refitted first: a cubic with the one simple knot 0.4 (its edge CVs at y 5, 15.3489, 39.50708, 71.46988, 95). From that curve the plane rule, the kept end tangents and least squares between give Alias'
   edge row within 0.0013 mm; the plane rule was not made from this recording. Not found: how Alias refits the slave (interpolation at the Greville parameters, uniform least squares and a few more are
   0.01 to 0.3 mm off), and the fit that keeps degree 2 with two spans (best try 0.025 and 0.14 mm on its two free CVs, against 0.20 now; two numbers are too few to choose a rule by).
+- Same day, further recordings (D1 to D5, F1 to F5 in align_curved_2027.json), not built. Straight edges, spans kept: every CV stays (0.001 mm), Surfcore too. Explicit Control off, degree 2 with knot 0.4,
+  CVs at 0, 15, 60, 90: a cubic with the knot 0.4 and the CVs 0, 9.8533, 38.0632, 70.0869, 90 (0.056 mm off the slave's own edge; it meets it at 0.1995, 0.4485, 0.748); least squares at 6 places comes
+  within 0.018 mm, at any other number 0.02 to 0.03, at the Greville parameters 0.057. With knot 0.5, where the cubic could be exact, Alias is still 0.004 mm off. Degree 2 kept on a bent master (F5):
+  Surfcore 0.53 mm off on the free CVs, plain least squares 0.48 to 0.68; Alias moves the CVs along the edge too (14.897 and 60.406 instead of 15 and 60).
 - A slave's edge that bulges far (height 80 mm on 90 mm): the planes' cuts change their order and Alias folds the surface (edge CVs at x 0, 243, -153, 90). Surfcore takes the arc
   length there on purpose.
 - **A side closed to a point as the end of the aligned edge**: Alias refuses G1 and G2 ("Align failed with error 2 (Math failure)") when the master's or the slave's edge ends in the
   point, G0 works. Surfcore builds G1 and G2 there. With the point at the far end G1 and G2 work in Alias too; the rows across agree with Surfcore's.
+
+## Two curved edges (2026-12-27; align_curved_2027.json, history key "cubic")
+
+43 pairs of edges in one plane (straight, bows of 5 to 40 mm, S-shaped, uneven, tilted by 2 to 14 degrees), one span, 3 to 8 CVs along, G0, Explicit Control on. New against the plane rule above:
+
+1. **Ends that hardly differ are not turned.** a = the slave's edge from end to end, b = the master's. Over about 8 degrees between them (turned at 8.15, not at 8.05: the cosine 0.99 lies between) the slave is
+   turned as above. Below: k = b.b / (a.b), r = b - k a; the edge point S(t) goes to m0 + k (S(t) - S(0)) + t r, its tangent becomes k S' + r, the direction across stays as it is.
+   (Not from |b| / |a| nor from a.b / a.a: 0.4 to 2.5 mm off.)
+2. **A cubic law.** The plane is laid at t = 1/3 and 2/3 only, whatever the number of CVs; the master's parameter u(t) is the cubic with those two values and the ends. So a slave raised to degree 4, 5 or 7
+   gives the same edge as with degree 3.
+3. With 4 CVs the edge meets the master at t = 0.33 and 0.67, at u(0.33) and u(0.67).
+
+A side closed to a point has no part in it (Ppm, Pps as P within 0.02 mm).
+
+| Edge row off, mm | links without the key | now |
+|---|---|---|
+| straight master, 3 to 8 CVs, tilted, uneven (30 pairs) | up to 10.2 | 0.0005 |
+| both curved, 4 CVs (P, Pps, Pback, B1 to B4, Tb6, Tb7) | 0.0001 to 5.2 | 0.0001 to 0.011 |
+| Ppm (master closed at one end) | 5.2 | 0.029 |
+| Q (S-shaped master, nearly a fold) | 0.28 | 0.32 |
+| held back: bent plate to a dome's side, dome's side to a bent edge, 4 CVs (sA, sC) | 0.42, 1.6 | under 0.05 |
+| held back: "uneven" of 2026-12-18 | 0.0047 | 0.0005 |
+| 6 CVs on a curved master (P5, Eb5) | 12.4, 11.4 | 0.97, 2.4 |
+| 6 CVs on a curved master (sB) | 0.6 | 2.0 |
+
+Used to find it: Ta and Tb for the first point, Ea, Eu and Tc3 for the second. P, Pback, sA, sC, B1 to B4 (the turn and the law), Tc0 to Tc2 and the recordings of 2026-12-18 only score it.
+
+**Open: 6 CVs on a curved master.** The numbers in the last two rows are distances of CVs; the edge itself is 0.02 to 0.12 mm off the master in Alias. Alias' edge touches the master at about 0.2, 0.4, 0.6, 0.8
+(Eb5), 0.21, 0.455, 0.70, 0.87 (P5) or 0.255, 0.53, 0.785 (sB): it is fitted by distance with the CVs free to slide along the edge. Tried without success: least squares at 6 to 101 places, the places
+moved to the closest points again and again, planes across the first cubic, the smallest change of the CVs from the raised cubic (0.5 to 2 mm).
 
 ## Not built or not compared
 

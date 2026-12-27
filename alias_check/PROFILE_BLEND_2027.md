@@ -30,3 +30,23 @@ Surfcore v0.149.0 (projection): the same structure, surfaces up to 0.16 mm apart
 
 Not compared: several profiles, curved edges / surfaces (span count along), Alias' options other than the
 defaults (fitting method, segmentation, G0).
+
+## Continuity G0 to G3, profiles of other degrees (Alias 2027.1, 2026-12-27)
+
+`profile_blend_continuity_2027.json`: 16 blends between two curved surfaces (sloping 0.18 and 0.12 at their edges, case 0 flat), a profile of degree 2, 3, 4, 5 or two spans of degree 3.
+Every result has one span along and one across. Rules, read from the CVs:
+
+- **Degree across**: the profile's own, at least 3; at least 5 as soon as one side is G2, at least 7 as soon as one is G3 (Alias' help gives 4 and 6 for one side; the results have 5 and 7).
+- **The profile is carried along** as Surfcore did already (chord frame): G0 / G0 with degree 5 agrees to 0.011 mm in every CV.
+- **Tangent CVs are turned first, at the profile's own degree** (raised to 3 only), their length kept; the degree is raised afterwards.
+- **The other CVs are led along**: the change is one cubic whose ends stay and whose end tangents change by what the two CVs were turned. On a degree 5 profile the third CV moves by the
+  second's change plus half the fifth's; at degree 3 there is nothing between.
+- **G2**: the third CV moves along the surface's normal only. **G3**: G2 at degree 5 first, then raised to 7, then G3 moves the fourth along the normal.
+
+Surfcore (history key `"rule": "ALIAS2027"`; histories without it keep their shape): the 14 blends with one-span profiles within 0.0106 mm in the CVs up to degree 5, 0.017 mm at degree 7, 0.006 mm
+between the surfaces; Alias' own fit along the edge wavers by as much. Before: up to 0.05 mm with G2 on both sides, 2.5 mm with G2 on one side, 0.6 mm in the CVs with G1 and a degree 5 profile.
+
+**Not built: profiles with several spans.** Alias makes one span of them: 5 CVs in two spans gave degree 4 (G1 / G1) and 5 (G2 / G2). A least-squares fit of the led-along profile with its end
+directions held comes within 0.07 mm (degree 4) and 0.011 mm (degree 5, along the tangents) of Alias' CVs; not exact, and one profile does not decide the degree for others. The result leaves the
+drawn profile by up to 1.2 mm in z there. Surfcore goes through the profile and keeps its spans.
+Not compared: several profiles, curved edges, Explicit Control, Chain Select.

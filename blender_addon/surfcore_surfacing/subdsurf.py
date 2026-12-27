@@ -98,25 +98,36 @@ def _read(me, M, use_creases):
         if a is not None and a.domain == 'FACE' and a.data_type == 'INT' and len(a.data) == len(x):
             a.data.foreach_get("value", x)
     return {"V": V, "polys": polys, "creases": creases, "corners": corners, "marks": marks[MARKS], "outer": marks[OUTER] > 0,
-            "strip": marks[ROW] > 0}
+            "strip": marks[ROW] > 0, "raw": (loops.tobytes(), start.tobytes(), total.tobytes(), len(polys) and polys[0][0])}
+
+
+_keys = {}              # {what _faces_key takes: its key}: every surface of a run asks for the same one, and 1000 faces took 2.5 ms
 
 
 def _faces_key(c, spec):
     """What must stay the same for every surface to keep its place: the faces, the creases and the picked faces."""
-    h = hashlib.blake2b(digest_size=8)
-    for p in c["polys"]:
-        h.update(np.asarray([len(p)] + p, dtype=np.int64).tobytes())
+    rest = []
     if c["creases"] is not None:
-        h.update(np.asarray(c["creases"][0], dtype=np.int64).tobytes() + np.asarray(c["creases"][1]).tobytes())
+        rest.append(np.asarray(c["creases"][0], dtype=np.int64).tobytes() + np.asarray(c["creases"][1]).tobytes())
     if c["corners"] is not None:
-        h.update(np.asarray(c["corners"]).tobytes())
+        rest.append(np.asarray(c["corners"]).tobytes())
     if spec.get("mark"):
-        h.update((c["marks"] == spec["mark"]).tobytes())
+        rest.append((c["marks"] == spec["mark"]).tobytes())
     if c["outer"].any():
-        h.update(c["outer"].tobytes())
-    h.update(json.dumps([c["smooth"], spec.get("faces"), spec["tolerance"], spec["angle"], spec["levels"]]
+        rest.append(c["outer"].tobytes())
+    rest.append(json.dumps([c["smooth"], spec.get("faces"), spec["tolerance"], spec["angle"], spec["levels"]]
                         + (["each"] if spec.get("each") else [])).encode())
-    return h.hexdigest()
+    known = c["raw"], tuple(rest)
+    if known not in _keys:
+        h = hashlib.blake2b(digest_size=8)
+        for p in c["polys"]:
+            h.update(np.asarray([len(p)] + p, dtype=np.int64).tobytes())
+        for b in rest:
+            h.update(b)
+        while len(_keys) > 3:
+            _keys.pop(next(iter(_keys)))
+        _keys[known] = h.hexdigest()
+    return _keys[known]
 
 
 _last = {}              # {key of the cage and options: result of subdnurbs.convert}

@@ -97,3 +97,32 @@ the test objects deleted.
 Surfcore v0.335.0: fflange.Section(specify=...), panelgap sides' specify and range; the six cases within 1e-5 mm
 (smoke test).
 
+## Curved panels, curved lines, Closeout Flanges (Alias 2027.1, 2026-12-27)
+
+`panel_gap_closeout_2027.json`: five plates of about 160 x 100 mm (degree 2 x 3, two spans), the picked curve is the plate's isoparametric line u = 0.5; gap 5, Center radius 5, both sweeps
+90 degrees, flanges 10 mm, Closeout Flanges on; all five surfaces with their knots and CVs. 0: flat, straight line. 1: flat, curved line. 2: curved plate, straight line. 3: strongly curved plate,
+S-shaped line, G1 Tangent. 4: the same with G1 Circular (radius 10) and G2 Curvature.
+
+Read from the CVs:
+
+- **The section turns from the panel's normal at its own contact**, not from the normal at the curve. So the walls are not parallel on a curved panel (case 2: 0.0092 and 0.0161 off the normal at the curve).
+- **What stands over the curve is the end of the 90-degree section** (the fillet's last row; case 2: within 0.005 mm of the curve's plane), not the corner of tangent plane and wall (0.07 mm beside it).
+  The secondary's stands 5 mm beside it. On a flat panel the two are the same.
+- **Past the curve's ends the line goes on with its curvature**, not straight: case 1, the secondary's far corner at y 103.357; a straight line gives 103.053, the curvature at the end 103.338.
+- **Closeout**: 3 x 1, chord between the far edges of both flanges *at the same station of the line*, only over the stretch both flanges cover. Even in the station; a span further off than 0.01 mm is
+  halved: 1, 4, 8 spans in cases 0 to 2, there also Alias' CVs to 0.019 mm when fitted to Alias' own flanges. In cases 3 and 4 Alias halved other spans than this rule does (8 and 9 spans,
+  not even): what it measures there was not found. Closeout Flanges only counts when it is on before Build; switched on afterwards with Update nothing was added.
+
+Surfcore (history keys `"smooth": true`, `"closeout": "ALIAS2027"`; histories without them keep their shape), largest distance from Alias' surfaces in mm, without the outer 8 % at both ends:
+
+case | fillets | flanges | closeout | before: fillets | flanges | closeout
+--- | --- | --- | --- | --- | --- | ---
+0 | 0 | 0 | 0 | 0 | 0 | 0
+1 | 0.010 / 0.014 | 0.010 / 0.014 | 0.013 | 0.009 / 0.013 | 0.010 / 0.013 | 0.013
+2 | 0.007 / 0.005 | 0.007 / 0.005 | 0.007 | 0.077 / 0.133 | 0.110 / 0.176 | 0.003
+3 | 0.023 / 0.024 | 0.024 / 0.024 | 0.014 | 0.205 / 0.461 | 0.288 / 0.676 | 0.018
+4 | 0.034 / 0.040 | 0.035 / 0.041 | 0.021 | 0.381 / 0.749 | 0.396 / 1.672 | 0.680
+
+Spans along: Surfcore 1 to 4 where Alias has 2 to 4 (before 7 to 18). The outer corners lie up to 0.10 mm (cases 1, 2), 0.19 mm (case 3) and 0.41 mm (case 4) from Alias'.
+Not changed and not compared: a run of several curves (Chain Select), tooled gaps, the sharp-edge gap: these keep the rule from before.
+

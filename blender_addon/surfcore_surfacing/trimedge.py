@@ -54,23 +54,39 @@ def _domain(S):
 def _clean(sc, S, loop):
     """The loop open (its first point not repeated), without points on top of each other (a cut leaves such pairs, and their
     direction is noise: false corners). Of such a pair the domain's corner stays."""
+    return _clean_at(sc, S, loop)[0]
+
+
+def _clean_at(sc, S, loop):
+    """(`_clean`'s loop, {a point of it: the (u, v) by which the loop comes in there, the one by which it goes on}): the points
+    where the loop runs along a side of the surface that is closed to a point. That run has no length, but its two ends are
+    different places in (u, v)."""
     uv = [(float(q[0]), float(q[1])) for q in loop]
     if len(uv) > 2 and np.allclose(uv[0], uv[-1]):
         uv = uv[:-1]
     if len(uv) < 2:
-        return uv
+        return uv, {}
     P = np.array(sc.surface_eval(S, uv)[0])
     tol = 1e-6 * float(np.linalg.norm(np.ptp(P, axis=0)))
-    keep = []
+    keep, runs = [], []                         # the point that stays of each run of points on top of each other; the run's ends
     for i in range(len(uv)):
         if keep and np.linalg.norm(P[i] - P[keep[-1]]) <= tol:
             if _corner(S, uv[i]):
                 keep[-1] = i
+            runs[-1][1] = i
             continue
         keep.append(i)
+        runs.append([i, i])
     if len(keep) > 2 and np.linalg.norm(P[keep[-1]] - P[keep[0]]) <= tol:
-        keep.pop(0 if _corner(S, uv[keep[-1]]) else -1)
-    return [uv[i] for i in keep]
+        i = 0 if _corner(S, uv[keep[-1]]) else -1
+        run = [runs[-1][0], runs[0][1]]
+        keep.pop(i)
+        runs.pop(i)
+        runs[-1 if i == 0 else 0] = run
+    size = [b - a for a, b in _domain(S)]
+    tips = {uv[i]: (uv[a], uv[b]) for i, (a, b) in zip(keep, runs)
+            if max(abs(x - y) / w for x, y, w in zip(uv[a], uv[b], size)) > 1e-3}
+    return [uv[i] for i in keep], tips
 
 
 def _corner(S, q):
@@ -131,7 +147,8 @@ def loops_of(ob):
         return []
 
 
-_cache = {}                 # surface name: (what it was made from, its stretches [(edge name, uv polyline)])
+_cache = {}                 # surface name: (what it was made from, its stretches [(edge name, uv polyline)], those that only
+#                             histories before 2026-12-27 hold)
 
 
 def stretches(ob, S=None):
@@ -146,18 +163,23 @@ def stretches(ob, S=None):
     key = (hash(ob[TRIM_KEY]), hash(tuple(map(tuple, S[6]))), hash(tuple(S[2])), hash(tuple(S[3])))
     if _cache.get(ob.name, (None,))[0] == key:
         return _cache[ob.name][1]
-    out = []
+    out, old = [], []
     for lp in loops_of(ob):
-        uv = _clean(sc, S, lp)
+        uv, tips = _clean_at(sc, S, lp)
         if len(uv) < 3:
             continue
-        for seg in trim_edges(sc, S, uv, also=lambda q: _corner(S, q)):
+        segs = trim_edges(sc, S, uv, also=lambda q: _corner(S, q))
+        if tips:                                # an edge ends in the point at its own (u, v) there, not at the other edge's
+            old += [(name_of(S, seg), seg) for seg in segs]
+            segs = [[tips.get(seg[0], (0, seg[0]))[1], *seg[1:-1], tips.get(seg[-1], (seg[-1],))[0]]
+                    for seg in trim_edges(sc, S, uv, also=lambda q: q in tips or _corner(S, q))]
+        for seg in segs:
             P = np.array(sc.surface_eval(S, seg)[0])
             if np.linalg.norm(np.diff(P, axis=0), axis=1).sum() > 0.0:
                 out.append((name_of(S, seg), seg))
     if len(_cache) > 64:
         _cache.clear()
-    _cache[ob.name] = (key, out)
+    _cache[ob.name] = (key, out, [q for q in old if q[0] not in [e for e, _uv in out]])
     return out
 
 
@@ -189,13 +211,16 @@ def find(ob, edge, S=None):
         (u0, u1), (v0, v1) = _domain(S)
         cand = [("U0", [(u0, v0), (u0, v1)]), ("U1", [(u1, v0), (u1, v1)]), ("V0", [(u0, v0), (u1, v0)]),
                 ("V1", [(u0, v1), (u1, v1)])]
+    old = _cache[ob.name][2] if ob.name in _cache and cand is _cache[ob.name][1] else []
     best = None
-    for e, uv in cand:
+    for e, uv in cand + old:
         Q = _marks(S, uv, 33)
         d = max(_far(M, _normalized(S, uv)), _far(Q[::8], M))
+        if old and d <= LOST:                   # (the two differ in where they end in the point: an older history keeps its edge)
+            d += LOST * min(1.0, *(max(np.linalg.norm(M[0] - a), np.linalg.norm(M[-1] - b)) for a, b in ((Q[0], Q[-1]), (Q[-1], Q[0]))))
         if best is None or d < best[0]:
             best = (d, e, uv, Q)
-    if best[0] > LOST:
+    if best[0] > LOST * (2.0 if old else 1.0):
         raise ValueError(f"the trim edge of {ob.name} is no longer there")
     _d, e, uv, Q = best
     if _closed(uv):                             # the same sense of turning
@@ -368,6 +393,27 @@ def _tolerances():
             float(getattr(sc_, "surfcore_tol_curv", 0.5)) / 100.0)
 
 
+def _in_points(S, X):
+    """The ends of a stretch (points X in (u, v)) that lie in a side of S closed to a point: [(index, the next one's)]. Only where
+    the surface has one normal in the point (a dome); a cone's tip has another one from each side."""
+    from . import sc
+    from .pointedge import tips_of
+    out, dom = [], _domain(S)
+    for e, _p in tips_of(S):
+        d = "UV".index(e[0])
+        (a, b), (c, f) = dom[d], dom[1 - d]
+        x, w = (b, -1.0) if e[1] == "1" else (a, 1.0)
+        line = [(x + w * 1e-4 * (b - a), c + (f - c) * t) for t in (0.0, 0.25, 0.5, 0.75, 1.0)]
+        N = np.array([np.cross(D[1][0], D[0][1]) for D in (sc.surface_derivs(S, *(q if d == 0 else q[::-1]), 1) for q in line)])
+        n = np.linalg.norm(N, axis=1)
+        if not n.min() > 1e-9 * n.max():
+            continue
+        N /= n[:, None]
+        if np.degrees(np.arccos(np.clip(N @ N.T, -1.0, 1.0))).max() <= 0.5:
+            out += [(i, j) for i, j in ((0, 1), (len(X) - 1, len(X) - 2)) if abs(X[i][d] - x) <= ON_LINE * (b - a)]
+    return out
+
+
 def _rows(S, uv, loops, n=240, lean=None, turning=False):
     """What the surface does along the stretch: (parameters by length 0..1, points, unit normals, first three derivatives
     into the kept part (unit length steps), the edge's unit tangents, largest turning of the edge in the surface). lean: the
@@ -375,6 +421,10 @@ def _rows(S, uv, loops, n=240, lean=None, turning=False):
     from . import sc
     X, D = _smooth(S, uv, n)
     side = _kept_side(S, loops, X, len(X) // 2)
+    ends = [] if _closed(uv) else _in_points(S, X)
+    tips = [sc.surface_eval(S, [tuple(map(float, X[i]))])[0][0] for i, _j in ends]
+    for i, j in ends:                           # in the point itself nothing has a direction: just beside it on the edge
+        X[i] = X[i] + 0.02 * (X[j] - X[i])
     der = np.array([[[d[i][j] if j < len(d[i]) else (0.0, 0.0, 0.0) for j in range(4)] for i in range(4)]
                     for d in (sc.surface_derivs(S, float(a), float(b), 3) for a, b in X)])
     P, Su, Sv = der[:, 0, 0], der[:, 1, 0], der[:, 0, 1]
@@ -383,6 +433,8 @@ def _rows(S, uv, loops, n=240, lean=None, turning=False):
     if nn.min() <= 1e-12 * max(nn.max(), 1e-300):
         raise ValueError("the trim edge runs through a point where the surface has no normal")
     N /= nn[:, None]
+    for (i, _j), p in zip(ends, tips):
+        P[i] = p
     T = Su * D[:, :1] + Sv * D[:, 1:]
     T /= np.linalg.norm(T, axis=1)[:, None]
     In = side * np.cross(N, T)                  # square to the edge, into the kept part
@@ -408,6 +460,8 @@ def _rows(S, uv, loops, n=240, lean=None, turning=False):
     c3 = c3 + 3 * (wu * xu * der[:, 2, 0] + (wu * xv + wv * xu) * der[:, 1, 1] + wv * xv * der[:, 0, 2])
     c2, c3 = (N * np.einsum("ij,ij->i", c, N)[:, None] for c in (c2, c3))
     c2 = c2 + D2
+    for i, _j in ends:                          # the third derivative has no limit in the point: let out towards it
+        c3 = c3 * np.minimum(1.0, 10.0 * np.abs(s - s[i]) / s[-1])[:, None] ** 2
     turn = np.abs(np.einsum("ij,ij->i", np.diff(T, axis=0), 0.5 * (In[1:] + In[:-1]))) / np.maximum(ds, 1e-300)
     return s, P, N, D1, c2, c3, T, float(np.percentile(turn, 98)) if len(turn) else 0.0
 
@@ -453,6 +507,14 @@ def borders(ob, S, uv):
     from . import sc
     (u0, u1), (v0, v1) = _domain(S)
     near = lambda a, b: abs(a[0] - b[0]) <= 1e-7 * (u1 - u0) and abs(a[1] - b[1]) <= 1e-7 * (v1 - v0)
+    from .pointedge import tips_of
+    tips = [p for _e, p in tips_of(S)]
+    if tips:                                    # in a point two edges end at different places in (u, v)
+        size = 1e-6 * float(np.linalg.norm(np.ptp(np.array(S[6], dtype=np.float64), axis=0)))
+        at = lambda q: np.array(sc.surface_eval(S, [tuple(map(float, q))])[0][0])
+        tip = lambda q: next((i for i, p in enumerate(tips) if np.linalg.norm(at(q) - p) <= size), None)
+        uv_near = near
+        near = lambda a, b: uv_near(a, b) or tip(a) is not None and tip(a) == tip(b)
     same = lambda q: (near(q[0], uv[0]) and near(q[-1], uv[-1])) or (near(q[0], uv[-1]) and near(q[-1], uv[0]))
     all_ = [q for _e, q in stretches(ob, S)]
     rest = [q for q in all_ if not (same(q) and _far(_normalized(S, q), _normalized(S, uv)) <= 1e-6)]
@@ -1030,6 +1092,21 @@ def inward(name, edge):
     return p, tg, w / np.linalg.norm(w)
 
 
+def middle(name, edge):
+    """(unit tangent, unit direction into the kept part square to it) in the middle of a trim edge, from the surface alone."""
+    from . import sc
+    from .surftools import surface_world
+    ob, S = bpy.data.objects[name], surface_world(name)
+    _e, uv = find(ob, edge, S)
+    X, D = _smooth(S, uv, 64)
+    i = len(X) // 2
+    d = sc.surface_derivs(S, float(X[i][0]), float(X[i][1]), 1)
+    su, sv = np.array(d[1][0]), np.array(d[0][1])
+    tg = su * D[i][0] + sv * D[i][1]
+    w = _kept_side(S, loops_of(ob), X, i) * np.cross(np.cross(su, sv), tg)
+    return tg / np.linalg.norm(tg), w / np.linalg.norm(w)
+
+
 def _normal_curvature(D, t):
     """(unit normal, curvature of the normal section along t) from a surface's derivatives up to the second."""
     su, sv = np.array(D[1][0]), np.array(D[0][1])
@@ -1045,14 +1122,15 @@ def _normal_curvature(D, t):
 def _curvatures(S, R, redge, n):
     """The normal curvatures square to R's natural edge, of R and of S there: two arrays."""
     from . import sc
+    from .pointedge import Beside
     (u0, u1), (v0, v1) = _domain(R)
-    out = []
+    out, core = [], Beside(sc)
     for f in np.linspace(0.0, 1.0, n):
         uv = {"U": (u0 if redge[1] == "0" else u1, v0 + (v1 - v0) * f), "V": (u0 + (u1 - u0) * f, v0 if redge[1] == "0" else v1)}[redge[0]]
         D = sc.surface_derivs(R, *map(float, uv), 2)
         nr = np.cross(D[1][0], D[0][1])
         t = np.cross(nr, D[0][1] if redge[0] == "U" else D[1][0])
-        if np.linalg.norm(t) < 1e-300:
+        if np.linalg.norm(t) < 1e-300 or core.in_point(S, D[0][0]):        # (no curvature in a point S is closed to)
             continue
         t /= np.linalg.norm(t)
         a, b, _d = sc.surface_closest(S, tuple(D[0][0]))
@@ -1062,6 +1140,31 @@ def _curvatures(S, R, redge, n):
             continue
         out.append((k1, k2 if n1 @ n2 >= 0 else -k2))
     return np.array(out).reshape(-1, 2).T
+
+
+def _angle_beside(S, R, redge, n):
+    """The largest angle (degrees) between R along its natural edge and S, without the stations in a point S is closed to: its normal
+    there is that of any direction. None when the edge meets no such point."""
+    from . import sc
+    from .edges import edge_points
+    from .pointedge import Beside
+    core = Beside(sc)
+    P = edge_points(R, redge, n)
+    held = [core.in_point(S, p) for p in P]
+    if not any(held):
+        return None
+    (u0, u1), (v0, v1) = _domain(R)
+    worst = 0.0
+    for f, p, out in zip(np.linspace(0.0, 1.0, n), P, held):
+        if out:
+            continue
+        uv = {"U": (u0 if redge[1] == "0" else u1, v0 + (v1 - v0) * f), "V": (u0 + (u1 - u0) * f, v0 if redge[1] == "0" else v1)}[redge[0]]
+        a, b, _d = sc.surface_closest(S, tuple(map(float, p)))
+        (r1, r2), (s1, s2) = ((np.array(D[1][0]), np.array(D[0][1])) for D in (sc.surface_derivs(R, *map(float, uv), 1), sc.surface_derivs(S, a, b, 1)))
+        nr, ns = np.cross(r1, r2), np.cross(s1, s2)
+        if min(np.linalg.norm(nr), np.linalg.norm(ns)) > 0.0:
+            worst = max(worst, _angle(nr, ns))
+    return worst
 
 
 def joint(name, edge, R, redge, n=60):
@@ -1074,6 +1177,8 @@ def joint(name, edge, R, redge, n=60):
     from .surftools import surface_world
     S = surface_world(name)
     gap, ang, _rel = sc.face_edge_continuity(R, redge, S, n)
+    there = _angle_beside(S, R, redge, n + 1)
+    ang = ang if there is None else there
     k1, k2 = _curvatures(S, R, redge, n)
     size = float(np.linalg.norm(np.ptp(np.array(edge_points(R, redge, 17)), axis=0)))
     crel = float(np.abs(k1 - k2).max()) / max(float(np.abs(k2).max()), float(np.abs(k1).max()), 1e-3 / size) if len(k1) else 0.0

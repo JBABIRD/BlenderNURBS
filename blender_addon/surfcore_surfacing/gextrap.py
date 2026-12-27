@@ -163,6 +163,7 @@ def plan(geo, picks, amount, percent, spread="EVEN", other=0.0, both=False, equa
     edge, flip, step or None, function or None, G, X)], "gain": (least, most), "off": (in the old area, beyond), "joints": [(gap, angle
     before, gap, angle after)], "notes": [..], "connected": None or `closed_joints`' report}. full: the deviations and joints measured.
     connect: None, or (accuracy, widest gap) to lay the neighbours' side edges on one line. ValueError when it cannot be done."""
+    from .pointedge import no_way_on
     sc = _sc()
     now, moves, gain, off, joints, notes = dict(geo), [], [], [0.0, 0.0], {}, []
 
@@ -191,6 +192,12 @@ def plan(geo, picks, amount, percent, spread="EVEN", other=0.0, both=False, equa
         sides.append([{**p, "e": OPPOSITE[p["e"]]} for p in edges if (p["o"], OPPOSITE[p["e"]]) not in there])
     for side in sides:
         lengths = {(p["o"], p["e"]): run for run, _c in runs_of(geo, side, tol) for p, _G, _f in run}
+        if (amount if amount is not None else percent) > 0:
+            points = [p for p in side if no_way_on(geo[p["o"]], p["e"])]
+            if points and side is edges:
+                raise ValueError(f"{points[0]['o']} {no_way_on(geo[points[0]['o']], points[0]['e'])} (it can only be made shorter)")
+            notes += [f"{p['o']} {no_way_on(geo[p['o']], p['e'])}: this side only" for p in points]
+            side = [p for p in side if p not in points] if points else side
         if full and side is edges:
             missed = near_misses(geo, side, tol)
         todo, order, waiting = side, {(p["o"], p["e"]): i for i, p in enumerate(side)}, None

@@ -14,6 +14,7 @@ import bpy
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, StringProperty
 
+from . import dense
 from .meshselect import SurfaceStep
 
 
@@ -86,8 +87,7 @@ def fit_patch(P, uv, deg, su, sv, smooth, corners=None):
     ku, kv = _knots(du, su), _knots(dv, sv)
     Bu, Bv = _basis(ku, du, uv[:, 0]), _basis(kv, dv, uv[:, 1])
     nu, nv = Bu.shape[1], Bv.shape[1]
-    A = (Bu[:, :, None] * Bv[:, None, :]).reshape(len(P), nu * nv)
-    AtA = A.T @ A
+    AtA, AtP = dense.tensor_normal(Bu, Bv, P)
     D = []
     for i in range(nu):
         for j in range(nv):
@@ -101,26 +101,27 @@ def fit_patch(P, uv, deg, su, sv, smooth, corners=None):
                 D.append(r)
     R = np.array(D) if D else np.zeros((1, nu * nv))
     wu, wv = smooth if isinstance(smooth, (tuple, list)) else (smooth, smooth)
+    RtR = dense.gram(R)
     if wu == wv:
-        lam = wu * np.trace(AtA) / max(np.trace(R.T @ R), 1e-300)
-        RR = lam * (R.T @ R)
+        lam = wu * np.trace(AtA) / max(np.trace(RtR), 1e-300)
+        RR = lam * RtR
     else:                                   # rows along U (i) and along V (j) weighted apart
         isu = np.array([bool(np.flatnonzero(r).size) and (np.flatnonzero(r)[-1] - np.flatnonzero(r)[0]) == 2 * nv
                         for r in R]) if D else np.zeros(1, dtype=bool)
         Ru, Rv = R[isu], R[~isu]
-        base = np.trace(AtA) / max(np.trace(R.T @ R), 1e-300)
-        RR = wu * base * (Ru.T @ Ru) + wv * base * (Rv.T @ Rv)
+        base = np.trace(AtA) / max(np.trace(RtR), 1e-300)
+        RR = wu * base * dense.gram(Ru) + wv * base * dense.gram(Rv)
     M = AtA + RR + 1e-12 * np.eye(nu * nv)
     if corners is None:
-        Q = np.linalg.solve(M, A.T @ P)
+        Q = dense.solve(M, AtP)
     else:                                   # the four corner CVs fixed (corners: (00, 0n, n0, nn) points)
         fix = [0, nv - 1, (nu - 1) * nv, nu * nv - 1]
         free = [i for i in range(nu * nv) if i not in fix]
         Q = np.zeros((nu * nv, 3))
         Q[fix] = np.asarray(corners, dtype=np.float64)
-        rhs = A.T @ P - M[:, fix] @ Q[fix]
-        Q[free] = np.linalg.solve(M[np.ix_(free, free)], rhs[free])
-    dev = float(np.linalg.norm(A @ Q - P, axis=1).max())
+        rhs = AtP - M[:, fix] @ Q[fix]
+        Q[free] = dense.solve(M[np.ix_(free, free)], rhs[free])
+    dev = float(np.linalg.norm(dense.tensor_at(Bu, Bv, Q) - P, axis=1).max())
     return Q.reshape(nu, nv, 3), ku, kv, dev
 
 
@@ -756,7 +757,7 @@ def _combine_fit(surfs, tol, deg=3, max_spans=24, per_span=12, smoothing=1e-6, e
     P = np.array(pts, dtype=np.float64)
     q = max(tol, 1e-12)
     P = np.unique(np.round(P / q) * q, axis=0)            # points on shared edges once
-    params = np.array([sc.surface_closest(base, tuple(p))[:2] for p in P])
+    params = dense.closest(base, P)[:, :2]
     uv = np.stack([(params[:, 0] - bu0) / (bu1 - bu0), (params[:, 1] - bv0) / (bv1 - bv0)], axis=1)
     su = max(1, max(len(set(sides[0][1])), len(set(sides[2][1]))) - 1)
     sv = max(1, max(len(set(sides[1][1])), len(set(sides[3][1]))) - 1)
@@ -767,7 +768,7 @@ def _combine_fit(surfs, tol, deg=3, max_spans=24, per_span=12, smoothing=1e-6, e
     while True:
         Q, ku, kv, dev = fit_patch(P, uv, dd, su, sv, smoothing)
         S = (dd[0], dd[1], ku, kv, Q.shape[0], Q.shape[1], [tuple(map(float, x)) for x in Q.reshape(-1, 3)], None)
-        params = np.array([sc.surface_closest(S, tuple(p))[:2] for p in P])     # parameter correction
+        params = dense.closest(S, P)[:, :2]     # parameter correction
         uv = np.clip(params, 0.0, 1.0)
         Q, ku, kv, dev = fit_patch(P, uv, dd, su, sv, smoothing)
         S = (dd[0], dd[1], ku, kv, Q.shape[0], Q.shape[1], [tuple(map(float, x)) for x in Q.reshape(-1, 3)], None)
@@ -1087,9 +1088,9 @@ def combine_build(spec, surfs):
 def _params_along(sc, S, P, direction):
     """(u, v, distance) of the points P projected onto S along `direction` (None: the closest points, Alias'
     Surface Normal); rows of NaN where the line misses the surface."""
-    cl = [sc.surface_closest(S, tuple(map(float, p))) for p in P]
+    cl = dense.closest(S, P)
     if direction is None:
-        return np.array(cl, dtype=np.float64)
+        return cl
     hits = sc.surface_ray_many(S, [tuple(map(float, p)) for p in P], tuple(map(float, direction)),
                                [(float(c[0]), float(c[1])) for c in cl])
     return np.array([h if h is not None else (np.nan, np.nan, np.nan) for h in hits], dtype=np.float64)
@@ -1112,8 +1113,7 @@ def fit_surface_to_points(S, P, smoothing=1e-4, iterations=2, keep_edges=False, 
             break
         P, uv = P[ok], prm[ok, :2]
         Bu, Bv = basis_matrix(ku, du, uv[:, 0]), basis_matrix(kv, dv, uv[:, 1])
-        A = (Bu[:, :, None] * Bv[:, None, :]).reshape(len(P), nu * nv)
-        AtA = A.T @ A
+        AtA, AtP = dense.tensor_normal(Bu, Bv, P)
         D = []
         for i in range(nu):
             for j in range(nv):
@@ -1122,20 +1122,21 @@ def fit_surface_to_points(S, P, smoothing=1e-4, iterations=2, keep_edges=False, 
                 if 0 < j < nv - 1:
                     r = np.zeros(nu * nv); r[i * nv + j - 1], r[i * nv + j], r[i * nv + j + 1] = 1, -2, 1; D.append(r)
         R = np.array(D) if D else np.zeros((1, nu * nv))
-        lam = smoothing * np.trace(AtA) / max(np.trace(R.T @ R), 1e-300)
+        RtR = dense.gram(R)
+        lam = smoothing * np.trace(AtA) / max(np.trace(RtR), 1e-300)
         # the fairness term pulls toward the current shape's second differences, not toward flatness
         x0 = np.asarray(cur[6], dtype=np.float64)
-        rhs = A.T @ P + lam * (R.T @ (R @ x0))
-        M = AtA + lam * (R.T @ R) + 1e-12 * np.eye(nu * nv)
+        rhs = AtP + lam * (R.T @ (R @ x0))
+        M = AtA + lam * RtR + 1e-12 * np.eye(nu * nv)
         if keep_edges:
             fixed = np.zeros((nu, nv), bool)
             fixed[0, :] = fixed[-1, :] = fixed[:, 0] = fixed[:, -1] = True
             fi = fixed.ravel()
             X = x0.copy()
             free = ~fi
-            X[free] = np.linalg.solve(M[np.ix_(free, free)], rhs[free] - M[np.ix_(free, fi)] @ x0[fi])
+            X[free] = dense.solve(M[np.ix_(free, free)], rhs[free] - M[np.ix_(free, fi)] @ x0[fi])
         else:
-            X = np.linalg.solve(M, rhs)
+            X = dense.solve(M, rhs)
         cur = (du, dv, ku, kv, nu, nv, [tuple(map(float, q)) for q in X], None)
     prm = _params_along(sc, cur, P, direction)
     dev = np.nanmax(prm[:, 2]) if (~np.isnan(prm[:, 2])).any() else 0.0
@@ -1260,9 +1261,8 @@ def fit_scan_alias(sc, S, scan, direction=None, proximity=0.0, smoother=1.0, kee
     if len(rows) < max(6, (du + 1) * (dv + 1) // 2):
         raise ValueError("too few scan points over the surface")
     Bu, Bv = basis_matrix(ku, du, us), basis_matrix(kv, dv, vs)
-    A = (Bu[:, None, :, None] * Bv[None, :, None, :]).reshape(len(us) * len(vs), nu * nv)[rows]
-    M = A.T @ A + smoother / (nu * nv) * cv_net_fairness(nu, nv, FITSCAN_WEIGHTS)
-    rhs = A.T @ T
+    AtA, rhs = dense.tensor_normal(Bu[rows // len(vs)], Bv[rows % len(vs)], T)
+    M = AtA + smoother / (nu * nv) * cv_net_fairness(nu, nv, FITSCAN_WEIGHTS)
     if keep_edges:
         x0 = np.asarray(F[6], dtype=np.float64)
         fix = np.ones((nu, nv), bool)
@@ -1270,7 +1270,7 @@ def fit_scan_alias(sc, S, scan, direction=None, proximity=0.0, smoother=1.0, kee
         fi = fix.ravel()
         X = x0.copy()
         if (~fi).any():
-            X[~fi] = np.linalg.solve(M[np.ix_(~fi, ~fi)], rhs[~fi] - M[np.ix_(~fi, fi)] @ x0[fi])
+            X[~fi] = dense.solve(M[np.ix_(~fi, ~fi)], rhs[~fi] - M[np.ix_(~fi, fi)] @ x0[fi])
     else:
         X = np.linalg.lstsq(M, rhs, rcond=1e-13)[0]
     return (du, dv, ku, kv, nu, nv, [tuple(map(float, q)) for q in X], None), len(rows)
@@ -1635,9 +1635,8 @@ def refit_to_mesh(sc, S, bvh, fair, direction):
         return None
     uv, Q = uv[ok], Q[ok]
     Bu, Bv = basis_matrix(ku, du, uv[:, 0]), basis_matrix(kv, dv, uv[:, 1])
-    A = (Bu[:, :, None] * Bv[:, None, :]).reshape(len(Q), nu * nv)
     x0 = np.asarray(pts, dtype=np.float64)
-    AtA = A.T @ A
+    AtA, AtQ = dense.tensor_normal(Bu, Bv, Q)
     D = []
     for i in range(nu):
         for j in range(nv):
@@ -1646,12 +1645,13 @@ def refit_to_mesh(sc, S, bvh, fair, direction):
             if 0 < j < nv - 1:
                 r = np.zeros(nu * nv); r[i * nv + j - 1], r[i * nv + j], r[i * nv + j + 1] = 1, -2, 1; D.append(r)
     R = np.array(D) if D else np.zeros((1, nu * nv))
-    lam = fair * np.trace(AtA) / max(np.trace(R.T @ R), 1e-300)
-    M = AtA + lam * (R.T @ R) + 1e-12 * np.eye(nu * nv)
-    rhs = A.T @ Q + lam * (R.T @ (R @ x0))
+    RtR = dense.gram(R)
+    lam = fair * np.trace(AtA) / max(np.trace(RtR), 1e-300)
+    M = AtA + lam * RtR + 1e-12 * np.eye(nu * nv)
+    rhs = AtQ + lam * (R.T @ (R @ x0))
     Xs = x0.copy()
     if free.any():
-        Xs[free] = np.linalg.solve(M[np.ix_(free, free)], rhs[free] - M[np.ix_(free, fi)] @ x0[fi])
+        Xs[free] = dense.solve(M[np.ix_(free, free)], rhs[free] - M[np.ix_(free, fi)] @ x0[fi])
     return (du, dv, ku, kv, nu, nv, [tuple(map(float, q)) for q in Xs], None)
 
 

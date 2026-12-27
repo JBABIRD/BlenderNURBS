@@ -22,6 +22,7 @@ import bpy
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty
 
+from . import dense
 from .curveedit import VIEW_PROP, _side, basis_matrix
 
 CURVE_STEPS = 6                 # steps per span (Alias 2027.1: degree 2, 3 and 5)
@@ -208,24 +209,26 @@ def _at_poles(S, us, vs, N):
 
 
 def _normals(S, us, vs):
-    sc = _sc()
     (u0, u1), (v0, v1) = (us[0], us[-1]), (vs[0], vs[-1])
 
-    def at(u, v):
-        D = sc.surface_derivs(S, float(u), float(v), 1)
-        a, b = np.asarray(D[1][0], dtype=np.float64), np.asarray(D[0][1], dtype=np.float64)
+    def at(D):
+        _p, a, b = D
         c = np.cross(a, b)
         n = float(np.linalg.norm(c))
         return c / n if n > 1e-9 * float(np.linalg.norm(a) * np.linalg.norm(b)) and n > 0 else None
     out = np.zeros((len(us), len(vs), 3))
-    for i, u in enumerate(us):
-        for j, v in enumerate(vs):
-            c = at(u, v)
-            if c is None:                               # an edge closed to a point: the normal just inside
-                c = at(u + 1e-4 * (0.5 * (u0 + u1) - u), v + 1e-4 * (0.5 * (v0 + v1) - v))
-            if c is None:
-                raise ValueError("the surface has no normal at a sample point")
-            out[i, j] = c
+    D = dense.frames(S, [(u, v) for u in us for v in vs]).reshape(len(us), len(vs), 3, 3)
+    a, b = D[:, :, 1], D[:, :, 2]
+    c = np.cross(a, b)
+    n, na, nb = (np.sqrt((x * x).sum(axis=2)) for x in (c, a, b))
+    good = (n > 1e-9 * (na * nb)) & (n > 0)
+    out[good] = c[good] / n[good][:, None]
+    for i, j in np.argwhere(~good):                     # an edge closed to a point: the normal just inside
+        u, v = us[i], vs[j]
+        c = at(dense.frames(S, [(u + 1e-4 * (0.5 * (u0 + u1) - u), v + 1e-4 * (0.5 * (v0 + v1) - v))])[0])
+        if c is None:
+            raise ValueError("the surface has no normal at a sample point")
+        out[i, j] = c
     return _at_poles(S, us, vs, out)
 
 

@@ -6,7 +6,9 @@ A fillet's history holds them as "flow": [start, interior, end, range start, ran
 they were built (v0.443.0): its ends stay as they were. With "rule": "ALIAS2027" (since 2026-12-27) Auto ends like Default where one
 surface runs on by more than three chords of the section beyond the end of the other; without it the fillet goes on to its end. With "held"
 (since 2026-12-27, Surfcore's own) an Edge Align or Connect Ends line that lies too obliquely for the fillet's sections, or runs past a side
-closed to a point, is laid square as Extend does, and the report says so; without it such a fillet could fold."""
+closed to a point, is laid square as Extend does, and the report says so; without it such a fillet could fold. With "steep" (since 2026-12-27) Edge
+Align leaves a surface whose edge lies within 10 degrees of the fillet's direction toward the other one's end, as Alias; without it by that edge up
+to 5.7 degrees and square beyond."""
 from bpy.props import BoolProperty, EnumProperty, FloatProperty
 
 ENDS = [
@@ -40,7 +42,7 @@ class FlowOptions:
 
     def flow_keys(self):
         """The history's keys."""
-        return {"flow": self.flow_spec(), "rule": "ALIAS2027", "held": True}
+        return {"flow": self.flow_spec(), "rule": "ALIAS2027", "held": True, "steep": True}
 
     def draw_flow(self, layout, interior=True):
         box = layout.box()
@@ -74,6 +76,8 @@ def for_core(spec):
         f = ["AUTO_NEAR" if x == "AUTO" else x for x in f[:3]] + list(f[3:])
     if f and spec.get("held"):
         f = [f[0] + "_HELD", f[1], f[2] + "_HELD", *f[3:]]
+    if f and spec.get("steep"):
+        f = [f[0] + "_STEEP", f[1], f[2] + "_STEEP", *f[3:]]
     return (f[0], f[1], f[2], float(f[3]), float(f[4]), bool(spec.get("end_radius"))) if f else None
 
 

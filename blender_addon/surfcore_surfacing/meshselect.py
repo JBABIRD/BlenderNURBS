@@ -975,7 +975,7 @@ class SURFCORE_OT_mesh_hole_click(_Step, bpy.types.Operator):
         from . import meshholes as mh
         self.mesh = ob.name
         V, T, _F = mc.arrays(ob)
-        self.V, self.borders = V, [b for b in mh.borders(V, T) if not b.outer]
+        self.V, self.borders = V, [b for b in mh.borders(V, T, True) if not b.outer]
 
     def prompt(self, context):
         context.workspace.status_text_set(
@@ -1023,7 +1023,7 @@ class SURFCORE_OT_mesh_hole_click(_Step, bpy.types.Operator):
         k = hole_at([project(self.V[b.verts], rv.perspective_matrix, self.region.width, self.region.height)
                      for b in self.borders], mouse)
         if k is not None:
-            self.fill(context, json.dumps([self.V[self.borders[k].verts[0]].tolist()]))
+            self.fill(context, json.dumps([self.V[self.borders[k].verts[:2]].mean(axis=0).tolist()]))       # (a side: holes may share a corner)
         return {'RUNNING_MODAL'}
 
     def draw_3d(self):

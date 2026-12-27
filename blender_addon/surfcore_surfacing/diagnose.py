@@ -395,6 +395,13 @@ def _feet(P, res):
     face's trim or natural edge, whose closest point lies on that edge off the normal, is left out (a plate 5 mm above
     a reference trimmed or cut to part of it gave 5 / 5 where the closest-point distance reaches 40.3 mm; a plate only
     over the trimmed-away part gave no result)."""
+    if len(P) == 1:                             # the same for the searches' single points, 50 000 a time: numpy's calls took most of it
+        (x, y, z), (a, b, c), (l, m, n), h = map(float, P[0]), map(float, res[0][2]), map(float, res[0][4]), float(res[0][3])
+        w = math.sqrt(l * l + m * m + n * n) or 1.0
+        l, m, n, x, y, z = l / w, m / w, n / w, x - a, y - b, z - c
+        s = x * l + y * m + z * n
+        x, y, z = x - l * s, y - m * s, z - n * s
+        return np.array([math.sqrt(x * x + y * y + z * z) <= 1e-7 + 1e-5 * h])
     P = np.asarray(P, dtype=float)
     Q = np.array([r[2] for r in res], dtype=float)
     N = np.array([r[4] for r in res], dtype=float)
@@ -1102,13 +1109,43 @@ def measured(context, live):
     return data, summary
 
 
+_known = {}                                 # {locator: what it was measured from, its text}: see _stands
+
+
+def _from(context, live):
+    """What a deviation between two Surfcore objects is worked out from (None: other inputs, which are always measured again)."""
+    from . import is_surface
+    from .curveedit import world
+    from .curves import is_sc_curve
+    obs = [bpy.data.objects.get(n) for n in live.get("inputs", [])]
+    if live["tool"] not in ("SS", "CS", "CC") or live.get("chains") or live.get("edge") or any(o is None or not (is_surface(o) or is_sc_curve(o)) for o in obs):
+        return None
+    return json.dumps(live), _mm(context.scene), [hash(repr(face_of(o) if is_surface(o) else world(o))) for o in obs]
+
+
+def _stands(context, ob, live):
+    """The locator holds what it was measured last and its inputs are the same: a tool that has just made both does not measure twice."""
+    known = _known.get(ob.name)
+    return known is not None and known[1] == ob[LOC_KEY] and known[0] == _from(context, live)
+
+
+def _note(context, ob, live):
+    known = _from(context, live)
+    if known is None:
+        _known.pop(ob.name, None)
+    else:
+        _known[ob.name] = known, ob[LOC_KEY]
+
+
 def make_deviation(context, name, live, kind="DEVIATION"):
     """A live deviation (or curvature) locator. Returns (object, summary) or (None, reason)."""
     res = measured(context, live)
     if isinstance(res, str):
         return None, res
     data, summary = res
-    return new_locator(context, kind, name, data), summary
+    ob = new_locator(context, kind, name, data)
+    _note(context, ob, live)
+    return ob, summary
 
 
 def remeasure(context, ob):
@@ -1118,7 +1155,7 @@ def remeasure(context, ob):
     except (ValueError, KeyError):
         return
     live = old.get("live")
-    if not live:
+    if not live or _stands(context, ob, live):
         return
     res = measured(context, live)
     if isinstance(res, str):
@@ -1129,6 +1166,7 @@ def remeasure(context, ob):
     data = {"kind": old.get("kind", "DEVIATION"), "transient": old.get("transient", False), **data}
     ob[LOC_KEY] = json.dumps(data)
     ob.location = data["pts"][0]
+    _note(context, ob, live)
 
 
 # --------------------------------------------------------------------------- deviation tools

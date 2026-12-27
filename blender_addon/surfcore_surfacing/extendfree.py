@@ -135,6 +135,9 @@ def surface_change(S, edge, d):
     if abs(d) < 1e-12:
         return S
     if d > 0:
+        from .pointedge import no_way_on
+        if no_way_on(S, edge):
+            raise ValueError("the surface " + no_way_on(S, edge))
         # the core's Extend takes one parameter step from the corners' speeds, exact only on even surfaces: the
         # requested length set again until the middle isoparm grows by d (v0.398.0; a curved test plate got
         # 22.08 mm for 20)

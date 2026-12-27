@@ -168,8 +168,9 @@ impl SearchGrid {
 /// that is closer than a fresh grid search would need (points given in order along a path).
 pub fn face_closest_many(face: &Face, pts: &[Vec3]) -> Vec<Closest> {
     let many = pts.len() > 64;
-    let grid = SearchGrid::new(face.surface);
-    let fresh = crate::par::map_if(many, pts, 16, |&p| face.closest(p, Some(grid.nearest(p))));
+    // (a few points: project_uv's own search, which keeps the grid; a deviation's minimum is searched for point by point on the same surface)
+    let grid = many.then(|| SearchGrid::new(face.surface));
+    let fresh = crate::par::map_if(many, pts, 16, |&p| face.closest(p, grid.as_ref().map(|g| g.nearest(p))));
     // nearly always the point before keeps its fresh result: started from that on all cores, again where it did not
     let at: Vec<usize> = (1..pts.len()).collect();
     let next = crate::par::map_if(many, &at, 16, |&i| face.closest(pts[i], Some((fresh[i - 1].u, fresh[i - 1].v))));
@@ -198,12 +199,10 @@ pub fn surface_closest_runs(s: &NurbsSurface, runs: &[&[Vec3]]) -> Vec<Vec<Close
 
 /// Closest point on a curve for many points: (u, point).
 pub fn curve_closest_many(c: &NurbsCurve, pts: &[Vec3]) -> Vec<(f64, Vec3)> {
-    pts.iter()
-        .map(|&p| {
-            let u = c.closest_param(p);
-            (u, c.point(u))
-        })
-        .collect()
+    crate::par::map_if(pts.len() > 64, pts, 16, |&p| {
+        let u = c.closest_param(p);
+        (u, c.point(u))
+    })
 }
 
 /// Samples of a curve between normalized parameters t0..t1 (0..1 of the domain): `per_span`

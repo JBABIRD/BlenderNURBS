@@ -22,6 +22,8 @@ import math
 
 import numpy as np
 
+from . import dense
+
 FADE = 0.25             # how far the curvature goes on beyond an edge, as a part of the reference's range
 BLEND = 0.5             # patches whose distances differ by less than this part of the smaller one are blended
 TOP_DEGREE = 15         # the core's evaluation, the display and the IGES / STEP files work up to here (measured; the core stops at 17)
@@ -607,7 +609,7 @@ class Part:
         same = [tuple(k) for k, _d in self.old] == [k for k, _d in new]
         w = self.w if same else H[..., 3]
         P = self.P if same else H[..., :3] / w[..., None]
-        run = (lambda Bs, X: Bs[0] @ X) if self.kind == "C" else (lambda Bs, X: np.einsum("ai,ij...,bj->ab...", Bs[0], X, Bs[1]))
+        run = (lambda Bs, X: Bs[0] @ X) if self.kind == "C" else (lambda Bs, X: dense.grid(Bs[0], Bs[1], X))
 
         def places(Bs):
             Y = run(Bs, H)
@@ -653,8 +655,8 @@ class Part:
         T = []
         for i, D in enumerate(Ds):
             Bs = [E.slope if j == i else E.B for j, E in enumerate(Ds)]
-            Y = Bs[0] @ G if self.kind == "C" else np.einsum("ai,ijk,bj->abk", Bs[0], G, Bs[1])
-            Z = Ds[0].B @ G if self.kind == "C" else np.einsum("ai,ijk,bj->abk", Ds[0].B, G, Ds[1].B)
+            Y = Bs[0] @ G if self.kind == "C" else dense.grid(Bs[0], Bs[1], G)
+            Z = Ds[0].B @ G if self.kind == "C" else dense.grid(Ds[0].B, Ds[1].B, G)
             T.append((Y[..., :3] - Y[..., 3:] * Z[..., :3] / Z[..., 3:]) / Z[..., 3:])
         if self.kind == "S":
             n = np.cross(T[0], T[1])
@@ -695,10 +697,10 @@ class Part:
                         q[j] = 0.0
         gap = np.isnan(Q[..., 0])
         if gap.any():
-            R = Y - np.einsum("ai,ijk,bj->abk", U.B, np.nan_to_num(Q), V.B)
+            R = Y - dense.grid(U.B, V.B, np.nan_to_num(Q))
             (FU, IU), (FV, IV) = U.free(~gap.any(axis=1)), V.free(~gap.any(axis=0))
-            Z = np.einsum("ia,abk,jb->ijk", IU, R, IV)
-            Q = np.where(gap[..., None], np.einsum("ai,ijk,bj->abk", FU, Z, FV), Q)
+            Z = dense.grid(IU, IV, R)
+            Q = np.where(gap[..., None], dense.grid(FU, FV, Z), Q)
         return Q
 
     def fine(self, tol):
@@ -1094,6 +1096,31 @@ def build(parts, field, tol, top, spans):
                         todo.append(L)
         if not todo:
             break
+
+
+def past_point(part, field, n=17):
+    """Whether the part reaches beyond a point the reference comes together in (a side of no length): the way on from there is no surface's, what
+    lies beyond has no place of its own on it."""
+    from .pointedge import tips_of
+    g = part.g
+    if part.kind == "C":
+        (a, b) = span(g[1], g[0])
+        P = [core().curve_eval(g, a + (b - a) * i / (n * n - 1), 0)[0] for i in range(n * n)]
+    else:
+        (a, b), (c, d) = span(g[2], g[0]), span(g[3], g[1])
+        P = core().surface_eval(g, [(a + (b - a) * i / (n - 1), c + (d - c) * j / (n - 1)) for i in range(n) for j in range(n)])[0]
+    P = np.array(P, dtype=np.float64)
+    for pair in field.pairs:
+        tips = tips_of(pair.a.S)
+        if not tips:
+            continue
+        near = core().face_closest_many(pair.a.S, [], [tuple(p) for p in P.tolist()])
+        foot = np.array(core().surface_eval(pair.a.S, [(c[0], c[1]) for c in near])[0])
+        for _e, tip in tips:
+            there = np.linalg.norm(foot - tip, axis=1) <= 1e-6 * pair.a.size
+            if (there & (np.linalg.norm(P - tip, axis=1) > 1e-3 * pair.a.size)).sum() > 1:
+                return True
+    return False
 
 
 def carry(parts, field, tol, top=9, keep=False, search=0.0):

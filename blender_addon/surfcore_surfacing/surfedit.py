@@ -16,7 +16,7 @@ import json
 import bpy
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty
-from . import viewmath as view3d_utils
+from . import dense, viewmath as view3d_utils
 from .nametable import object_named, with_keys
 
 COS_KEY = "sc_cos"      # curve on surface: {"surface": name, "uv": [[u, v], ...]}
@@ -2036,7 +2036,7 @@ def polynomial_surface(S, rel_tol=1e-7):
         C = solve(Bu, G).reshape(-1, len(tv), 3)
         n = C.shape[0]
         C = solve(Bv, C.transpose(1, 0, 2).reshape(len(tv), -1)).reshape(-1, n, 3).transpose(1, 0, 2)
-        dev = float(np.linalg.norm(np.einsum("ia,abk,jb->ijk", Bu, C, Bv).reshape(-1, 3) - G.reshape(-1, 3),
+        dev = float(np.linalg.norm(dense.grid(Bu, Bv, C).reshape(-1, 3) - G.reshape(-1, 3),
                                    axis=1).max())
         if dev <= tol or cut >= 64:
             return (Du, Dv, Ku, Kv, C.shape[0], C.shape[1], [tuple(map(float, q)) for q in C.reshape(-1, 3)], None)
@@ -2212,7 +2212,9 @@ class SURFCORE_OT_surface_rebuild(_SEdit, bpy.types.Operator):
                                          "they take")
                 return {'CANCELLED'}
             ref, ss = sworld(ss[-1]), ss[:-1]
-        made, notes = [], []
+        from .pointedge import opened
+        from .units import mm_per_unit
+        made, notes, level = [], [], 'INFO'
         for o in ss:
             S = sworld(o)
             try:
@@ -2222,6 +2224,10 @@ class SURFCORE_OT_surface_rebuild(_SEdit, bpy.types.Operator):
                 continue
             notes.append(f"{o.name}: degree {r[0]} x {r[1]}, spans {len(set(r[2])) - 1} x {len(set(r[3])) - 1} "
                          f"(was {len(set(S[2])) - 1} x {len(set(S[3])) - 1})")
+            gaps = opened(S, r)                         # (Alias' rule holds the corners only)
+            if gaps:
+                notes[-1] += ", the point it ended in is open now: " + ", ".join(f"{e} {d * mm_per_unit():.3g} mm" for e, d in gaps)
+                level = 'WARNING'
             if self.keep_originals:
                 made.append(new_surface(context, "rebuild" + o.name, r, o))
             else:
@@ -2230,7 +2236,7 @@ class SURFCORE_OT_surface_rebuild(_SEdit, bpy.types.Operator):
                 made.append(o)
         if made:
             _select(context, made)
-        self.report({'INFO'}, "Rebuild Surface: " + "; ".join(notes))
+        self.report({level}, "Rebuild Surface: " + "; ".join(notes))
         return {'FINISHED'}
 
 
@@ -2563,10 +2569,14 @@ class SURFCORE_OT_surface_extend(_SEdit, bpy.types.Operator):
         return side[0] + ("1" if side.endswith("END") else "0")
 
     def execute(self, context):
+        from .pointedge import no_way_on
         made, done = [], set()
 
         def one(o, S, edge, length):
             merge = self.merge or self.extend_type == "ALONG"
+            if no_way_on(S, edge):
+                self.report({'WARNING'}, f"Extend: {o.name} {no_way_on(S, edge)}")
+                return
             try:
                 if self.extend_type == "LINEAR":
                     R = (surface_extend_linear if merge else extension_linear)(S, edge, length)
@@ -2896,7 +2906,7 @@ def attach_surfaces(A, B, mode="BLEND", position=0.1, bias=0.5, insert_spans=Fal
     spans (Insert Spans counted)."""
     from .curveedit import _is_periodic, attach_curves, raise_degree
     ga, gb = _grid(A), _grid(B)
-    best = tips = None                              # tips: the closest two sides that are closed to a point
+    pairs, tips = [], None                          # tips: the closest two sides that are closed to a point
     size = max(float(np.linalg.norm(np.ptp(g[4].reshape(-1, 3), axis=0))) for g in (ga, gb))
     point = lambda x: float(np.linalg.norm(np.ptp(x, axis=0))) <= 1e-9 * size
     for ea in ("U0", "U1", "V0", "V1"):
@@ -2907,8 +2917,14 @@ def attach_surfaces(A, B, mode="BLEND", position=0.1, bias=0.5, insert_spans=Fal
                 dist = float(np.linalg.norm(xa[0] - yb[0]) + np.linalg.norm(xa[-1] - yb[-1]))
                 if point(xa) and point(yb):
                     tips = (dist, ea, eb, flip) if tips is None or dist < tips[0] else tips
-                elif best is None or dist < best[0]:
-                    best = (dist, ea, eb, flip)
+                else:
+                    pairs.append((dist, ea, eb, flip))
+    best = min(pairs, key=lambda c: c[0])
+    even = [c for c in pairs if c[0] <= best[0] + 1e-6 * size]
+    if len(even) > 1:                               # the ends of several lie on each other (between two points of the surface, say): the edges themselves
+        from .edges import edge_points
+        P, Q = ({e: np.asarray(edge_points(S, e, 9)) for e in ("U0", "U1", "V0", "V1")} for S in (A, B))
+        best = min(even, key=lambda c: round(float(np.linalg.norm(P[c[1]] - (Q[c[2]][::-1] if c[3] else Q[c[2]]), axis=1).mean()) / size, 7))
     # two parts of a dome lie on each other in their tips, whatever their sides do: those are joined only when no other two edges run along each
     # other (until 2026-12-26 the parts were joined tip to tip, a bow tie)
     if tips is not None and tips[0] < best[0]:
@@ -5490,7 +5506,7 @@ def refit_surface_transformed(S, fn):
         return fn(P.reshape(-1, 3))
     Bu, Bv = (basis_matrix(q, d, _span_mids(q, d, d + 1)) for q, d in ((ku, du), (kv, dv)))
     Eu, Ev = (basis_matrix(q, d, _span_mids(q, d, 2 * d)) for q, d in ((ku, du), (kv, dv)))
-    G = fn(np.einsum("ia,abk,jb->ijk", Bu, P, Bv).reshape(-1, 3)).reshape(len(Bu), len(Bv), 3)
+    G = fn(dense.grid(Bu, Bv, P).reshape(-1, 3)).reshape(len(Bu), len(Bv), 3)
     Gu = [fn(Eu @ P[:, j]) for j in (0, -1)]                # the edges along U (v start, v end)
     Gv = [fn(Ev @ P[i]) for i in (0, -1)]
     C = np.zeros_like(P)

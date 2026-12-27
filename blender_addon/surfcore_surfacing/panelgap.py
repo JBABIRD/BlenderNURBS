@@ -72,6 +72,84 @@ def _resample(sc, S, uv, n):
     return uvn, np.array(sc.surface_eval(S, [tuple(map(float, p)) for p in uvn])[0])
 
 
+class _Line:
+    """The curve along the uv polyline's own points as a smooth line: at(s) = point and tangent at arc length s, going on past the ends with its curvature
+    there, as Alias (closed: round and round). None from `smooth` where the polyline has a corner."""
+
+    @classmethod
+    def smooth(cls, sc, S, uv):
+        uv = np.asarray(uv, dtype=np.float64)
+        if len(uv) < 41:
+            uv = _resample(sc, S, uv, 201)[0]
+        P = np.array(sc.surface_eval(S, [tuple(map(float, p)) for p in uv])[0])
+        s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
+        keep, last = [0], 0.0                   # (points almost on each other: no directions from them)
+        for i in range(1, len(s)):
+            if s[i] - last >= s[-1] / 400.0 or i == len(s) - 1:
+                if i == len(s) - 1 and s[i] - last < s[-1] / 400.0 and len(keep) > 1:
+                    keep.pop()
+                keep.append(i)
+                last = s[i]
+        P = P[keep]
+        D = np.diff(P, axis=0)
+        h = np.linalg.norm(D, axis=1)
+        if len(P) < 6 or not h.min() > 0.0:
+            return None
+        D /= h[:, None]
+        if (np.einsum("ij,ij->i", D[1:], D[:-1]) < math.cos(math.radians(12.0))).any():
+            return None
+        line = cls()
+        line.closed = bool(np.linalg.norm(P[-1] - P[0]) <= 1e-6 * s[-1])
+        # the arc between two points is longer than its chord
+        turn = np.arccos(np.clip(np.einsum("ij,ij->i", D[1:], D[:-1]), -1.0, 1.0))
+        bend = 0.5 * (np.concatenate([turn[:1], turn]) + np.concatenate([turn, turn[-1:]]))
+        h = h * (1.0 + bend ** 2 / 24.0)
+        line.P, line.s = P, np.concatenate([[0.0], np.cumsum(h)])
+        T = np.empty_like(P)
+        V = np.diff(P, axis=0) / h[:, None]
+        w = h[:-1] / (h[:-1] + h[1:])
+        T[1:-1] = V[:-1] * (1.0 - w)[:, None] + V[1:] * w[:, None]
+        T[0], T[-1] = 2.0 * V[0] - T[1], 2.0 * V[-1] - T[-2]
+        if line.closed:
+            a = h[-1] / (h[-1] + h[0])
+            T[0] = T[-1] = V[-1] * (1.0 - a) + V[0] * a
+        line.T = T / np.linalg.norm(T, axis=1)[:, None]
+        # its curvature at the two ends, seen from there outward (the last fifth of it)
+        line.bow = []
+        for end, sign in ((0, 1.0), (-1, -1.0)):
+            x = np.abs(line.s - line.s[end])
+            near = np.argsort(x)[1:max(5, len(x) // 5)]
+            x = x[near]
+            off = P[near] - P[end] - sign * x[:, None] * line.T[end]
+            c = np.linalg.lstsq(np.column_stack([x ** 2, x ** 3]), off, rcond=None)[0][0] * 2.0
+            line.bow.append(c - line.T[end] * float(c @ line.T[end]))
+        return line
+
+    def _past(self, end, x):
+        """Beyond an end, `x` along the tangent there (negative before the start): on with its curvature, over half a radian at most, then straight."""
+        c, t = self.bow[end], self.T[end]
+        most = 0.5 / max(float(np.linalg.norm(c)), 1e-12)
+        y = math.copysign(min(abs(x), most), x)
+        d = t + c * y
+        p = self.P[end] + t * y + 0.5 * c * y * y + d * (x - y)
+        return p, d / np.linalg.norm(d)
+
+    def at(self, x):
+        L = float(self.s[-1])
+        if self.closed:
+            x = x % L
+        elif x < 0.0:
+            return self._past(0, x)
+        elif x > L:
+            return self._past(-1, x - L)
+        i = min(max(int(np.searchsorted(self.s, x)) - 1, 0), len(self.s) - 2)
+        h = self.s[i + 1] - self.s[i]
+        t = (x - self.s[i]) / h
+        p, q, a, b = self.P[i], self.P[i + 1], self.T[i] * h, self.T[i + 1] * h
+        d = ((6 * t * t - 6 * t) * (p - q) + (3 * t * t - 4 * t + 1) * a + (3 * t * t - 2 * t) * b)
+        return ((2 * t ** 3 - 3 * t * t + 1) * p + (t ** 3 - 2 * t * t + t) * a + (3 * t * t - 2 * t ** 3) * q + (t ** 3 - t * t) * b, d / np.linalg.norm(d))
+
+
 def _fit(sc, rows, tol, dv, sv, du=5, max_su=None):
     """Surface through a grid of section points (rows: stations along, each a list of points across):
     degree du along (5) with the fewest spans within tol (at most max_su)."""
@@ -92,6 +170,31 @@ def _fit(sc, rows, tol, dv, sv, du=5, max_su=None):
         if dev <= tol:
             break
     return best
+
+
+def _millimetre(x):
+    return x * 0.001 / bpy.context.scene.unit_settings.scale_length
+
+
+def _ruled(rows, tol):
+    """The closeout as Alias 2027.1 (alias_check/PANEL_GAP_2027.md): cubic along the stations' pairs of points (evenly spaced), a span that is
+    more than `tol` off halved until none is; straight across."""
+    from .convertfit import basis
+    Y = np.array(rows, dtype=np.float64)
+    t = np.linspace(0.0, 1.0, len(Y))
+    knots = [0.0, 1.0]
+    while True:
+        kn = np.array([0.0] * 3 + knots + [1.0] * 3)
+        B = np.asarray(basis(3, kn, t))
+        Q = np.empty((B.shape[1], 2, 3))
+        Q[0], Q[-1] = Y[0], Y[-1]
+        rest = Y - B[:, 0, None, None] * Q[0] - B[:, -1, None, None] * Q[-1]
+        Q[1:-1] = np.linalg.lstsq(B[:, 1:-1], rest.reshape(len(Y), 6), rcond=None)[0].reshape(-1, 2, 3)
+        off = np.linalg.norm(np.einsum("ij,jkl->ikl", B, Q) - Y, axis=2).max(axis=1)
+        far = [0.5 * (a + b) for a, b in zip(knots, knots[1:]) if float(off[(t >= a) & (t <= b)].max()) > tol]
+        if not far or len(knots) + len(far) > len(Y) // 5:
+            return (3, 1, kn.tolist(), [0.0, 0.0, 1.0, 1.0], len(Q), 2, [tuple(map(float, q)) for q in Q.reshape(-1, 3)], None)
+        knots = sorted(knots + far)
 
 
 SECTION_ITEMS = [("G1_CIRCULAR", "G1 Circular", "A circular arc of the Radius"),
@@ -191,7 +294,7 @@ def clearance(P, S):
 
 
 def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41, center=False, flip_gap=False,
-              closeout=False, sides=None, run=None, single=False, style=None, patches=None, ang=0.1, fit_tol=None, mm=1.0, halves=None):
+              closeout=False, sides=None, run=None, single=False, style=None, patches=None, ang=0.1, fit_tol=None, mm=1.0, halves=None, smooth=False):
     """The two fillet + flange pairs of a panel gap along the uv polyline `uv` on surface S, as Alias 2027.1
     (alias_check/PANEL_GAP_2027.md). sides: {"primary": ..., "secondary": ...}, each with kind (G1_CIRCULAR /
     G1_TANGENT / G2_CURVATURE, Fillet Flange's sections), radius, center_radius, form, sweep (degrees), length,
@@ -205,7 +308,8 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
     center=True (Gap Position Center Line): both are then moved together so that the closest pair's middle lies
     on the curve. Each side runs exactly to the panel's edges (the centre line is extended past its ends and each
     side cut where its contact leaves the panel). closeout (Alias' Closeout Flanges): a ruled surface joining the
-    two flanges' far edges is added as the fifth piece. Returns ([(name, surface or None)], {side: uv polyline of
+    two flanges' far edges is added as the fifth piece; "ALIAS2027": from station to station, as far as both flanges reach, cubic, its
+    spans halved where needed (one curve only); True (older histories, chains): between the whole edges. Returns ([(name, surface or None)], {side: uv polyline of
     the cut on S}, largest fit deviation); pieces fillet A, flange A (side +1, along n x t), fillet B, flange B.
     run: a chain of curves (chainrun.Run) in place of S and uv (single: one surface along all of it); returns
     ({(member, piece number): surface}, {side: [(surface, uv polyline, points)]}, largest fit deviation).
@@ -213,6 +317,9 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
     pull vector, Single Span; patches: where its pieces are divided ({"1" / "-1": {member: [q]}}, None: as needed), ang and
     fit_tol: its tolerances. A piece's further patches are numbered 5, 10 ... above it. The largest deviation is then
     (deviation, as a part of what is allowed, the divisions).
+    smooth: the rules read in Alias on curved panels (alias_check/PANEL_GAP_2027.md; histories from 2026-12-27, key "smooth"): the end of a 90-degree section
+    over the curve, the section turned from the panel's normal at its contact, and the curve followed as a smooth line; older ones take it as the polyline, whose small corners
+    turned the sections to and fro: up to 0.3 mm off Alias and five times its spans on a curved line.
     halves (a part of a run that ends at a sharp edge, gapcrease.py): True: only its two sides are returned, {side: gapcrease.Half}; given
     back with their ends filled in, they are built."""
     from .fflange import Section
@@ -245,7 +352,22 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
         t1 = (P[-1] - P[-2]) / np.linalg.norm(P[-1] - P[-2])
         # a closed curve (a circle on the panel) has no ends to run on past: both sides go once round it
         ring = bool(np.linalg.norm(P[-1] - P[0]) <= 1e-6 * L)
+        line = _Line.smooth(sc, S, uv) if smooth else None
+        if line is not None:
+            L = float(line.s[-1])
     pulls = {"X": np.array([1.0, 0.0, 0.0]), "Y": np.array([0.0, 1.0, 0.0]), "Z": np.array([0.0, 0.0, 1.0])}
+
+    # (the curve's ends that run into a point of the panel; with a pointedge.Beside)
+    pointed = (False, False) if run is not None or not hasattr(sc, "in_point") else tuple(sc.in_point(S, P[k]) for k in (0, -1))
+
+    def foot(p):
+        """The point of the (extended) panel at p, and the normal there. A panel that has a point where the curve ends cannot be carried on all round it:
+        there its tangent plane at the border goes on."""
+        cu, cv, d = sc.surface_closest(S if any(pointed) else X, tuple(map(float, p)))
+        q, n = (np.array(a[0]) for a in sc.surface_eval(S if any(pointed) else X, [(cu, cv)]))
+        if any(pointed) and d > 0.0 and (cu in (S[2][S[0]], S[2][-S[0] - 1]) or cv in (S[3][S[1]], S[3][-S[1] - 1])):
+            q = p - n * float((p - q) @ n)
+        return q, n
 
     def centre(s):
         """Point, unit tangent and unit normal of the (extended) centre line at arc length s."""
@@ -261,14 +383,18 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
             q, n = run.foot(p + t * (s - run.here), own=True)
             t = t - n * float(t @ n)
             return q, t / np.linalg.norm(t), n
+        if line is not None:
+            p, t = line.at(s)
+            q, n = foot(p)
+            t = t - n * float(t @ n)
+            return q, t / np.linalg.norm(t), n
         if s < 0.0:
             p = P[0] + t0 * s
         elif s > L:
             p = P[-1] + t1 * (s - L)
         else:
             p = np.array([np.interp(s, sl, P[:, k]) for k in range(3)])
-        cu, cv, _d = sc.surface_closest(X, tuple(map(float, p)))
-        q, n = (np.array(a[0]) for a in sc.surface_eval(X, [(cu, cv)]))
+        q, n = foot(p)
         h = 1e-4 * max(L, 1e-12)
         at = (lambda x: x % L) if ring else (lambda x: min(max(x, 0.0), L))      # (a ring: the same tangent at both ends)
         a = np.array([np.interp(at(s - h), sl, P[:, k]) for k in range(3)])
@@ -293,20 +419,21 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
             if run is not None:
                 q, nq = run.foot(Pc + off * dvec)
             else:
-                cu, cv, _d = sc.surface_closest(X, tuple(map(float, Pc + off * dvec)))
-                q, nq = (np.array(a[0]) for a in sc.surface_eval(X, [(cu, cv)]))
+                q, nq = foot(Pc + off * dvec)
             w = -side * dvec
             w = w - nq * float(w @ nq)
             w /= np.linalg.norm(w)              # in the surface, toward the gap
-            err = corner - float((q + w * D - Pc) @ dvec)
+            # (Alias: the end of the 90-degree section stands over the curve, not its corner; the same on a flat panel)
+            up = nq * (down * D) if smooth else 0.0
+            err = corner - float((q + w * D + up - Pc) @ dvec)
             off += err
             if abs(err) < 1e-10 * (1.0 + gap + D):
                 break
         if sty is not None and sty.drafted(side):
             key, dS = run.onto(q)
             return key, dS < 1e-6 * L, sty.section(side, fr, q, nq, lines_at.get(side))
-        e2 = Nn * down
-        if o.get("kind") == "G1_CIRCULAR":
+        e2 = (nq if smooth else Nn) * down
+        if o.get("kind") == "G1_CIRCULAR" and not smooth:
             e2 = e2 - w * float(e2 @ w)
             e2 /= np.linalg.norm(e2)
         th = math.radians(o.get("sweep", 90.0))
@@ -387,7 +514,7 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
         shift = 0.0 if sty is None else begin[0]                    # (from the last station's place)
         for _ in range(4 if center else 1):
             prim = build(p_side, fr, shift)
-            if hint[0] is None:
+            if hint[0] is None or any(pointed):     # (not from the last place: past such a point there may be none)
                 a_s = solve_secondary(fr, prim[2], shift - p_side * gap, max(gap, 1e-3 * (1.0 + big)))
             else:
                 a_s = solve_secondary(fr, prim[2], shift + hint[0], 0.01 * gap)
@@ -429,7 +556,7 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
                 s_out = m
         return s_in
 
-    out, cuts, worst, chain, each = [], {}, 0.0, {}, {}
+    out, cuts, worst, chain, each, reach = [], {}, 0.0, {}, {}, {}
     probe = np.linspace(0.0, L, 81) if (run.closed if run is not None else ring) else np.linspace(-ext, L + ext, 81)
     probe_st = [station(float(s)) for s in probe]
     for side in (1.0, -1.0):
@@ -438,6 +565,11 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
         if not inside:
             raise ValueError("the gap does not lie on the surface")
         k0, k1 = inside[0], inside[-1]
+        mid = min(inside, key=lambda k: abs(k - len(probe) // 2))
+        if pointed[0]:                          # past such a point the panel's extension is no surface to go on along: the first way out counts
+            k0 = next((k + 1 for k in range(mid, -1, -1) if not flags[k]), 0)
+        if pointed[1]:
+            k1 = next((k - 1 for k in range(mid, len(flags)) if not flags[k]), len(flags) - 1)
         sa = crossing(side, float(probe[k0]), float(probe[k0 - 1])) if k0 > 0 else float(probe[0])
         sb = crossing(side, float(probe[k1]), float(probe[k1 + 1])) if k1 < len(probe) - 1 else float(probe[-1])
         over = mitred.get(side, {})             # (ends at a sharp edge)
@@ -492,6 +624,7 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
             cuts[side] = run.lines(contact, sa, sb)
             continue
         fil_rows, fl_rows, cut = [], [], []
+        reach[side] = sa, sb
         for s in np.linspace(sa, sb, stations):
             uvq, _ok, g = station(float(s))[side]
             cut.append(uvq)
@@ -528,7 +661,12 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
             if (k, 1) in chain and (k, 3) in chain:
                 chain[k, 4] = sc.surface_skin([edge_curve(chain[k, 1], "V1"), edge_curve(chain[k, 3], "V1")])
         return chain, cuts, worst
-    if closeout and out[1][1] is not None and out[3][1] is not None:
+    if closeout == "ALIAS2027" and out[1][1] is not None and out[3][1] is not None:
+        sa, sb = max(r[0] for r in reach.values()), min(r[1] for r in reach.values())
+        if sb > sa:
+            rows = [[station(float(s))[side][2].flange[1] for side in (p_side, -p_side)] for s in np.linspace(sa, sb, 129)]
+            out.append(("closeout", _ruled(rows, _millimetre(0.01))))
+    elif closeout and out[1][1] is not None and out[3][1] is not None:
         from .edges import edge_curve
         out.append(("closeout", sc.surface_skin([edge_curve(out[1][1], "V1"), edge_curve(out[3][1], "V1")])))
     return out, cuts, worst
@@ -841,14 +979,16 @@ class SURFCORE_OT_panel_gap(bpy.types.Operator):
         so = surfs[0]
         if self.style() is not None:                    # (the options that are not Alias')
             return self._chain(context, [(crv, so)], [])
+        from .pointedge import beside
+        from .surftools import curve_world
         S = sworld(so)
         uv = cos_uv(crv, so)
         sides = self.sides()
         try:
-            closeout = self.closeout and self.flange_a and self.flange_b
-            pieces, cuts, worst = panel_gap(sc, S, uv, self.gap, self.center_radius, self.form, self.length,
+            closeout = "ALIAS2027" if self.closeout and self.flange_a and self.flange_b else False
+            pieces, cuts, worst = panel_gap(beside(sc, {"tip": True}, curve_world(crv)), S, uv, self.gap, self.center_radius, self.form, self.length,
                                             -1.0 if self.flip else 1.0, center=self.center, flip_gap=self.flip_gap,
-                                            closeout=closeout, sides=sides)
+                                            closeout=closeout, sides=sides, smooth=True)
         except (ValueError, ZeroDivisionError, FloatingPointError) as e:
             self.report({'WARNING'}, f"Panel Gap: {e}")
             return {'CANCELLED'}
@@ -864,7 +1004,7 @@ class SURFCORE_OT_panel_gap(bpy.types.Operator):
                                         "gap": self.gap, "center_radius": self.center_radius, "form": self.form,
                                         "length": self.length, "down": -1.0 if self.flip else 1.0,
                                         "center": self.center, "flip_gap": self.flip_gap, "closeout": closeout,
-                                        "sides": sides, "own_uv": True})
+                                        "sides": sides, "own_uv": True, "tip": True, "smooth": True})
             made.append(ob)
         if self.trim:
             mid = tuple(map(float, uv[len(uv) // 2]))

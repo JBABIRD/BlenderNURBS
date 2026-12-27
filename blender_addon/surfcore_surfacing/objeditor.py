@@ -321,16 +321,24 @@ def normal_curvature(f, d):
     return float((a * a * (n @ suu) + 2 * a * b * (n @ suv) + b * b * (n @ svv)) / max(float(dt @ dt), 1e-300))
 
 
-def edge_requests(kind, T, Pnow, e, L, nb):
+def edge_places(kind, T, e, nb):
+    """What edge_requests looks at along an edge, the same in every round: [(the neighbour's frame, the rows there)]."""
+    if kind == "C":
+        rows = [curve_rows2(T, s) for s in edge_samples(kind, T, e)]
+    else:
+        rows = [surface_rows2(T, *edge_uv(e, s)) for s in edge_samples(kind, T, e)]
+    return list(zip(neighbour_frames(nb), rows))
+
+
+def edge_requests(kind, Pnow, e, L, places):
     """The requests of an edge that follows its neighbour (plain geometric meaning, NOT compared with Alias): Position: the
     edge on the neighbour's edge at the matched places; Tangent: the cross derivative in the neighbour's tangent plane (curves:
     along its end tangent); Curvature: besides, the normal curvature across the edge as the neighbour's in that direction
-    (curves: the curvature vector). [(row, directions (q, 3), values (q,))]: directions @ (row @ P) = values."""
+    (curves: the curvature vector). places: edge_places. [(row, directions (q, 3), values (q,))]: directions @ (row @ P) = values."""
     out, I3 = [], np.eye(3)
-    frames = neighbour_frames(nb)
-    for s, f in zip(edge_samples(kind, T, e), frames):
+    for f, R in places:
         if kind == "C":
-            R, R1, R2 = curve_rows2(T, s)
+            R, R1, R2 = R
             p, c1, c2 = f
             t = _unit(c1)
             E = _perp(t)
@@ -342,7 +350,6 @@ def edge_requests(kind, T, Pnow, e, L, nb):
                 d = R1 @ Pnow
                 out.append((R2, E, E @ kvec * float(d @ d)))
             continue
-        R = surface_rows2(T, *edge_uv(e, s))
         c, cc = ((1, 0), (2, 0)) if e[0] == "u" else ((0, 1), (0, 2))
         p, n = f[0], f[1]
         out.append((R[0, 0], I3, p))
@@ -378,9 +385,10 @@ def solve(kind, T, points, edges, nbdata=None):
     n = len(P)
     out = P.copy()
     rounds = 3 if any(int(edges[e]) >= 3 for e in linked) else 1     # curvature: |cross derivative| taken from the last round
+    places = {e: edge_places(kind, T, e, d) for e, d in linked.items()}
 
     def all_requests(now):
-        return reqs + [r for e, d in linked.items() for r in edge_requests(kind, T, now, e, int(edges[e]), d)]
+        return reqs + [r for e in linked for r in edge_requests(kind, now, e, int(edges[e]), places[e])]
     for _ in range(rounds if cols else 0):
         A, b = [], []
         for row, D, val in all_requests(out):

@@ -19,9 +19,62 @@ class _Side:
         self.f0, self.f1 = (f1, f0) if rev else (f0, f1)
         self.k = [float(x) for x in (M[3] if edge[0] == "U" else M[2])]
         self.d = M[1] if edge[0] == "U" else M[0]
+        self.unit, self.sharp, self._tips = False, False, {}
 
     def at(self, t, order):
         """X[i][j] = d^(i+j) / dt^i dn^j, n leaving the surface across the edge."""
+        return self._square(float(t), order) if self.unit else self._at(t, order)
+
+    def narrows(self, wide, turned):
+        """Turn to the directions of unit length (_square) where the used part runs into a point of the surface (a dome's tip), or wide: near one, the
+        lines across it less than 0.3 times as long there as elsewhere. turned: a flow other than Edge Align. Returns the ends (0.0, 1.0) that lie in such a point."""
+        X = [self._at(t, 1) for t in np.linspace(0.0, 1.0, 25)]
+        w = np.array([np.linalg.norm(x[0][1]) for x in X])
+        if max(np.linalg.norm(x[1][0]) for x in X) <= 1e-9 * max(float(w.max()), 1e-300):
+            if not turned:
+                return []
+            raise ValueError(f"the edge {self.edge} has no length (its side of the surface is one point): use Edge Align at Start and End")
+        tips = [t for t, x in ((0.0, w[0]), (1.0, w[-1])) if x <= 1e-9 * w.max()]
+        self.unit = bool(tips) or wide and float(w.min()) < 0.3 * float(w.max())
+        if tips:
+            self._tips = {t: self._limit(t) for t in tips}
+        return tips
+
+    def _bend(self, t):
+        """At t: the unit direction across the edge, the normal, and how the surface bends (along its normal) across, across and along, along."""
+        X = self._at(t, 2)
+        w = float(np.linalg.norm(X[0][1]))
+        e, xt = X[0][1] / w, X[1][0]
+        m = np.cross(xt, e)
+        m /= np.linalg.norm(m)
+        return e, m, np.array([float(X[0][2] @ m) / w ** 2, float(X[1][1] @ m) / w, float(X[2][0] @ m)])
+
+    def _limit(self, t):
+        """_bend in a point of the surface, from just beside it."""
+        (e0, _m, b0), (e1, m, b1) = (self._bend(abs(t - h)) for h in (1e-3, 1e-4))
+        size = float(np.linalg.norm(self._at(t, 1)[1][0]))
+        if abs(b1[0]) > 3.0 * abs(b0[0]) and abs(b1[0]) * size > 1e-3:      # (a cone: ever more, as blendrule.Edge)
+            self.sharp = True
+            b1 = np.array([0.0, 0.0, b1[2]])
+        e = e1 + (e1 - e0) / 9.0
+        e -= m * float(e @ m)
+        return e / np.linalg.norm(e), m, b1
+
+    def _square(self, t, order):
+        """at() with n measured as a length, so that it does not vanish where the lines across the edge do: of the second derivatives only what bends the
+        surface (their part along the normal), which is what G2 asks for."""
+        X = self._at(t, order)
+        near = next((q for q in self._tips if abs(t - q) < 1e-6), None)
+        e, m, b = self._bend(t) if near is None else self._tips[near]
+        X[0][1] = e
+        if order >= 2:
+            X[0][2], X[1][1], X[2][0] = (m * float(x) for x in b)
+        if order >= 3:
+            for i in range(4):
+                X[i][3 - i] = np.zeros(3)
+        return X
+
+    def _at(self, t, order):
         M, e = self.M, self.edge
         k0, k1 = self.k[self.d], self.k[-self.d - 1]
         s = k0 + (k1 - k0) * (self.f0 + (self.f1 - self.f0) * t)
@@ -140,11 +193,19 @@ def freeform_blend(sc, MA, ea, MB, eb, link, tol):
     A, B = _Side(sc, MA, ea, *ra, False), _Side(sc, MB, eb, *rb, rev)
     n = max(ka + kb + 1, 3)
     order = max(ka, kb, 1)
-    dirs = []
+    for side, g in ((A, ka), (B, kb)):
+        if side.narrows(bool(link.get("narrow")) and g < 3, (start, end) != ("EDGE", "EDGE")) and (g >= 3 or g == 2 and side.sharp):
+            raise ValueError("a side of the blend ends in a point of its surface, where "
+                             + ("the curvature has no limit: G1 at most" if side.sharp else "G3 cannot be held: G2 at most"))
+    dirs, meet = [], False
     for t, how in ((0.0, start), (1.0, end)):
         XA, XB = A.at(t, order), B.at(t, order)
         chord = XB[0][0] - XA[0][0]
         L = float(np.linalg.norm(chord))
+        if L <= 1e-9 * max(np.linalg.norm(pt - q) for pt in qa for q in qb):        # (the two boundaries meet here: no section)
+            dirs.append((np.zeros(2), np.zeros(2)))
+            meet = True
+            continue
         da = np.array(_direction(XA, chord, how)) * L
         db = np.array(_direction(XB, -chord, how)) * L
         if link.get("rule") == "ALIAS2027" and ka == kb == 1:       # (the handles of an arc: alias_check/FREEFORM_BLEND_2027.md)
@@ -176,7 +237,8 @@ def freeform_blend(sc, MA, ea, MB, eb, link, tol):
         kn = [0.0] * (deg + 1) + inner + [1.0] * (deg + 1)
         ts = np.linspace(0.0, 1.0, max(4 * (len(kn) - deg - 1), 24) + 1)
         Y = np.array([_section(A.at(t, order), B.at(t, order), mix(t, 0), mix(t, 1), ka, kb, n) for t in ts])
-        arm = float(np.min(np.linalg.norm(np.diff(Y, axis=1), axis=2)[:, [0, -1]]))
+        arms = np.linalg.norm(np.diff(Y, axis=1), axis=2)[:, [0, -1]]
+        arm = float(np.min(arms[arms > 1e-3 * arms.max()] if meet else arms))
         goal = min(0.1 * tol, arm * 3e-4)       # 0.02 degrees in the tangent rows
         Z = Y.reshape(len(ts), -1)
         N = basis_matrix(kn, deg, ts)
@@ -186,6 +248,8 @@ def freeform_blend(sc, MA, ea, MB, eb, link, tol):
             C[1:-1] = np.linalg.lstsq(N[:, 1:-1], Z - np.outer(N[:, 0], Z[0]) - np.outer(N[:, -1], Z[-1]), rcond=None)[0]
         err = np.linalg.norm((N @ C - Z).reshape(Y.shape), axis=2).max(axis=1)
         dev = float(err.max())
+        if not np.isfinite(dev):
+            raise ValueError("no surface found for these edges")
         if dev <= goal:
             break
         if ex:
