@@ -86,7 +86,8 @@ def _multi_blend(sp):
         return [{**o, "degree": sp["degree"], "tol": sp["tol"], "max_spans": sp["max_spans"],
                  "degree_v": sp.get("degree_v", 0), "edge_continuity": sp.get("continuity", "G1")}]
     o.update(split_type=sp.get("split", "PARAMETER"), seam_continuity="G2" if sp.get("seam_g2") else "G1",
-             edge_continuity="G2" if sp.get("edge_g2") else "G1", inner_curvature=bool(sp.get("inner_g2")),
+             edge_continuity="G2" if sp.get("edge_g2") or sp.get("two_g2") else "G1", inner_curvature=bool(sp.get("inner_g2")),
+             two_rule="" if sp.get("edge_g2") else "G2",                # (a hole with two sides of before two_g2)
              cross_variation=bool(sp.get("cross_variation")), shape_factor=sp.get("shape", 1.0))
     sh = sp.get("star_shift") or [0.0, 0.0]
     if sp.get("star_height"):

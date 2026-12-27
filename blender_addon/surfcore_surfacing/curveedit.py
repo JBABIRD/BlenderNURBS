@@ -1922,8 +1922,8 @@ def planarize_plane(P, kind, lock_ends, view=None, cplane_frame=None, principal=
     """(origin, normal) of the plane Curve Planarize projects onto, as Alias 2027.1 (alias_check/PLANARIZE_2027.md).
 
     Best: the CVs' least-squares plane; with Lock Ends the plane through the two end CVs and the CVs' middle. Axis: the principal plane
-    through that middle. View: the plane through both ends that is seen edge on. User Defined Plane: the construction plane, with Lock Ends
-    turned about its first axis until it holds both ends (not compared)."""
+    through that middle. View: the plane through both ends that is seen edge on. User Defined Plane: the construction plane itself
+    (cplane_frame: its normal and a point of it); Lock Ends does nothing there, as in Axis and View."""
     P = np.asarray(P, dtype=np.float64)
     c, d = P.mean(axis=0), P[-1] - P[0]
     size = float(np.ptp(P, axis=0).max()) or 1.0
@@ -1940,14 +1940,8 @@ def planarize_plane(P, kind, lock_ends, view=None, cplane_frame=None, principal=
         if n is not None:
             return P[0], n
     if kind == "USER" and cplane_frame is not None:
-        n0, first = np.asarray(cplane_frame[0], dtype=np.float64), np.asarray(cplane_frame[1], dtype=np.float64)
-        n0 = n0 / np.linalg.norm(n0)
-        if not lock_ends:
-            return c, n0
-        n = across(first)
-        if n is None:
-            n = across(np.cross(n0, first))
-        return P[0], n0 if n is None else n
+        n0 = np.asarray(cplane_frame[0], dtype=np.float64)
+        return np.asarray(cplane_frame[1], dtype=np.float64), n0 / np.linalg.norm(n0)
     if lock_ends:
         n = across(c - P[0])
         if n is not None:
@@ -1962,10 +1956,10 @@ class SURFCORE_OT_curve_planarize(_Edit, bpy.types.Operator):
     plane: EnumProperty(name="Default Projection Plane", items=[
         ("BEST", "Best", "The plane the curve is closest to"),
         ("AXIS", "Axis", "A principal plane (XY, YZ, XZ)"),
-        ("USER", "User Defined Plane", "The construction plane"),
+        ("USER", "User Defined Plane", "The construction plane picked with the curves, else the one that is set"),
         ("VIEW", "View", "The plane through both ends that is seen edge on: the curve becomes a line in this view")], default="BEST")
     lock_ends: BoolProperty(name="Lock Ends", default=True,
-                            description="Best and User Defined Plane: the end CVs stay; the plane is turned to hold them")
+                            description="Best: the end CVs stay; the plane goes through them")
     principal: EnumProperty(name="Principal Plane", items=[("XY", "XY", ""), ("YZ", "YZ", ""), ("XZ", "XZ", "")],
                             default="XY")
     keep_originals: BoolProperty(name="Keep Originals", default=True,
@@ -1976,8 +1970,9 @@ class SURFCORE_OT_curve_planarize(_Edit, bpy.types.Operator):
     def draw(self, context):
         lay = self.layout
         lay.prop(self, "plane")
-        if self.plane in ("BEST", "USER"):
-            lay.prop(self, "lock_ends")
+        r = lay.row()
+        r.enabled = self.plane == "BEST"            # greyed in Alias
+        r.prop(self, "lock_ends")
         if self.plane == "AXIS":
             lay.prop(self, "principal")
         lay.prop(self, "keep_originals")
@@ -1995,11 +1990,14 @@ class SURFCORE_OT_curve_planarize(_Edit, bpy.types.Operator):
         if self.plane == "USER":
             from .evaluate import CPLANE_KEY
             m = context.scene.get(CPLANE_KEY)
+            own = next((o for o in context.selected_objects if o.get("sc_construction") == "PLANE"), None)
+            if own is not None:                                 # one picked with the curves (Alias asks for it)
+                m = [x for row in own.matrix_world.normalized() for x in row]
             if not m:
-                self.report({'INFO'}, "Curve Planarize: no construction plane is set; using Best")
+                self.report({'INFO'}, "Curve Planarize: pick a construction plane with the curves or set one; using Best")
             else:
                 Mx = np.array(list(m)).reshape(4, 4)
-                frame = (Mx[:3, 2], Mx[:3, 0])
+                frame = (Mx[:3, 2], Mx[:3, 3])
         made = []
         for o in cs:
             d, k, P, w = world(o)
@@ -2475,7 +2473,7 @@ def attach_curves(a, b, mode="BLEND", position=0.1, bias=0.5, insert_spans=False
     Alias 2027.1 besides: the lower of two degrees is raised exactly (raise_degree); at degree 2 the CVs at the ends are not
     dropped but moved half way to the joint's CV; rational curves are blended in homogeneous coordinates.
     ends (first at its end, second at its end): which ends are joined, instead of the closest; per_span: also Blend scales
-    each parameter range to its span count (Alias does for surfaces)."""
+    each parameter range to its span count (Alias does for surfaces; an inner knot of n copies counts as n spans there)."""
     if a[0] != b[0]:
         if _is_periodic(a) or _is_periodic(b):
             raise ValueError("a closed curve can only be attached to one of the same degree")
@@ -2505,7 +2503,7 @@ def attach_curves(a, b, mode="BLEND", position=0.1, bias=0.5, insert_spans=False
     wb = [1.0] * nb if b[3] is None else [float(x) for x in b[3]]
     if mode == "CONNECT" or per_span:
         def by_spans(k):
-            sp = len(set(k[p:len(k) - p])) - 1
+            sp = len(k) - 2 * p - 1 if per_span else len(set(k[p:len(k) - p])) - 1
             return [(x - k[0]) * sp / (k[-1] - k[0]) for x in k]
         ka, kb = by_spans(ka), by_spans(kb)
     Ta = ka[-1]
@@ -2596,7 +2594,8 @@ class SURFCORE_OT_curve_attach(_Edit, bpy.types.Operator):
         except ValueError as e:
             self.report({'WARNING'}, str(e))
             return {'CANCELLED'}
-        cs = [cs[0]] + [o for run in units for o, _r in run if o != cs[0]]       # (the result keeps the first pick's name)
+        first = units[0][0][0]                   # Alias: the first pick's name; Chain Select: that of its run's first curve
+        cs = [first] + [o for run in units for o, _r in run if o != first]
         name = cs[0].name
         ob = new_curve(context, name + " attached", crv, cs[0])
         if not self.keep:

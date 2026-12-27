@@ -2364,6 +2364,11 @@ def surface_extend_linear(S, edge, length):
     speed = np.linalg.norm(D, axis=1)
     if speed.min() <= max(1e-300, 1e-12 * float(speed.max())):     # (at a dome's tip rounding may be left of it)
         raise ValueError("a CV row ends with a zero tangent")
+    from .curveedit import _is_periodic, detach_periodic
+    if _is_periodic((dv, kv, None, None)):                          # Alias: the lengths of the row opened at its seam
+        w = None if W is None else W[-1]
+        ends = [np.array(detach_periodic((dv, [float(x) for x in kv], X, w), kv[dv])[2]) for X in (P[-1], P[-1] + D)]
+        speed = np.linalg.norm(ends[1] - ends[0], axis=1)
     h = length / float(np.mean(speed))
     new = [P[-1] + D * (h * k / du) for k in range(1, du + 1)]
     Q = np.concatenate([P, np.stack(new)], axis=0)
@@ -2388,7 +2393,9 @@ def extension_linear(S, edge, length):
     """Extend Type Linear with Merge off (Alias 2027.1, alias_check/EXTEND_2027.md): the ruled strip past the edge, degree 1
     across with the edge and the moved edge as its CV rows; its knots across run from 0 at a surface's end (up to 0 at its
     start) over the new span's parameter length."""
-    if closed_directions(_sc(), S)["UV".index(edge[0])]:            # (Alias not measured there)
+    from .curveedit import _is_periodic
+    c = 0 if edge[0] == "U" else 1                                  # closed without being periodic: as an open one (Alias)
+    if _is_periodic((S[c], [float(x) for x in S[2 + c]], None, None)):
         raise ValueError("the surface is closed across this edge: no extension of its own")
     du, dv, ku, kv, nu, nv, P, W = surface_extend_linear(S, edge, length)
     P = np.array(P, dtype=np.float64).reshape(nu, nv, 3)
@@ -2420,18 +2427,26 @@ def length_across(S, edge, n=1000):
 def surface_extend_along(S, edge, length):
     """Extend Type Along Edge (Alias 2027.1, alias_check/EXTEND_2027.md): the two side edges are carried on by `length` of arc
     each (as Extend for curves; the other types take one step for the whole surface), and every CV row between them moves with
-    its two ends: it keeps its CVs' offsets from the line between them. The knots stay as they were (Alias), so with more
-    than one span across the old part changes a little. Exact where the rows are straight; elsewhere Alias also turns each
-    row about its chord by up to 1.6 degrees, a rule not found (0.04 mm on two 90 mm plates, 0.08 mm on a third)."""
-    from .curveedit import _is_periodic
+    its two ends, one after the other: first its start's move is spread over the row, falling to nothing at the end along the
+    row's CV polygon (by its lengths), then its end's move the same way, along the polygon as it is by then. The knots stay
+    as they were (Alias), so with more than one span across the old part changes a little.
+    Rows that are closed (periodic) are opened at their seam first and closed again after it: the first CVs follow from the
+    end of the row by then (Alias; its CVs exactly)."""
+    from .curveedit import _is_periodic, detach_periodic
     sc = _sc()
     g = _grid(S)
     if edge[0] == "V":
         g = _g_transpose(g)
     du, dv, ku, kv, P, W = g
-    if _is_periodic((du, ku, None, None)) or _is_periodic((dv, kv, None, None)):
-        raise ValueError("Along Edge needs a surface that is open both ways")
+    if _is_periodic((du, ku, None, None)):
+        raise ValueError("the surface is closed across this edge")
     P = np.asarray(P, dtype=np.float64)
+    ring = None
+    if _is_periodic((dv, kv, None, None)):
+        ring = [float(x) for x in kv]
+        rows = [detach_periodic((dv, ring, P[i], None if W is None else W[i]), ring[dv]) for i in range(len(P))]
+        kv, P = rows[0][1], np.array([r[2] for r in rows], dtype=np.float64)
+        W = None if W is None else np.array([r[3] for r in rows], dtype=np.float64)
     n = P.shape[1]
     side = []
     for j in (0, n - 1):
@@ -2441,19 +2456,51 @@ def surface_extend_along(S, edge, length):
         r = sc.curve_extend(c, edge[1] == "1", length)
         side.append((np.array(r[2], dtype=np.float64), None if W is None else np.array(r[3], dtype=np.float64)))
     f = np.array([sum(kv[j + 1:j + dv + 1]) / dv for j in range(n)])
-    f = ((f - f[0]) / (f[-1] - f[0]))[None, :, None]           # the CVs' places along the row (their mean knots)
-    line = lambda a, b: a[:, None] * (1 - f[..., :a.ndim - 1]) + b[:, None] * f[..., :a.ndim - 1]
-    Q = P - line(P[:, 0], P[:, -1]) + line(side[0][0], side[1][0])
+    f = ((f - f[0]) / (f[-1] - f[0]))[None, :, None]           # the CVs' places along the row by their mean knots
+
+    def places(X):
+        """Every row's CVs along its polygon, 0 .. 1 (a row without length: by the mean knots)."""
+        s = np.concatenate([np.zeros((len(X), 1)), np.cumsum(np.linalg.norm(np.diff(X, axis=1), axis=2), axis=1)], axis=1)
+        some = s[:, -1:] > 1e-12
+        return np.where(some, s / np.where(some, s[:, -1:], 1.0), f[..., 0])[..., None]
+    Q = P + (side[0][0] - P[:, 0])[:, None] * (1.0 - places(P))
+    Q = Q + (side[1][0] - P[:, -1])[:, None] * places(Q)
     QW = None
     if W is not None:
         lw = lambda a, b: a[:, None] * (1 - f[..., 0]) + b[:, None] * f[..., 0]
         QW = W * lw(side[0][1], side[1][1]) / lw(W[:, 0], W[:, -1])
+    if ring is not None:
+        kv, (Q, QW) = ring, _closed_rows(dv, ring, kv, Q, QW)
     g = [du, dv, ku, kv, Q, QW]
     if edge[0] == "V":
         g = _g_transpose(g)
     du, dv, ku, kv, Q, QW = g
     return (du, dv, list(ku), list(kv), Q.shape[0], Q.shape[1], [tuple(map(float, q)) for q in Q.reshape(-1, 3)],
             None if QW is None else [float(x) for x in QW.reshape(-1)])
+
+
+def _closed_rows(p, ring, kv, Q, QW):
+    """Open rows (degree p, knots kv, CVs Q rows x n x 3, weights) that begin and end at the seam, on the periodic knots
+    `ring` again: the CVs away from the seam stay, those before it are read off the row's last span."""
+    H = Q if QW is None else np.concatenate([Q * QW[..., None], QW[..., None]], axis=2)
+    n, m = H.shape[1], len(ring) - 2 * p - 1                    # CVs of the open rows; distinct CVs of the closed ones
+    out = np.empty((H.shape[0], m + p, H.shape[2]))
+    for i in range(p - 1, m + 1):
+        out[:, i] = H[:, i]
+    for i in range(m + 1, m + p - 1):                           # the last span's blossom at the periodic knots
+        d = [H[:, n - 1 - p + j] for j in range(p + 1)]
+        lo = n - 1
+        for r in range(1, p + 1):
+            t = ring[i + r]
+            for j in range(p, r - 1, -1):
+                a, b = kv[lo - p + j], kv[lo + 1 + j - r]
+                x = (t - a) / (b - a)
+                d[j] = (1.0 - x) * d[j - 1] + x * d[j]
+        out[:, i] = d[p]
+    out[:, m + p - 1] = out[:, p - 1]
+    for i in range(p - 1):
+        out[:, i] = out[:, i + m]
+    return (out, None) if QW is None else (out[..., :3] / out[..., 3:], out[..., 3])
 
 
 def corner_step(S, edge):
@@ -2897,20 +2944,35 @@ def _common_knots(ga, gb):
     return out
 
 
-def attach_surfaces(A, B, mode="BLEND", position=0.1, bias=0.5, insert_spans=False):
+def clicked_sides(ob, S, near=0.03):
+    """The edges of a picked surface that the click lay on (within `near` of the way across): Alias' Attach joins the edge
+    that was picked. None: clicked further inside, or no click is known."""
+    from .surftools import _pick_where
+    w = _pick_where.get(ob.name)
+    if w is None:
+        return None
+    u, v, _d = _sc().surface_closest(S, tuple(map(float, w)))
+    (u0, u1), (v0, v1) = domain(S)
+    a, b = (u - u0) / (u1 - u0), (v - v0) / (v1 - v0)
+    return tuple(e for e, d in (("U0", a), ("U1", 1.0 - a), ("V0", b), ("V1", 1.0 - b)) if d <= near) or None
+
+
+def attach_surfaces(A, B, mode="BLEND", position=0.1, bias=0.5, insert_spans=False, sides=None):
     """Alias' Object Edit > Attach for two surfaces (alias_check/ATTACH_2027.md): the closest pair of edges is
-    joined; every CV row across the joint is attached as Attach for curves does (Blend: the two CV rows next to the
+    joined (sides: for each surface the edges it may be joined at, None = all four); every CV row across the joint is attached as Attach for curves does (Blend: the two CV rows next to the
     joint on each side become one row between the edges, a simple knot; Connect: a straight span).
-    Different degrees or knots along the edge (Alias 2027.1): the lower degree is raised exactly, the knots along the edge
-    are written on 0 .. 1 and each surface takes the other's. Across, each surface's knots run over as many units as it has
+    Different degrees or knots along the edge (Alias 2027.1): the lower degree is raised exactly (its inner knots gain as many
+    copies as the degree), the knots along the edge run over as many units as the first surface has spans there and each
+    surface takes the other's. Across, each surface's knots run over as many units as it has
     spans (Insert Spans counted)."""
-    from .curveedit import _is_periodic, attach_curves, raise_degree
+    from .curveedit import _is_periodic, attach_curves
     ga, gb = _grid(A), _grid(B)
     pairs, tips = [], None                          # tips: the closest two sides that are closed to a point
     size = max(float(np.linalg.norm(np.ptp(g[4].reshape(-1, 3), axis=0))) for g in (ga, gb))
     point = lambda x: float(np.linalg.norm(np.ptp(x, axis=0))) <= 1e-9 * size
-    for ea in ("U0", "U1", "V0", "V1"):
-        for eb in ("U0", "U1", "V0", "V1"):
+    may = [tuple(x or ("U0", "U1", "V0", "V1")) for x in (sides or (None, None))]
+    for ea in may[0]:
+        for eb in may[1]:
             xa, xb = _g_edge(ga, ea), _g_edge(gb, eb)
             for flip in (False, True):
                 yb = xb[::-1] if flip else xb
@@ -2919,7 +2981,7 @@ def attach_surfaces(A, B, mode="BLEND", position=0.1, bias=0.5, insert_spans=Fal
                     tips = (dist, ea, eb, flip) if tips is None or dist < tips[0] else tips
                 else:
                     pairs.append((dist, ea, eb, flip))
-    best = min(pairs, key=lambda c: c[0])
+    best = min(pairs, key=lambda c: c[0]) if pairs else tips
     even = [c for c in pairs if c[0] <= best[0] + 1e-6 * size]
     if len(even) > 1:                               # the ends of several lie on each other (between two points of the surface, say): the edges themselves
         from .edges import edge_points
@@ -2949,14 +3011,17 @@ def attach_surfaces(A, B, mode="BLEND", position=0.1, bias=0.5, insert_spans=Fal
     if ga[1] != gb[1] or len(ga[3]) != len(gb[3]) or np.abs(np.array(ga[3]) - np.array(gb[3])).max() > 1e-9:
         if any(_is_periodic((g[1], g[3], None, None)) for g in (ga, gb)):
             raise ValueError("a surface closed along the edge can only be attached to one with the same knots there")
-        q = max(ga[1], gb[1])
-        ga, gb = (_g_lines(g, lambda c: raise_degree((c[0], unit(c[1]), c[2], c[3]), q)) for g in (ga, gb))
+        q, n = max(ga[1], gb[1]), len({round(x, 9) for x in unit(ga[3])}) - 1
+        up = lambda c: _sc().curve_change_degree(c, q)[0] if c[0] < q else c
+        ga, gb = (_g_lines(g, lambda c: up((c[0], unit(c[1]), c[2], c[3]))) for g in (ga, gb))
         ga, gb = _common_knots(ga, gb)
+        ga[3] = gb[3] = [n * x for x in ga[3]]
     if ga[0] != gb[0]:
         if any(_is_periodic((g[0], g[2], None, None)) for g in (ga, gb)):
             raise ValueError("a surface closed across the edge can not be attached")
         q = max(ga[0], gb[0])
-        ga, gb = (_g_transpose(_g_lines(_g_transpose(g), lambda c: raise_degree(c, q))) for g in (ga, gb))
+        up = lambda c: _sc().curve_change_degree(c, q)[0] if c[0] < q else c
+        ga, gb = (_g_transpose(_g_lines(_g_transpose(g), up)) for g in (ga, gb))
     nv = ga[4].shape[1]
     rows = []
     for j in range(nv):
@@ -2966,14 +3031,17 @@ def attach_surfaces(A, B, mode="BLEND", position=0.1, bias=0.5, insert_spans=Fal
     Q = np.stack([np.asarray(r[2], dtype=np.float64) for r in rows], axis=1)
     rational = any(r[3] is not None for r in rows)
     QW = np.stack([np.asarray(r[3] if r[3] is not None else [1.0] * len(r[2])) for r in rows], axis=1) if rational else None
-    ku = rows[0][1]
-    return (ga[0], ga[1], list(ku), ga[3], Q.shape[0], Q.shape[1], [tuple(map(float, q)) for q in Q.reshape(-1, 3)],
+    g = [ga[0], ga[1], list(rows[0][1]), list(ga[3]), Q, QW]
+    if ea[0] == "V":                                # U and V stay the first surface's (Alias)
+        g = _g_transpose(g)
+    du, dv, ku, kv, Q, QW = g
+    return (du, dv, list(ku), list(kv), Q.shape[0], Q.shape[1], [tuple(map(float, q)) for q in Q.reshape(-1, 3)],
             None if QW is None else [float(x) for x in QW.reshape(-1)])
 
 
 class SURFCORE_OT_surface_attach(_SEdit, bpy.types.Operator):
-    """Attach: two surfaces into one across their closest edges, as Alias' Object Edit > Attach (Blend: a C2 joint,
-    the edge rows blended; Connect: a straight span between the edges)"""
+    """Attach: two surfaces into one across the edges they were clicked on, else their closest edges, as Alias' Object Edit >
+    Attach (Blend: a C2 joint, the edge rows blended; Connect: a straight span between the edges)"""
     bl_idname = "surfcore.surface_attach"
     bl_label = "Attach"
     mode: EnumProperty(name="Type", items=[("BLEND", "Blend", "One C2 joint: the edge CV rows blended (Alias' default)"),
@@ -3004,8 +3072,9 @@ class SURFCORE_OT_surface_attach(_SEdit, bpy.types.Operator):
             self.report({'INFO'}, "Pick two surfaces")
             return {'CANCELLED'}
         try:
-            s = attach_surfaces(sworld(ss[0]), sworld(ss[1]), self.mode, self.position, self.blend_bias,
-                                self.insert_spans)
+            pair = [sworld(o) for o in ss]
+            s = attach_surfaces(*pair, self.mode, self.position, self.blend_bias, self.insert_spans,
+                                [clicked_sides(o, S) for o, S in zip(ss, pair)])
         except ValueError as e:
             self.report({'WARNING'}, str(e))
             return {'CANCELLED'}

@@ -103,3 +103,21 @@ Units mm, read over the API to 5e-6 mm. Built in `surfedit.py` / `curveedit.py`;
 - Trimmed surfaces are refused (possible after Untrim). Surfcore extends them and keeps the face; left as it is.
 
 Closed surfaces were not measured: Linear with Merge off across the seam of a closed surface is refused in Surfcore, as before.
+
+## Along Edge's rule and closed surfaces (Alias 2027.1, 2026-12-27, extend_attach_b_2027.json)
+
+Units mm, 20 mm at one edge, defaults otherwise. Smoke test "Extend and Attach on edges and tubes, Alias 2027.1".
+
+- Along Edge, the CV rows between the side edges: the two ends of a row are moved ONE AFTER THE OTHER. First its start's move, spread over the
+  row so that it falls to nothing at its end, by the lengths along the row's CV polygon; then its end's move the same way, along the polygon as
+  it is after the first step. Always the start (parameter 0) first, at any of the four edges, also with uneven spans across or along.
+  13 open plates: within 0.00002 mm. Before (places by the mean knots, offsets from the chord kept): up to 0.08 mm on the plates of
+  2026-12-26, the "turning about the chord by up to 1.6 degrees" seen there was this.
+- A tube (periodic along the edge): the rows are opened at the seam, moved as above and closed again; the first CVs follow from the end of the
+  opened row. Within 0.00001 mm. Before: refused. A tube with a seam (clamped knots, first row = last row): as an open surface.
+- Linear on a periodic edge: one step for all rows, 20 divided by the mean speed of the CVs of the row OPENED at its seam, the knot span by the seam's
+  own speed. Before: mean over the periodic CVs (0.017 mm off, knot 0.26606 for 0.26630).
+- Linear with Merge off at the seam of a clamped tube: the strip of degree 1 as at an open edge. Before: refused. Across a truly periodic
+  direction there is no edge to pick.
+- Alias gives up ("Extend Failed.") on a plate with strong weights (0.7 to 1.4) with Along Edge 20 mm; Surfcore refuses the same plate.
+  Along Edge with weights that work was not compared.

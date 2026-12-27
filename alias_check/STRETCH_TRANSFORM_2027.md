@@ -59,3 +59,22 @@ handle's s = 0.5; c = (T - C(s)) / (s (1 - s)). So with Floating the parameter a
 moves. Ruled out for that parameter: the handle's own, the point of the original nearest T (0.531), the least |c|
 (0.531), the same arc-length fraction on the new curve (0.29 against 0.303 / 0.275), tangent conditions at s.
 Surfcore builds Locked only.
+
+## Transform Curve, Rotate, with a snap on (Alias 2027.1, 2026-12-27, transform_curve_rail_2027.json)
+
+The snap buttons of the prompt line were used in place of the keys (point, grid, curve); one click on the place, the handle at the end active.
+
+- Curves in a plane: the curve is turned about the other handle until THE CURVE ITSELF passes through the snapped point, not the handle, and not the
+  handle's direction. The place of the curve that comes there is the one as far from the pivot as the point; of three such places
+  Alias took the one nearest to the active handle. The same for the point and the grid snap. Eleven clicks: the seven on rails cross the
+  rail within 0.3 mm of the clicked place (one pixel is 0.4 mm there), the four with an exact target within 0.000001 mm.
+- A point farther from the pivot than any place of the curve: nothing happens; dragging along a rail stops where the reach ends. So the handle
+  ends up on the rail only when it is dragged there, which is how Alias' help puts it. Before, Surfcore took the crossing of the
+  handle's circle with the rail wherever the rail was clicked.
+- Without a snap the handle points to the mouse, as Surfcore does; the first click on a handle already turns the curve by a fraction.
+- A curve that is not plane (CVs (0,0,5) (30,25,-8) (70,-20,12) (100,10,0)) is turned about one fixed axis, (0.0032, -0.9997, 0.0253), the same at two
+  places and with and without a rail; on a rail in space it stops where curve and rail meet (within 1e-7 mm), whichever place of the
+  rail is clicked. What that axis is was not found (tried: normals of the curve's and its CVs' best plane, of its ends' tangents and the chord,
+  binormals, all cross products of these pairs, the view's axes). Surfcore turns in the curve's best plane and puts the handle on the
+  rail, as before.
+- Rotate & Scale: clicks with the point snap on changed nothing; not followed up.

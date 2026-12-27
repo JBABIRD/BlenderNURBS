@@ -2367,7 +2367,7 @@ def _compute(spec):
                                     star_view=spec.get("star_view"), split_at=spec.get("split_at"),
                                     seam_g2=bool(spec.get("seam_g2")), edge_g2=bool(spec.get("edge_g2")),
                                     inner_g2=bool(spec.get("inner_g2")), shape_factor=spec.get("shape", 1.0),
-                                    cross_variation=bool(spec.get("cross_variation")))
+                                    cross_variation=bool(spec.get("cross_variation")), two_g2=bool(spec.get("two_g2")))
         if spec["piece"] >= len(patches):
             raise ValueError("the hole has fewer sides now")
         return patches[spec["piece"]], ""
@@ -5969,6 +5969,9 @@ class SURFCORE_OT_multi_blend(_CurveTool, bpy.types.Operator):
     create_history: bpy.props.BoolProperty(
         name="Create History", default=True, description="The surfaces follow the ones around the hole (Alias: on)")
     sc_sides: IntProperty(default=4, options={'HIDDEN', 'SKIP_SAVE'})
+    # "" from Query Edit on a run of before Edge Continuity G2 worked with two sides: it stays as it was (history.py)
+    two_rule: bpy.props.StringProperty(default="G2", options={'HIDDEN', 'SKIP_SAVE'})
+    META_KEEP = ("two_rule",)
 
     def draw(self, context):
         col = self.layout.column()
@@ -5981,7 +5984,8 @@ class SURFCORE_OT_multi_blend(_CurveTool, bpy.types.Operator):
             col.prop(self, "max_spans")
             col.prop(self, "edge_continuity")
         elif self.sc_sides == 2:
-            col.label(text="2 sides: four patches between two star points, degree 3")
+            col.label(text=f"2 sides: four patches between two star points, degree {4 if self.edge_continuity == 'G2' and self.two_rule else 3}")
+            col.prop(self, "edge_continuity")
             col.prop(self, "chain_select")
         else:
             from .multiblend_n import plain_degree
@@ -6077,11 +6081,13 @@ def _multi_blend_patches(self, context, surfs, crvs, sides, base, gap):
     mm = mm_per_unit()
     try:
         sg, eg = self.seam_continuity == "G2", self.edge_continuity == "G2"
+        two = eg and len(sides) == 2 and bool(self.two_rule)
+        eg = eg and len(sides) != 2
         ig = self.inner_curvature and not sg
         cv = self.cross_variation and sg
         patches, _star = patches_of(sc, sides, split=self.split_type, star_height=h, star_shift=tuple(sh), star_view=vd,
                                     split_at=at, seam_g2=sg, edge_g2=eg, inner_g2=ig, shape_factor=self.shape_factor,
-                                    cross_variation=cv, tol=0.1 / mm)          # mo_multiblend_tolG0: 0.1 mm
+                                    cross_variation=cv, tol=0.1 / mm, two_g2=two)          # mo_multiblend_tolG0: 0.1 mm
         off = border_gap(sc, sides, patches)
     except (ValueError, np.linalg.LinAlgError) as e:
         self.report({'WARNING'}, f"Multi Blend: {e}")
@@ -6097,6 +6103,7 @@ def _multi_blend_patches(self, context, surfs, crvs, sides, base, gap):
                                         **({"star_view": vd} if vd is not None and any(sh) else {}),
                                         **({"split_at": at} if at is not None else {}),
                                         **({"seam_g2": True} if sg else {}), **({"edge_g2": True} if eg else {}),
+                                        **({"two_g2": True} if two else {}),
                                         **({"inner_g2": True} if ig else {}),
                                         **({"cross_variation": True} if cv else {}),
                                         **({"shape": self.shape_factor} if self.shape_factor != 1.0 else {})})

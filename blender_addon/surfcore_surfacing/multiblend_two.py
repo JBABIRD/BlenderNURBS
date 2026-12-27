@@ -13,7 +13,7 @@ Compared with four holes of Alias (one symmetric and curved, three unsymmetric: 
 
 import numpy as np
 
-from .multiblend_g2 import elevate
+from .multiblend_g2 import CORNER_FADE, _ders, _jacobian, _normal, _rim_residuals, _seam_residuals, elevate
 from .multiblend_n import Side, loop_order, side_frame, turned
 
 ACROSS, ALONG = 0.5, 0.6         # the shares of T across and along the side
@@ -146,6 +146,168 @@ def multi_blend_two(sc, masters, tol=None):
         G = G + w * du[None] + w.transpose(1, 0, 2) * dv[:, None] - w * w.transpose(1, 0, 2) * du[deg]
         made.append((deg, deg, kn, kn, deg + 1, deg + 1, [tuple(map(float, p)) for p in G.reshape(-1, 3)], None))
     return made, [tuple(map(float, p)) for p in S]
+
+
+# the seams of the four patches: (patch, its row at the seam), (the patch on the other side, its row), the second row run back or not. Rows:
+# "u0" = the CVs [0, :], "v0" = [:, 0], "v1" = [:, -1]
+SEAMS = ((0, "v0", 3, "v1", False), (0, "u0", 2, "v0", False), (1, "v0", 3, "v0", False), (1, "u0", 2, "v1", False), (2, "u0", 3, "u0", True))
+# how much the curvature along the sides, even patches and staying near the start's layout along the surface count, and how far from the hole's
+# corners (share of the outer third) the curvature fades out: chosen for no folds and the least distance to Alias' curved lens
+W_CURVE, W_FAIR, W_LAY, CORNER_WIDTH = 5.0, 5.0, 10.0, 1.0
+G2_DEG = 4                       # Alias' degree with Edge Continuity G2
+
+
+def curved(sc, masters, patches):
+    """Edge Continuity G2 (_curved); in a very thin hole the patches are kept nearer to the start's when they would fold else."""
+    from .filletcheck import turns_back
+    for near in (1.0, 5.0, 25.0, 125.0):
+        made = _curved(sc, masters, patches, near)
+        if not any(turns_back(P, sc) for P in made):
+            break
+    return made
+
+
+def _curved(sc, masters, patches, near=1.0, deg=G2_DEG, rounds=25, samples=17):
+    """Edge Continuity G2: the four patches of multi_blend_two with the curvature of the surroundings along the sides too, degree 4 as
+    Alias' (or the patches' own, when that is higher). Their borders, the star points and the ends of the seams stay; the inner CVs are solved for:
+    tangent plane and curvature square to the side along the sides (both faded out toward the hole's corners, where the
+    surroundings may contradict each other), a common tangent plane along the seams, small third differences and as little sliding along the
+    surface as that leaves (near: how much more the last counts). Surfcore's own way: how Alias finds its inner CVs is not known (alias_check/MULTI_BLEND_2027.md)."""
+    from .multiblend import normal_curvature
+    masters = [Side.of(x) for x in masters]
+    deg = max(deg, patches[0][0])
+    N = deg + 1
+    Ps = [elevate(elevate(np.array(P[6], dtype=np.float64).reshape(P[4], P[5], 3), deg).transpose(1, 0, 2), deg).transpose(1, 0, 2)
+          for P in patches]
+    allp = np.concatenate([G.reshape(-1, 3) for G in Ps])
+    o, size = allp.mean(axis=0), float(np.linalg.norm(np.ptp(allp, axis=0))) or 1.0
+    Ps = [(G - o) / size for G in Ps]
+    ids = np.arange(4 * N * N).reshape(4, N, N)
+    row = lambda i, e: ids[i, 0] if e == "u0" else ids[i, :, 0 if e == "v0" else -1]
+    for a, ea, b, eb, back in SEAMS:                    # a seam's CVs belong to both patches
+        for x, y in zip(row(a, ea).copy(), row(b, eb)[::-1 if back else 1].copy()):
+            ids[ids == max(x, y)] = min(x, y)
+    held = set(ids[:, -1].ravel()) | set(ids[:2, :, -1].ravel()) | set(ids[:, 0, 0].ravel())
+    names = sorted(set(ids.ravel()) - held)
+    count = len(names)
+    ids = np.vectorize({x: names.index(x) if x not in held else -1 for x in set(ids.ravel())}.get)(ids)
+    X = np.zeros((count, 3))
+    for i in range(4):
+        X[ids[i][ids[i] >= 0]] = Ps[i][ids[i] >= 0]
+
+    def functional(rows):
+        """rows: per sample and vector the part (patch, N x N weights). (L, C): vectors = L @ X + C."""
+        L, C = np.zeros((len(rows), len(rows[0]), count)), np.zeros((len(rows), len(rows[0]), 3))
+        for q, vecs in enumerate(rows):
+            for m, (i, W) in enumerate(vecs):
+                free = ids[i] >= 0
+                np.add.at(L[q, m], ids[i][free], W[free])
+                C[q, m] = W[~free] @ Ps[i][~free]
+        return L, C
+    along_u = ((1, 0), (0, 1), (2, 0), (1, 1), (0, 2))   # S_e, S_c, S_ee, S_ec, S_cc for a curve along u
+    along_v = ((0, 1), (1, 0), (0, 2), (1, 1), (2, 0))
+
+    def across(i, e, t, back=False):
+        """The patch's five derivatives at t of its row e; the curve run back: S_e and S_ec change sign."""
+        t = 1.0 - t if back else t
+        W = _ders(deg, *((0.0, t) if e == "u0" else (1.0, t) if e == "u1" else (t, 0.0 if e == "v0" else 1.0)))
+        sign = (-1.0, 1.0, 1.0, -1.0, 1.0) if back else (1.0,) * 5
+        return [(i, s * W[q]) for s, q in zip(sign, along_v if e[0] == "u" else along_u)]
+
+    def outward(vecs, e):
+        """S_c turned so that it points at the curve from inside the patch."""
+        return vecs if e.endswith("1") else [(i, -W if m in (1, 3) else W) for m, (i, W) in enumerate(vecs)]
+    ts = 0.5 - 0.5 * np.cos(np.linspace(0.0, np.pi, samples))
+    parts = []
+    Ls, Cs = functional([outward(across(a, ea, t), ea) + outward(across(b, eb, t, back), eb) for a, ea, b, eb, back in SEAMS for t in ts])
+    parts.append((Ls, Cs, lambda D: _seam_residuals(D, False)))
+    rows, nr, kr, fr = [], [], [], []
+    for i, e in ((0, "u1"), (0, "v1"), (1, "u1"), (1, "v1"), (2, "u1"), (3, "u1")):
+        around = masters[{(0, "u1"): 0, (1, "u1"): 0, (3, "u1"): 0}.get((i, e), 1)]
+        if not around.on:                                # a free curve: only met
+            continue
+        turn = np.zeros(3)
+        if i < 2:                                        # the hole's corner: the patch's normal there is the one of its two border curves
+            corner = np.cross(Ps[i][-2, -1] - Ps[i][-1, -1], Ps[i][-1, -2] - Ps[i][-1, -1])
+            corner /= np.linalg.norm(corner) or 1.0
+            S, u, v = around.foot(sc, Ps[i][-1, -1] * size + o)
+            m = np.array(sc.surface_eval(S, [(u, v)])[1][0], dtype=np.float64)
+            turn = (corner if float(corner @ m) >= 0 else -corner) - m
+            if float(np.linalg.norm(turn)) > 0.2:        # (a real edge there: left alone)
+                turn = np.zeros(3)
+        for t in ts:
+            vecs = across(i, e, t)
+            at = lambda k: np.tensordot(vecs_w[k], Ps[i], axes=([0, 1], [0, 1]))
+            vecs_w = [W for _i, W in vecs]
+            spot = _ders(deg, *((1.0, t) if e == "u1" else (t, 1.0)))[0, 0]
+            S, u, v = around.foot(sc, np.tensordot(spot, Ps[i], axes=([0, 1], [0, 1])) * size + o)
+            m = np.array(sc.surface_eval(S, [(u, v)])[1][0], dtype=np.float64)
+            m = m + (t ** CORNER_FADE if i < 2 else 0.0) * turn
+            m /= np.linalg.norm(m)
+            d = np.cross(m, at(0))
+            rows.append(vecs)
+            nr.append(m)
+            kr.append(normal_curvature(sc, S, (u, v), d / (np.linalg.norm(d) or 1.0))[0] * size)
+            fr.append(min(1.0, (1.0 - t) / CORNER_WIDTH) if i < 2 else 1.0)
+    if rows:
+        nr, kr, fr = np.array(nr), np.array(kr), np.array(fr)
+        parts.append((*functional(rows), lambda D: _rim_residuals(D, nr, kr, fr, True) * np.array([1.0, W_CURVE])))
+    rows = []
+    for i in range(4):                                   # third differences: no pull toward flat
+        for a in range(N):
+            for b in range(N):
+                for da, db in ((1, 0), (0, 1)):
+                    if a + 3 * da <= deg and b + 3 * db <= deg:
+                        W = np.zeros((N, N))
+                        for q, c in enumerate((-1.0, 3.0, -3.0, 1.0)):
+                            W[a + q * da, b + q * db] = c
+                        rows.append([(i, W_FAIR * W)])
+    Lf, Cf = functional(rows)
+    Lf, Cf = Lf[:, 0], Cf[:, 0]
+    X0, nk = X.copy(), np.zeros((count, 3))
+    for i in range(4):
+        for a in range(N):
+            for b in range(N):
+                if ids[i, a, b] >= 0:
+                    m = _normal(_ders(deg, a / deg, b / deg), Ps[i])
+                    nk[ids[i, a, b]] += m if float(m @ nk[ids[i, a, b]]) >= 0 else -m
+    nk /= np.maximum(np.linalg.norm(nk, axis=1), 1e-300)[:, None]
+    tie = (near * W_LAY) ** 2 * (np.eye(3)[None] - nk[:, :, None] * nk[:, None, :])
+    where = 3 * np.arange(count)[:, None] + np.arange(3)
+
+    def cost(X):
+        return sum(float(np.sum(fun(np.einsum('qmk,kc->qmc', L, X) + C) ** 2)) for L, C, fun in parts) \
+            + float(np.sum((Lf @ X + Cf) ** 2)) + float(np.einsum('kc,kcd,kd->', X - X0, tie, X - X0))
+    now, lam = cost(X), 1e-4
+    for _r in range(rounds):
+        H, g = np.zeros((3 * count, 3 * count)), np.zeros(3 * count)
+        for c in range(3):
+            H[c::3, c::3] += Lf.T @ Lf
+        H[where[:, :, None], where[:, None, :]] += tie
+        g += (Lf.T @ (Lf @ X + Cf) + np.einsum('kcd,kd->kc', tie, X - X0)).reshape(-1)
+        for L, C, fun in parts:
+            r, J = _jacobian(fun, np.einsum('qmk,kc->qmc', L, X) + C)
+            J = np.einsum('qrmc,qmk->qrkc', J, L).reshape(-1, 3 * count)
+            H += J.T @ J
+            g += J.T @ r.reshape(-1)
+        dg = np.diag(H)
+        for _try in range(12):
+            new = X + np.linalg.solve(H + lam * np.diag(dg + 1e-6 * dg.max()), -g).reshape(count, 3)
+            c = cost(new)
+            if np.isfinite(c) and c < now:
+                break
+            lam *= 10.0
+        else:
+            break
+        gain, now, X, lam = (now - c) / max(now, 1e-300), c, new, max(lam * 0.1, 1e-12)
+        if gain < 1e-4:
+            break
+    kn, made = [0.0] * N + [1.0] * N, []
+    for i in range(4):
+        G = Ps[i].copy()
+        G[ids[i] >= 0] = X[ids[i][ids[i] >= 0]]
+        made.append((deg, deg, kn, kn, N, N, [tuple(map(float, p)) for p in (G * size + o).reshape(-1, 3)], None))
+    return made
 
 
 def rim_angle(sc, masters, patches, n=13):

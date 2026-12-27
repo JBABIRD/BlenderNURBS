@@ -452,12 +452,12 @@ def t_chain_curve_tools():
 
         # Attach: the run into one curve in run order
         (A, B, C, D), O = _wch_setup()
-        nB = B.name
+        nA = A.name
         seen = {o.name for o in bpy.data.objects}
         pick([B])
         r = bpy.ops.surfcore.curve_attach('EXEC_DEFAULT', chain_select=True)
-        res = bpy.data.objects.get(nB)
-        gone = [n for n in ("SMOKE_wch_A", "SMOKE_wch_C") if bpy.data.objects.get(n) is not None]
+        res = bpy.data.objects.get(nA)
+        gone = [n for n in ("SMOKE_wch_B", "SMOKE_wch_C") if bpy.data.objects.get(n) is not None]
         w = ce.world(res) if res is not None else (0, [0], [(0, 0, 0)], None)
         ends = (np.array(w[2][0]) / k - O, np.array(w[2][-1]) / k - O)
         ok = (r == {'FINISHED'} and not gone and bpy.data.objects.get(D.name) is not None and w[0] == 3 and spans(w) == 3
@@ -465,7 +465,7 @@ def t_chain_curve_tools():
         pick([D])
         r0 = bpy.ops.surfcore.curve_attach('EXEC_DEFAULT', chain_select=True)
         check("Attach Chain Select: one click on the middle curve attaches the run in run order (A, B, C turned: 3 spans, 6 CVs, from A's "
-              "start to C's free end, keeps the picked name), the square curve stays; a curve without a chain: nothing",
+              "start to C's free end, named after the run's first curve as in Alias), the square curve stays; a curve without a chain: nothing",
               ok and r0 == {'CANCELLED'} and len(_wch_new(seen)) == 0, (r, gone, w[0], spans(w), len(w[2]), [e.round(4).tolist() for e in ends], r0))
 
         # Curve & COS Offset of two curves on surface in a run, the second drawn backwards: both offsets on one side
@@ -26079,6 +26079,81 @@ def t_multi_blend_four_two():
               [x[:2] for x in made] == [(3, 3)] * 4 and max(cv) < most and far < 0.02, (cv, far))
 
 
+def t_multi_blend_two_g2():
+    """Multi Blend, two sides, Edge Continuity G2 against the curved lens of Alias 2027.1 (multi_blend_lens_2027.json, case2); the option in the
+    tool, its history, and objects of before it, where the option did nothing with two sides."""
+    two, cur = __import__(M + ".multiblend_two", fromlist=["x"]), __import__(M + ".multiblend", fromlist=["x"])
+    I = np.linalg.inv(np.array([[math.comb(3, j) * (i / 3) ** j * (1 - i / 3) ** (3 - j) for j in range(4)] for i in range(4)]))
+    f = lambda x, y: 300 - 0.0004 * (x * x + y * y) + 0.0001 * x * y + 4e-7 * (x ** 3 - 2 * x * y * y)
+    e = lambda t: -240 * t * (1 - t) * (1 + 0.8 * t)
+    kn, sides = [0.0] * 4 + [1.0] * 4, []
+    for pt in (lambda s, t: (360 * t, 200 * s), lambda s, t: (360 * t, e(t) - 200 * s)):
+        V = np.array([[(*pt(i / 3, j / 3), f(*pt(i / 3, j / 3))) for j in range(4)] for i in range(4)])
+        sides.append(((3, 3, kn, kn, 4, 4, [tuple(map(float, p)) for p in (np.einsum("ia,jb,abc->ijc", I, I, V) * k).reshape(-1, 3)], None), "U0"))
+
+    def bend(patches):
+        """The largest difference of the curvature square to the sides along their middle thirds, 1 / mm."""
+        worst = 0.0
+        for P, (S, _e) in ((patches[2], sides[1]), (patches[3], sides[0])):
+            for t in np.linspace(0.0, 1.0, 9):
+                D = sc.surface_derivs(P, 1.0, float(t), 1)
+                p, along = np.array(D[0][0]), np.array(D[0][1])
+                u, v = sc.surface_closest(S, tuple(p))[:2]
+                m = np.array(sc.surface_eval(S, [(u, v)])[1][0])
+                d = np.cross(m, along)
+                d /= np.linalg.norm(d)
+                own = np.array(sc.surface_eval(P, [(1.0, float(t))])[1][0])
+                a, b = cur.normal_curvature(sc, S, (u, v), d)[0], cur.normal_curvature(sc, P, (1.0, float(t)), d)[0]
+                worst = max(worst, abs(a - (b if float(own @ m) > 0 else -b)) * k)
+        return worst
+    alias = [np.array(c["cv"], dtype=float) for c in _recording("multi_blend_lens_2027.json")["cases"]["case2, Edge Continuity G2"]]
+    obs = []
+    for i, (S, _e) in enumerate(sides):
+        obs.append(root.create_cage(f"SMOKE_mbg2_{i}", S, [ctx.collection]))
+        root.rebuild_display(obs[-1])
+    ctx.view_layer.update()
+    ed = sys.modules[M + ".edges"]
+    was, new = {o.name for o in bpy.data.objects}, {}
+    try:
+        for c in ("G1", "G2"):
+            pick([])
+            ed.set_picked(ctx.scene, [(o.name, "U0") for o in obs])
+            r, new[c] = _new_surface(bpy.ops.surfcore.multi_blend, edge_continuity=c)
+            ed.set_picked(ctx.scene, [])
+        nets = {c: [st.surface_world(o.name) for o in new[c]] for c in new}
+        far = max(min(sc.surface_closest(P, tuple(float(x) * k for x in p))[2] for P in nets["G2"]) / k for A in alias
+                  for p in sc.surface_eval((4, 4, [0.0] * 5 + [1.0] * 5, [0.0] * 5 + [1.0] * 5, 5, 5, [tuple(q) for q in A.reshape(-1, 3)], None),
+                                           [(u / 6, v / 6) for u in range(7) for v in range(7)])[0])
+        bends = [bend(nets[c]) for c in ("G1", "G2")]
+        check("Multi Blend, two sides, Edge Continuity G2: four patches 4 x 4 as Alias, the curvature of the surroundings along the middle of the "
+              "sides within 2e-5 / mm (8e-4 with G1, as G2 before), Alias' surface within 0.25 mm",
+              [P[:2] for P in nets["G2"]] == [(4, 4)] * 4 and [P[:2] for P in nets["G1"]] == [(3, 3)] * 4 and bends[1] < 2e-5 < 5e-4 < bends[0]
+              and far < 0.25, (bends, far))
+        z = [P[6][0][2] for P in nets["G2"]]
+        for o in obs:
+            o.location.z += 5 * k
+        ctx.view_layer.update()
+        up = [(st.surface_world(o.name)[6][0][2] - x) / k for o, x in zip(new["G2"], z)]
+        old = new["G1"][0]                                              # as an object of before: "edge_g2" without effect
+        old["sc_build"] = json.dumps({**json.loads(old["sc_build"]), "edge_g2": True})
+        if "sc_tool" in old:
+            rec = json.loads(old["sc_tool"])
+            rec["options"] = {**{q: x for q, x in rec["options"].items() if q != "two_rule"}, "edge_continuity": "G2"}
+            old["sc_tool"] = json.dumps(rec)
+        for o in obs:
+            o.location.z += 5 * k
+        ctx.view_layer.update()
+        hist = __import__(M + ".history", fromlist=["x"])
+        rules = [(x[1].get("edge_continuity"), x[1].get("two_rule")) for ob in (old, new["G2"][0]) for x in hist.candidates(ob)]
+        check("Multi Blend, two sides, G2: history; an older object keeps its shape, also in Query Edit",
+              max(abs(x - 5) for x in up) < 1e-3 and st.surface_world(old.name)[:2] == (3, 3)
+              and {x for x in rules if x[0] == "G2"} >= {("G2", ""), ("G2", "G2")} and rules[0] == ("G2", ""), (up, rules))
+    finally:
+        ed.set_picked(ctx.scene, [])
+        for o in [o for o in bpy.data.objects if o.name not in was] + obs:
+            bpy.data.objects.remove(o)
+
+
 def t_multi_blend_sides():
     """Multi Blend's sides (exact geometry; not compared with Alias): Chain Select (on, mo_multiblend_chain_select 1)
     makes one side of edges that run on into each other; curves on surface and free curves as sides; the same patches from
@@ -50970,6 +51045,156 @@ def t_curve_fillet_history():
           st.BUILD_KEY not in f, f.get(st.BUILD_KEY))
 
 
+def _recording(name):
+    """A recording of Alias' results, alias_check/<name>."""
+    tree = os.environ.get("SC_TREE") or os.path.join(os.path.expanduser("~"), "Documents", "surfcore")
+    with open(os.path.join(tree, "alias_check", name), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def _recorded_surface(d):
+    """A surface of such a recording as a tuple, in mm."""
+    return (*d["deg"], [float(x) for x in d["ku"]], [float(x) for x in d["kv"]], *d["n"], [tuple(map(float, q)) for q in d["cvs"]], d.get("w"))
+
+
+def t_extend_attach_b_2027():
+    """Extend's Along Edge, Extend on closed surfaces and Attach on picked edges against Alias 2027.1 (2026-12-27, alias_check/extend_attach_b_2027.json)."""
+    ce, se = sys.modules[M + ".curveedit"], sys.modules[M + ".surfedit"]
+    ref = _recording("extend_attach_b_2027.json")
+
+    def against(R, A):
+        """Largest distance to Alias' CVs in mm (99 for another layout, degree or knots; a closed one's repeated CVs left out)."""
+        P, Q = np.array(R[6], dtype=float), np.array([c[:3] for c in A["cvs"]], dtype=float)
+        P = P.reshape(R[4], R[5], 3)
+        nu = len(A["ku"]) - A["deg"][0] + 1
+        if len(Q) < P.shape[0] * P.shape[1]:
+            P = P[:len(Q) // P.shape[1]]
+            nu = P.shape[0]
+        ok = [R[0], R[1]] == A["deg"] and P.size == Q.size and nu == P.shape[0]
+        for kn, want in ((R[2], A["ku"]), (R[3], A["kv"])):
+            ok = ok and len(kn) == len(want) + 2 and max(abs(x - y) for x, y in zip(kn[1:-1], want)) < 1e-6
+        return float(np.abs(P.reshape(-1, 3) - Q).max()) if ok else 99.0
+    errs = {c["name"]: against(se.surface_extend_along(_recorded_surface(c["surface"]), c["edge"], 20.0), c["alias"]) for c in ref["along"]}
+    check("Extend Along Edge as Alias 2027.1: wavy edges, any of the four edges, uneven spans, a tube (15 results, 0.0001 mm)",
+          len(errs) == 15 and max(errs.values()) < 1e-4, errs)
+    errs = {c["name"]: against((se.surface_extend_linear if c["merge"] else se.extension_linear)(_recorded_surface(c["surface"]), c["edge"], 20.0),
+                               c["alias"]) for c in ref["linear"]}
+    check("Extend Linear on a tube's end and at a tube's seam, Merge on and off, as Alias 2027.1 (0.0001 mm)", max(errs.values()) < 1e-4, errs)
+    c = next(c for c in ref["along"] if "closed" in c["name"])
+    ob = _sw_surface("along_tube", _recorded_surface(c["surface"]))
+    pick([ob])
+    r = bpy.ops.surfcore.surface_extend('EXEC_DEFAULT', edge="V1", extend_type="ALONG", length=20 * k)
+    R = se.sworld(ob)
+    e = against((*R[:6], [tuple(np.array(q) / k) for q in R[6]], None), c["alias"])
+    check("Extend Along Edge on a closed surface with the tool: it stays closed", r == {'FINISHED'} and e < 1e-3, (r, e))
+    errs = {}
+    for c in [c for c in ref["attach"] if not c.get("by_picks")]:       # (that one: Alias turned the second by the picks' places)
+        A, B = _recorded_surface(c["first"]), _recorded_surface(c["second"])
+        errs[c["name"]] = against(se.attach_surfaces(A, B, c["mode"], sides=c["sides"] and [(x,) for x in c["sides"]]), c["alias"])
+        if not c["sides"]:
+            continue
+        obs = [_sw_surface("att_" + str(i), S) for i, S in enumerate((A, B))]
+        where = {}
+        for o, S, side in zip(obs, (A, B), c["sides"]):
+            (u0, u1), (v0, v1) = se.domain(S)
+            uv = {"U0": (u0, .45 * v0 + .55 * v1), "U1": (u1, .45 * v0 + .55 * v1), "V0": (.45 * u0 + .55 * u1, v0), "V1": (.45 * u0 + .55 * u1, v1)}[side]
+            where[o.name] = tuple(float(x) * k for x in sc.surface_eval(S, [uv])[0][0])
+        pick(obs, where)
+        r = bpy.ops.surfcore.surface_attach('EXEC_DEFAULT')
+        ob = ctx.view_layer.objects.active
+        R = se.sworld(ob)
+        errs[c["name"] + ", clicked"] = against((*R[:6], [tuple(np.array(q) / k) for q in R[6]], R[7]), c["alias"]) if r == {'FINISHED'} else 98.0
+    check("Attach for surfaces as Alias 2027.1: the clicked edges are joined, U and V of the first one, knots and degrees along the edge (0.001 mm)",
+          len(errs) == 10 and max(errs.values()) < 1e-3, errs)
+    # --- Chain Select on curves
+    src, out = ref["curves"]["curves"], []
+    for i, c in enumerate(ref["curves"]["results"][:2]):
+        obs = {n: ce.new_curve(ctx, "SMOKE_chain%d_%s" % (i, n), (d["deg"], [float(x) for x in d["knots"]],
+                                                              [tuple(float(x) * k for x in (q[0], q[1] + 300.0 * (i + 1), q[2])) for q in d["cvs"]], None)) for n, d in src.items()}
+        want = obs[c["name"]].name
+        ctx.view_layer.update()
+        pick([obs[n] for n in c["pick"]])
+        r = bpy.ops.surfcore.curve_attach('EXEC_DEFAULT', chain_select=True)
+        ob = ctx.view_layer.objects.active
+        C = ce.world(ob)
+        P, Q = np.array(C[2]) / k - (0, 300.0 * (i + 1), 0), np.array([q[:3] for q in c["alias"]["cvs"]])
+        out.append((r == {'FINISHED'} and ob.name == want, float(np.abs(P - Q).max()) if P.shape == Q.shape else 99.0, ob.name))
+    check("Attach Chain Select as Alias 2027.1: the picked curve's run in its direction, the name of the run's first curve", all(a and e < 1e-3 for a, e, _n in out), out)
+
+
+def t_intersect_curved_2027():
+    """Intersect between curved surfaces with uneven spans, weights and trims against Alias 2027.1 (2026-12-27, alias_check/intersect_curved_2027.json)."""
+    se = se_mod()
+    ref = _recording("intersect_curved_2027.json")
+
+    def run(pair, loops=(None, None)):
+        S = [_recorded_surface(pair[x]) for x in "ab"]
+        obs = [_sw_surface("isc" + str(i), s) for i, s in enumerate(S)]
+        for o, l in zip(obs, loops):
+            if l:
+                se.set_trim(o, [[tuple(map(float, q)) for q in p] for p in l])
+                root.rebuild_display(o)
+        seen = set(bpy.data.objects.keys())
+        pick(obs)
+        r = bpy.ops.surfcore.intersect('EXEC_DEFAULT')
+        got = {"A": [], "B": []}
+        for c in bpy.data.objects:
+            if c.name not in seen and "sc_cos" in c:
+                d = json.loads(c["sc_cos"])
+                i = [o.name for o in obs].index(d["surface"])
+                got["AB"[i]].append(np.array(sc.surface_eval(S[i], [tuple(q) for q in d["uv"]])[0]))
+        return r, S, got
+
+    def gap(L, x):
+        d = np.diff(L, axis=0)
+        t = np.clip(((x - L[:-1]) * d).sum(1) / np.maximum((d * d).sum(1), 1e-300), 0, 1)
+        return float(np.linalg.norm(L[:-1] + t[:, None] * d - x, axis=1).min())
+    info, ok = {}, True
+    for pair in ref["pairs"]:
+        r, S, got = run(pair)
+        for side, curves in pair["curves"].items():
+            off = ends = 0.0
+            for closed, uv in curves:
+                J = np.array(sc.surface_eval(S["AB".index(side)], [tuple(q) for q in uv])[0])
+                e, L = min(((max(gap(L, x) for x in J), L) for L in got[side]), key=lambda x: x[0]) if got[side] else (99.0, J)
+                off = max(off, e)
+                if not closed:
+                    ends = max(ends, *(min(float(np.linalg.norm(q - J[i])) for i in (0, -1)) for q in (L[0], L[-1])))
+            info[pair["name"], side] = (len(curves), len(got[side]), round(off, 6), round(ends, 6))
+            ok = ok and r == {'FINISHED'} and len(curves) == len(got[side]) and off < 1.5e-3 and ends < 1e-4
+    check("Intersect on curved surfaces with uneven spans, weights, several and closed branches: Alias 2027.1's curves (0.0015 mm)", ok, info)
+    info = {}
+    for t, want in zip(ref["trimmed"], (1, 3, 2)):             # (Alias also cuts a closed curve at its start: 2, 4, 3)
+        r, S, got = run(ref["pairs"][t["pair"]], t["loops"])
+        off = max(min(max(gap(L, x) for x in np.array(sc.surface_eval(S["AB".index(s)], [tuple(q) for q in uv])[0])[1:-1]) for L in got[s])
+                  if got[s] else 99.0 for s in "AB" for uv in t["curves"][s])
+        info[t["name"]] = (r, [len(got[s]) for s in "AB"], want, off)
+    check("Intersect on trimmed curved faces: the parts between the trim edges, through Alias 2027.1's joints (0.5 mm at the refitted trim edges)",
+          all(r == {'FINISHED'} and n == [w, w] and e < 0.5 for r, n, w, e in info.values()), info)
+
+
+def t_transform_curve_rail_2027():
+    """Transform Curve, Rotate, with a snap on: the curve itself goes through the snapped point (Alias 2027.1, 2026-12-27,
+    alias_check/transform_curve_rail_2027.json; alias_check/STRETCH_TRANSFORM_2027.md)."""
+    info = {}
+    for c in _recording("transform_curve_rail_2027.json")["plane"]:
+        P = [tuple(float(x) * k for x in p) for p in c["cvs"]]
+        ob = ce.new_curve(ctx, "SMOKE_railturn", (3, [0.0] * 4 + [1.0] * 4, P, None))
+        base = ce.world(ob)
+        old = ctx.scene.surfcore_xform_type
+        ctx.scene.surfcore_xform_type = "ROTATE"
+        try:
+            r = hd.apply_move(ctx, ob, base, [P[0], P[3]], {"tool": "XFORM", "t": [0.0, 1.0], "active": 1},
+                              tuple(x * k for x in c["point"]), hd._normal(ctx, base), snapped=True)
+        finally:
+            ctx.scene.surfcore_xform_type = old
+        E = np.array(ce.world(ob)[2][-1]) / k
+        want = c["end"] or c["cvs"][-1]
+        info[c["name"], tuple(c["clicked"])] = 99.0 if (r is None) != (c["end"] is None) else float(np.linalg.norm(E - want))
+    check("Transform Curve, Rotate on a rail, a point, a grid point: the curve is turned until it passes through it (11 clicks in Alias 2027.1, "
+          "0.0001 mm); a place it can not reach leaves it", len(info) == 11 and max(info.values()) < 1e-4, info)
+
+
 def t_curve_planarize_2027():
     """Curve Planarize's Best (Lock Ends on and off), Axis and View against Alias 2027.1 (alias_check/planarize_2027.json)."""
     folder = os.environ.get("SC_TREE") or os.path.join(os.path.expanduser("~"), "Documents", "surfcore")
@@ -50987,6 +51212,41 @@ def t_curve_planarize_2027():
         bpy.data.objects.remove(c)
     check("Curve Planarize as Alias 2027.1: Best with and without Lock Ends, Axis and View, seven curves within 1e-4 mm (up to 15 mm before)",
           len(off) == 7 and max(off) < 1e-4, off)
+    ref, off = _recording("planarize_plane_2027.json"), []
+    A, B, C = (np.array(p, dtype=float) for p in ref["plane"])
+    x = (B - A) / np.linalg.norm(B - A)
+    z = np.cross(x, C - A)
+    z /= np.linalg.norm(z)
+    frame = np.eye(4)
+    frame[:3] = np.column_stack([x, np.cross(z, x), z, A * k])
+    key = sys.modules[M + ".evaluate"].CPLANE_KEY
+    before = list(ctx.scene[key]) if key in ctx.scene else None
+    plane = bpy.data.objects.new("SMOKE_pl27_plane", None)              # (a construction plane as the tools know it: its key and its place)
+    plane["sc_construction"] = "PLANE"
+    ctx.collection.objects.link(plane)
+    plane.matrix_world = mathutils.Matrix(frame.tolist())
+    try:
+        for i, case in enumerate(ref["cases"]):
+            c = ce.new_curve(ctx, "SMOKE_pl27u", (3, [0.0] * 4 + [1.0] * 4, [tuple(v * k for v in p) for p in case["cvs"]], None))
+            if key in ctx.scene:
+                del ctx.scene[key]
+            if i:                                                       # set, not picked
+                ctx.scene[key] = [float(v) for row in frame for v in row]
+            ctx.view_layer.update()
+            pick([c] if i else [plane, c])
+            r = bpy.ops.surfcore.curve_planarize('EXEC_DEFAULT', keep_originals=False, plane="USER")
+            off.append(round(float(np.abs(np.array(ce.world(c)[2]) / k - np.array(case["result"])).max()), 6) if r == {'FINISHED'} else 1e9)
+            for ch in list(c.children):
+                bpy.data.objects.remove(ch)
+            bpy.data.objects.remove(c)
+    finally:
+        if key in ctx.scene:
+            del ctx.scene[key]
+        if before is not None:
+            ctx.scene[key] = before
+        bpy.data.objects.remove(plane)
+    check("Curve Planarize, User Defined Plane as Alias 2027.1: straight down onto the construction plane, also the ends (three curves, 1e-4 mm)",
+          len(off) == 3 and max(off) < 1e-4, off)
 
 
 def t_set_planar_2027():
@@ -52328,6 +52588,7 @@ def t_extend_attach_at_tip():
                 far = max(sc.surface_closest(st.surface_world(X.name), tuple(p))[2] for p in sc.surface_eval(lens, [(u, v) for u in np.linspace(0, 1, 9) for v in np.linspace(0, 1, 9)])[0]) / k
                 R = st.surface_world(X.name)
                 N = np.array(R[6]).reshape(R[4], R[5], 3) / k                  # (Connect: the span between the two edges, nothing here)
+                N = N if R[4] > R[5] else N.transpose(1, 0, 2)                 # (U and V are the first surface's)
                 wide = turn(X) if mode == "BLEND" else float(np.abs(N[3] - N[-4]).max())
                 seen.append((mode, swap, len(parts), round(far, 4), round(wide, 4)))
                 if len(parts) != 2 or far > (1.0 if mode == "BLEND" else 1e-4) or wide > (30 if mode == "BLEND" else 1e-4):
@@ -59941,6 +60202,9 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Sweep rail directions", t_sweep_rail_directions),
     ("Sweep rational inputs", t_sweep_rational_inputs),
     ("Extend and Attach, Alias 2027.1", t_extend_attach_2027),
+    ("Transform Curve on a rail, Alias 2027.1", t_transform_curve_rail_2027),
+    ("Extend and Attach on edges and tubes, Alias 2027.1", t_extend_attach_b_2027),
+    ("Intersect on curved surfaces, Alias 2027.1", t_intersect_curved_2027),
     ("Profile rebuild knots alias", t_profile_rebuild_knots_alias),
     ("Transformer rig", t_transformer_rig),
     ("Transformer rig renamed", t_transformer_renamed),
@@ -60167,6 +60431,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Corner blend options", t_corner_blend_options),
     ("Multi blend flexure", t_multi_blend_flexure),
     ("Multi Blend four two", t_multi_blend_four_two),
+    ("Multi blend two sides G2", t_multi_blend_two_g2),
     ("Multi blend sides", t_multi_blend_sides),
     ("Multi blend alias", t_multi_blend_alias),
     ("Corner blend planarize", t_corner_blend_planarize),

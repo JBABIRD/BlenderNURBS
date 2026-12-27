@@ -72,3 +72,22 @@ Units mm. Built in `curveedit.py` (`attach_curves`) and `surfedit.py` (`attach_s
   knots run over as many units as it has spans; along the edge the knots are normalised to 0 .. 1 and united, degrees raised (3 x 3 with 5 x 2 gives
   5 x 3). Exact in Surfcore now (before: other degrees or CV counts were refused, parameters not scaled).
 - Not measured: Chain Select, Connect for uneven surfaces, picked edges for surfaces (Surfcore joins the closest edges).
+
+## Picked edges, uneven knots, degrees along the edge, Chain Select (Alias 2027.1, 2026-12-27, extend_attach_b_2027.json)
+
+- Surfaces: the edges that were PICKED are joined, wherever they lie (a V end with the far U end, a U start with the far U end: the
+  surfaces are turned as needed). The result keeps U and V of the first surface; its picked edge decides whether the first one's
+  parameters run on or are turned. Surfcore now joins the edge a click lay on (within 3 % of the way across); a click further inside
+  keeps the closest edges, as before. Picking isoparms inside: Alias takes the nearer end.
+- Along the edge the knots run over 0 .. the number of spans the FIRST surface has there (2 spans and 3 spans: 0 1.0811 1.3333 1.6216 2),
+  not 0 .. 1. The lower degree is raised with as few knots as possible (a simple knot raised by one becomes a double one); before, Surfcore made
+  every inner knot full (the same shape, more CVs). Across the joint the same, and an inner knot counts once per copy for the length of the
+  parameter range.
+- Type Connect with uneven knots on both sides: the shape of both surfaces kept, the span between as long in the parameter as the mean of
+  the two end spans: Surfcore was equal already.
+- Six results within 0.000001 mm. A seventh (picks at 0.4 along both edges, which run at a right angle to each other): Alias turns the second surface so
+  that the ends nearer to the picks meet; Surfcore turns it so that the closer corners meet (as before; see "Picked at v = 0.5").
+- Curves, Chain Select: no second pick is asked for when the chain has two or more curves; the run goes the way the picked curve runs, its curves are attached
+  one after the other from its start (so a curve of higher degree later in the run raises what is there), and the result has the name
+  of the run's FIRST curve (before: of the picked one). A curve without a chain waits for a second pick as usual. With surfaces Chain
+  Select changes nothing. 1500 random pairs: nothing refused that was attached before, Connect keeps both shapes within 1e-12 mm.

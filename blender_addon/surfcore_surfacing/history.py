@@ -1242,6 +1242,8 @@ def candidates(ob):
                "surfcore.blend_surface": "flow_rule", "surfcore.curve_fillet": "space_rule",
                "surfcore.tube": "end_rule"}.get(rec["op"])       # (older runs: without it)
         old = {new: ""} if new and new not in rec["options"] else {}
+        if rec["op"] == "surfcore.multi_blend" and rec["options"].get("edge_continuity") == "G2" and "two_rule" not in rec["options"]:
+            old = {"two_rule": ""}                      # (did nothing with two sides then)
         out.append((rec["op"], {**rec["options"], **old}, picks))
     for idname, options, obs, edges, at in from_history(ob, key, spec or {}):
         meta = read(ob)

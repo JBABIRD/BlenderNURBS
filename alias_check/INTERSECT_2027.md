@@ -66,3 +66,15 @@ cut it in three open curves and a closed one; two cylinders of radius 20 mm cros
   The equal cylinders: 6 pieces. Smoke test "Intersect branches".
 - Trim Surface (its own Intersect) and its history use the same refined curves now (before: the unrefined line, up to 0.018 mm
   beside the intersection).
+
+## Curved plates with uneven spans, weights and trims (Alias 2027.1, 2026-12-27, intersect_curved_2027.json)
+
+Six pairs: bicubic uneven with 5 x 2 uneven (four branches, one closed), two plates that nearly touch, a steep sheet, degree 2 x 3 with bumps
+(one closed curve), a piece of a sphere with weights, degree 7 x 3 with 1 x 3. Three of them again with trimmed faces (a hole across the closed
+curve, both faces trimmed, a corner reaching into a loop).
+
+- The same number of curves in all six; Alias' joints within 0.0011 mm of Surfcore's lines, the ends within 0.000005 mm. Nothing changed.
+- A closed curve starts at another place of the loop.
+- Trimmed: a closed curve cut by a trim edge comes as one piece more in Alias, because it is also cut at the place where the closed curve started
+  (2, 4 and 3 curves, Surfcore 1, 3 and 2). Surfcore keeps joining the two parts: its start lies elsewhere, and the cut there has no
+  use. The ends lie on the trim edges; the comparison there is only good to 0.5 mm, as Alias fits imported trim curves again.

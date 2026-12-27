@@ -338,7 +338,7 @@ def patches_of(sc, masters, **options):
 
 
 def multi_blend_n(sc, masters, split="PARAMETER", star_height=0.0, star_shift=(0.0, 0.0), star_view=None, split_at=None,
-                  seam_g2=False, edge_g2=False, shape_factor=1.0, inner_g2=False, cross_variation=False, tol=None):
+                  seam_g2=False, edge_g2=False, shape_factor=1.0, inner_g2=False, cross_variation=False, tol=None, two_g2=False):
     """masters: the sides ((SurfT, edge) or Side), in any order. Returns the patches (SurfT list) and the star point.
     tol: the degree goes up (at most 9) until the patches' borders are within it of the sides.
     split: Alias' Edge Split Type (PARAMETER / ARC_LENGTH);
@@ -350,13 +350,15 @@ def multi_blend_n(sc, masters, split="PARAMETER", star_height=0.0, star_shift=(0
     seam's place on each side (in the order given) as a fraction of its arc length from where it starts;
     seam_g2 / edge_g2: curvature continuous across the seams (multiblend_g2, degree 7 as Alias) / to the surroundings;
     inner_g2: Alias' Inner Curvature (degree 5); shape_factor: scales the star point's height (star_rule);
-    cross_variation: Alias' Cross Variation, with G2 seams only (with G1 seams Alias' result changes by < 0.5 mm)."""
+    cross_variation: Alias' Cross Variation, with G2 seams only (with G1 seams Alias' result changes by < 0.5 mm);
+    two_g2: edge_g2 for a hole with two sides (its own name: histories of before it hold edge_g2 there without effect)."""
     from .multiblend_g2 import elevate, refine
     masters = [Side.of(x) for x in masters]
     n = len(masters)
     if n == 2:                                          # (the other options are not known for two sides)
-        from .multiblend_two import multi_blend_two
-        return multi_blend_two(sc, masters, tol)
+        from .multiblend_two import curved, multi_blend_two
+        made, stars = multi_blend_two(sc, masters, tol)
+        return (curved(sc, masters, made) if two_g2 else made), stars
     if n < 2:
         raise ValueError("two or more sides are needed")
     order = loop_order([x.curve for x in masters])

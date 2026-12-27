@@ -28,3 +28,10 @@ Not recorded then: curves closest to YZ or XZ, Lock Ends off, Axis, View (all be
 - Axis: the principal plane (XY / YZ / XZ) through the centroid. View: the plane through both ends that is seen edge on. Lock Ends is greyed in both.
 
 Every CV within 2e-5 mm; the principal-plane rule above was up to 15 mm off. The two tests above follow the new rule as well.
+
+## User Defined Plane (Alias 2027.1, 2026-12-27, planarize_plane_2027.json)
+
+Lock Ends is greyed with it. Pick the curves, Go, then "Pick a construction plane to project onto". Every picked curve is projected square onto that
+plane, its ends too (three curves, within 1e-6 mm). Surfcore before: a plane parallel to it through the CVs' middle, or (with Lock Ends) turned
+until it held both ends (up to 80 mm off here, where the curves lay that far from the plane). Surfcore takes a construction plane picked with the
+curves, else the one that is set.

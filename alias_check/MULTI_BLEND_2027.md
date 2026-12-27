@@ -168,3 +168,29 @@ T = the other side's tangent at a corner (over a third of it), written in the su
   (part 600 mm wide). Points with the same parameters lie up to 0.45 mm apart along the surface.
 - Four patches: star point and seam tangents are the known rule's with Seam Continuity G2 (exact). With G1 seams Alias turns opposite seams a little toward each other
   (star 0.22 mm off the rule, along the surface): not explained. Distance to Alias: defaults 0.14 / 0.032 mm, Seam G2 0.13 / 0.023, Edge G2 0.08 / 0.015.
+
+## Two sides with Edge Continuity G2: twelve more flat lenses (2026-12-27, multi_blend_lens_g2_2027.json)
+
+Side 1 the line (0, 0) (360, 0); side 2 with other angles at P and Q, other second derivatives there and other points; two with ruled surfaces that
+lean along the side. Every result: four patches, degree 4 x 4, the middle seam a quadratic, the tangents at a star point add up to 0.
+
+- Across a side the seam leaves with 1/2 of (3 p + q) / 4 at 1/3 and of (p + 3 q) / 4 at 2/3, as with G1; the second derivatives of the other side do
+  not change that (exact in the lenses with the square surroundings).
+- Along the side it now depends on the other side's second derivative at the corners (with G1 it does not), and not linearly: with
+  U = y'' / y' of the other side at P in units of a third of the side, the share at 1/3 goes with 5/24 U^2, the one at 2/3 with -1/24 U^2
+  (three lenses that differ in nothing else; to 1e-6). For the lenses with the points at even steps and the angles' ratio r = q / p it is
+  (311 - 126 r + 25 r^2 - (311 - 126 / r + 25 / r^2) / 5) / 432 of a third of the side at 1/3 (r = 1/3, 5/9, 1, 9/5, 3; five values for five numbers, so
+  not proved).
+- Surroundings that lean along the side do not change the seams' directions when p = q (three lenses with the same star points to 1e-5 mm); when p and q
+  differ they do (star points 5 and 14 mm apart).
+- Not found: one rule for all twelve. Two tries: shares of the tangents alone, and quadratic in U with the angles' ratio mixed in; the second
+  misses the lens with the steeper start. The CVs of the corner patches were not tried.
+- How good Alias' own patches are (case2, curved): curvature exact along the middle thirds of both sides; in the corner patches up to
+  4e-4 / mm off, and up to 0.35 degree (P) and 5.6 degrees (Q) off the surroundings' tangent plane.
+
+Surfcore (multiblend_two.curved, own way): the G1 patches raised to degree 4 with the inner CVs solved for tangent plane and curvature along the sides.
+Before, the option did nothing with two sides. On case2: curvature along the middle thirds within 0.07e-4 / mm (before 7.7e-4 and 10e-4), corner patches
+0.43 and 4.9 degrees (4.9 with G1 too), seams 0.036 degree; largest / mean distance to Alias' surface 0.17 / 0.03 mm (before 0.29 / 0.06). The star
+points stay those of G1, so on a flat lens the patches meet up to 18 mm from where Alias' do, in the same surface.
+250 random curved lenses: none refused, none folds, curvature along the middle thirds 0.6 % of what it was off (median), seams at most 0.17 degree.
+Older objects hold `edge_g2` without effect and keep their shape; new ones hold `two_g2`.

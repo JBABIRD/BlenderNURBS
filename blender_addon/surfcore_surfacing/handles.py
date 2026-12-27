@@ -17,8 +17,9 @@ Up to degree + 1 handles (+ / - keys); they are spaced evenly in the parameter.
 Checked in Alias 2027 (alias_check/STRETCH_TRANSFORM_2027.md).
 
 Transform Curve: Translate moves the curve with the active handle; Rotate turns it about the
-other handle in its own plane (with Ctrl+Alt on a rail curve: to where the circle of the
-handle meets the rail); Rotate_Scale turns and scales it uniformly about the other handle so
+other handle in its own plane (with a snap key: until the curve itself passes through the snapped
+point, a grid point, a point or a place on a rail curve, as Alias 2027.1; a curve that is not
+plane: to where the circle of the handle meets the rail); Rotate_Scale turns and scales it uniformly about the other handle so
 that the active handle reaches the point. The shape does not change. T / R / S switch.
 """
 import json
@@ -38,7 +39,8 @@ TITLES = {"STRETCH": "Stretch", "XFORM": "Transform Curve"}
 TOOL_IDS = {"STRETCH": "surfcore.stretch_tool", "XFORM": "surfcore.transform_curve_tool"}
 XFORM_TYPES = [("TRANSLATE", "Translate", "Move the curve so that the active handle goes to the point"),
                ("ROTATE", "Rotate", "Turn the curve about the other handle, in the curve's plane "
-                                    "(Ctrl+Alt on a rail curve: to where the handle's circle meets it)"),
+                                    "(with a snap key: until the curve passes through the snapped point, e.g. on a "
+                                    "rail curve with Ctrl+Alt)"),
                ("ROTATE_SCALE", "Rotate_Scale", "Turn and scale the curve about the other handle so that "
                                                 "the active handle reaches the point")]
 XFORM_LABELS = {k: lab for k, lab, _d in XFORM_TYPES}
@@ -212,8 +214,40 @@ def _circle_on_rail(rail, u0, centre, R):
     return np.array(sc.curve_eval(rail, float(u), 0)[0], dtype=np.float64)
 
 
-def transform_curve(crv, hp, active, mode, target, normal, rail=None):
-    """Transform Curve: the curve after the active handle went to target (see the module doc)."""
+def _turned_through(crv, c, h, q, normal):
+    """The point of the curve that a turn about c (axis `normal`) can bring to the point q, as Alias 2027.1's Rotate does with a
+    snapped point: as far from c as q is; of several the one nearest to the active handle h along the curve. False: q lies further
+    from c than the whole curve (Alias leaves the curve then). None: the curve or q does not lie in the plane through c."""
+    sc = _sc()
+    n = np.asarray(normal, dtype=np.float64)
+    n = n / np.linalg.norm(n)
+    a, b = _domain(crv)
+    us = np.linspace(a, b, 40 * max(4, len(crv[2])) + 1)
+    at = lambda u: np.array(sc.curve_eval(crv, float(u), 0)[0], dtype=np.float64) - c
+    X = np.array([at(u) for u in us])
+    size = float(np.linalg.norm(X, axis=1).max())
+    if size < 1e-12 or max(float(np.abs(X @ n).max()), abs(float((q - c) @ n))) > 1e-5 * size:
+        return None
+    r = float(np.linalg.norm(q - c))
+    f = np.linalg.norm(X, axis=1) - r
+    f[np.abs(f) < 1e-9 * size] = 0.0
+    uh = float(sc.curve_closest(crv, tuple(map(float, h)))[0])
+    roots = [float(us[i]) for i in np.flatnonzero(f == 0.0)]
+    for i in np.flatnonzero(f[:-1] * f[1:] < 0):
+        lo, hi, up = float(us[i]), float(us[i + 1]), f[i + 1] > 0
+        for _ in range(60):
+            m = 0.5 * (lo + hi)
+            if (np.linalg.norm(at(m)) > r) == up:
+                hi = m
+            else:
+                lo = m
+        roots.append(0.5 * (lo + hi))
+    return at(min(roots, key=lambda u: abs(u - uh))) if roots else False
+
+
+def transform_curve(crv, hp, active, mode, target, normal, rail=None, snapped=False):
+    """Transform Curve: the curve after the active handle went to target (see the module doc). snapped: the target is a snapped
+    point (or on the rail). None: the curve stays where it is."""
     q = np.asarray(target, dtype=np.float64)
     h = np.asarray(hp[active], dtype=np.float64)
     c = np.asarray(hp[1 - active], dtype=np.float64)
@@ -229,6 +263,14 @@ def transform_curve(crv, hp, active, mode, target, normal, rail=None):
         M = (np.linalg.norm(v1) / np.linalg.norm(v0)) * _rot_between(v0, v1, normal)
         return _transform(crv, M, c, 0.0)
     # Rotate
+    if snapped or rail is not None:
+        if np.linalg.norm(q - c) < 1e-12:
+            return None
+        x = _turned_through(crv, c, h, q, normal)
+        if x is False:
+            return None
+        if x is not None:
+            return _transform(crv, _rot_between(x, q - c, normal), c, 0.0)
     if rail is not None:
         x = _circle_on_rail(rail[0], rail[1], c, float(np.linalg.norm(v0)))
         if x is not None:
@@ -257,8 +299,9 @@ def floating_param(base, t, i, target):
     return min(max(float(u), t[i - 1] + eps), t[i + 1] - eps)
 
 
-def apply_move(context, ob, base, hp, st, target, normal, rail=None):
-    """The curve (from base) with the active handle moved to target; written into ob."""
+def apply_move(context, ob, base, hp, st, target, normal, rail=None, snapped=False):
+    """The curve (from base) with the active handle moved to target; written into ob. None: the target can not be reached,
+    the curve was left as it is."""
     from .curveedit import replace_curve
     if st["tool"] == "STRETCH":
         i = st["active"]
@@ -271,7 +314,9 @@ def apply_move(context, ob, base, hp, st, target, normal, rail=None):
         d[st["active"]] = tuple(np.asarray(target, dtype=np.float64) - np.asarray(hp[st["active"]]))
         crv = stretch(base, st["t"], d)
     else:
-        crv = transform_curve(base, hp, st["active"], context.scene.surfcore_xform_type, target, normal, rail)
+        crv = transform_curve(base, hp, st["active"], context.scene.surfcore_xform_type, target, normal, rail, snapped)
+        if crv is None:
+            return None
     replace_curve(ob, crv)
     return crv
 
@@ -371,7 +416,7 @@ class SURFCORE_OT_handle_click(bpy.types.Operator):
             self.q = _sc().curve_eval(self.base, t[i], 0)[0]
             return
         rail = (_world(hit[0]), hit[1]) if hit is not None else None
-        apply_move(context, self.ob, self.base, self.hp, st, q, self.normal, rail)
+        apply_move(context, self.ob, self.base, self.hp, st, q, self.normal, rail, bool(what))
         self.q = q
 
     def _header(self, context):
