@@ -20,8 +20,9 @@ Diagnostic. In the view: Start and End with their state, [Edge] on natural edges
 - Explicit Control off: the slave gets the master's degree along the edge if its own is lower, and every span is halved until
   it fits (degree 2, knot 0.4 -> degree 3, knots 0.2, 0.4, 0.7). Alias also rebuilds the rows that are not aligned then (up to
   0.12 mm along the edge); Surfcore keeps them exact, with a double knot where the degree 2 slave had a single one.
-- A point of the slave's edge goes to the same fraction of arc length on the master's edge: Position Influence 0. Influence 1:
-  the same fraction of the master's parameter; between, linear.
+- Where a point of the slave's edge goes on the master's edge, Position Influence 0 (found 2026-12-27, see "Curved edges"): by a
+  plane across the slave's edge. Influence 1: the same fraction of the master's parameter; between, linear. (Until then Surfcore took
+  the same fraction of arc length; links without "planes" in their options still do.)
 - One span along: the aligned rows pass through the wanted rows at the Greville parameters. Several spans: the rows keep their
   end tangents, least squares between.
 - The tangent length across the edge is kept place by place; second and third derivative keep their component along the slave's
@@ -38,14 +39,41 @@ Diagnostic. In the view: Start and End with their state, [Edge] on natural edges
 
 | Case | Off |
 |---|---|
-| default, influence, partial, lock, blending, vector | 0.01 - 0.025 |
-| Tangent Balance | 0.046 |
+| default, partial, lock, blending, vector on "even" | 0.0001 - 0.0006 (by arc length 0.005 - 0.010) |
+| default and influence 0.5 on "uneven", edge row / row 1 / row 2 | 0.005 / 0.007 / 0.028 |
+| Tangent Balance, "even" / "uneven" | 0.0004 / 0.046 |
 | Skew, the slave's ends / inner CVs of row 2 ("wild") | < 0.001 / 0.96 (along the surface) |
 | G3, inner CVs of the third row ("wild") | 1.6 (the continuity itself is exact) |
-| trimmed edge | 0.12 along the edge, gap to the master 0.0016 |
-| degree 2, two spans: edge row / row 1 / row 2 | 0.16 / 0.25 / 0.40 |
+| trimmed edge | 0.002 along the edge (by arc length 0.11), gap to the master 0.0001 |
+| degree 2, two spans: edge row / row 1 / row 2 | 0.20 / 0.29 / 0.43 (by arc length 0.16 / 0.25 / 0.40): how several spans are fitted is still open |
 
 A slave with very uneven CVs cannot follow the master's edge with one span: 0.13 mm and 3.9 degrees on "uneven", in Alias too.
+
+## Curved edges (2026-12-27; align_pole_2027.json)
+
+Domes (a side closed to a point), bent plates and straight plates against each other, one span, 4 x 4 or 6 x 6 CVs, gaps of 10 mm.
+
+**Rule.** The slave is moved, turned (the shortest way from chord to chord) and scaled evenly so that the ends of its edge lie on the ends of the master's
+edge. At the Greville parameters the plane that holds the slave's direction across the edge and its normal there is laid through the moved point;
+where it cuts the master's edge, the aligned edge passes. Then the rows across as before.
+
+| Slave's edge to master's edge | edge row off, mm | by arc length |
+|---|---|---|
+| dome's rim to a straight edge | 0.0001 | 6.67 |
+| dome's side to a straight edge | 0.0001 | 7.21 |
+| straight edge to a bent one | 0.004 | 2.10 |
+| straight edge to a dome's side | 0.036 | 4.52 |
+| dome's rim to a bent edge (planes of the two curves square to each other) | 0.016 | 8.53 |
+| bent plate to a dome's side (two cases, 3 and 5 as degree) | 0.42, 0.93 | 0.59, 1.44 |
+| dome's side to a bent edge | 1.6 | 4.21 |
+
+- The rule was worked out on these eight pairs and four flat ones; the recordings of 2026-12-18 ("even", "uneven", the trimmed edge) were not used for it and score it (table above).
+- Open: both edges curved in the same plane (the last two rows). Alias' points lie there 0.2 to 1.0 mm further along the edge than the plane says, nearly the same amount at all points
+  of one edge; turning the slave about the chord does not explain it. Two more pairs were prepared for it (no result: Alias had stopped with a software error).
+- A slave's edge that bulges far (height 80 mm on 90 mm): the planes' cuts change their order and Alias folds the surface (edge CVs at x 0, 243, -153, 90). Surfcore takes the arc
+  length there on purpose.
+- **A side closed to a point as the end of the aligned edge**: Alias refuses G1 and G2 ("Align failed with error 2 (Math failure)") when the master's or the slave's edge ends in the
+  point, G0 works. Surfcore builds G1 and G2 there. With the point at the far end G1 and G2 work in Alias too; the rows across agree with Surfcore's.
 
 ## Not built or not compared
 

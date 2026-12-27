@@ -53,7 +53,7 @@ fn run(s: &NurbsSurface, o: AliasAlign) -> NurbsSurface {
 }
 
 fn g2() -> AliasAlign {
-    AliasAlign { continuity: Level::G2, ..Default::default() }
+    AliasAlign { continuity: Level::G2, planes: true, ..Default::default() }
 }
 
 /// Largest distance of the rows from Alias' CVs.
@@ -74,7 +74,9 @@ fn plain_g2() {
         [(119.831, 0.0, 8.9662), (119.7518, 33.3073, 11.3443), (119.795, 66.7318, 10.1613), (119.6653, 100.0, 13.7197)],
         [(139.2839, 0.0, 14.8231), (139.0943, 33.3073, 17.5503), (139.1952, 66.7317, 16.1972), (138.8918, 100.0, 20.2677)],
     ];
-    assert!(off(&run(&even(), g2()), 0, &rows, "even") < 0.015);
+    assert!(off(&run(&even(), g2()), 0, &rows, "even") < 0.001);
+    // (by the fraction of arc length, as histories before 2026-12-27 have it)
+    assert!(off(&run(&even(), AliasAlign { planes: false, ..g2() }), 0, &rows, "even, by arc") < 0.015);
     let rows = [
         [(100.0, 0.0, 5.0), (100.0, 11.0735, 6.4301), (100.0, 55.6161, 5.6339), (100.0, 100.0, 9.0)],
         [(114.0398, 0.0, 7.808), (119.7496, 11.069, 10.6595), (123.7176, 55.6227, 10.4247), (129.3171, 100.0, 16.0361)],
@@ -110,7 +112,7 @@ fn tangent_balance() {
         [(119.831, 0.0, 8.9662), (119.831, 33.3073, 11.3616), (119.8312, 66.7318, 10.1673), (119.831, 100.0, 13.7594)],
         [(139.2839, 0.0, 14.8231), (139.2838, 33.3073, 17.6074), (139.2842, 66.7318, 16.2192), (139.2839, 100.0, 20.3945)],
     ];
-    assert!(off(&run(&even(), AliasAlign { tangent_balance: true, ..g2() }), 1, &rows, "balance even") < 0.015);
+    assert!(off(&run(&even(), AliasAlign { tangent_balance: true, ..g2() }), 1, &rows, "balance even") < 0.001);
 }
 
 #[test]
@@ -120,7 +122,7 @@ fn partial_lock_blending_vector() {
         [(119.82, 5.1797, 9.3086), (119.7588, 35.1608, 11.1363), (119.7849, 65.2185, 10.4282), (119.6834, 95.1698, 13.2363)],
         [(139.2572, 5.1797, 15.2161), (139.1111, 35.1608, 17.3118), (139.1717, 65.2184, 16.5022), (138.9338, 95.1698, 19.7151)],
     ];
-    assert!(off(&run(&even(), AliasAlign { partial: true, ..g2() }), 0, &rows, "partial") < 0.015);
+    assert!(off(&run(&even(), AliasAlign { partial: true, ..g2() }), 0, &rows, "partial") < 0.001);
     let rows = [
         [(108.0, 5.0, 12.0), (108.0, 35.0, 13.0), (108.0, 65.0, 14.0), (108.0, 95.0, 15.0)],
         [(127.831, 5.0, 15.9662), (127.7518, 35.0, 17.3453), (127.795, 65.0, 18.1591), (127.6653, 95.0, 19.7197)],
@@ -131,12 +133,12 @@ fn partial_lock_blending_vector() {
         [(163.6419, 2.5, 19.4116), (163.5472, 34.1536, 21.2752), (163.5976, 65.8659, 21.0986), (163.4459, 97.5, 23.6338)],
         [(188.0, 5.0, 24.0), (188.0, 35.0, 25.0), (188.0, 65.0, 26.0), (188.0, 95.0, 27.0)],
     ];
-    assert!(off(&run(&even(), AliasAlign { blend_rows: 1, ..g2() }), 3, &one, "1 row") < 0.015);
+    assert!(off(&run(&even(), AliasAlign { blend_rows: 1, ..g2() }), 3, &one, "1 row") < 0.001);
     let two = [
         [(162.1893, 1.6667, 18.8821), (162.0629, 33.8715, 21.0335), (162.1301, 66.1545, 20.4648), (161.9279, 98.3333, 23.5118)],
         [(185.0946, 3.3333, 22.941), (185.0314, 34.4358, 24.5168), (185.0651, 65.5772, 24.7324), (184.9639, 96.6667, 26.7559)],
     ];
-    assert!(off(&run(&even(), AliasAlign { blend_rows: 2, ..g2() }), 3, &two, "2 rows") < 0.015);
+    assert!(off(&run(&even(), AliasAlign { blend_rows: 2, ..g2() }), 3, &two, "2 rows") < 0.001);
     let half = [
         [(160.8833, 0.9175, 18.4061), (160.7285, 33.6179, 20.8163), (160.8109, 66.4139, 19.895), (160.5632, 99.0825, 23.4021)],
         [(182.9678, 2.1132, 22.1658), (182.8583, 34.0227, 24.163), (182.9166, 65.9998, 23.8045), (182.7414, 97.8868, 26.5772)],
@@ -177,6 +179,45 @@ fn skew_and_g3() {
         println!("skew end {j}: {d:?}");
         assert!(d.0 < 1e-3 && d.1 < 0.05);
     }
+}
+
+/// Strongly curved edges (alias_check/align_pole_2027.json): where a place of the slave's edge goes on the master's edge.
+#[test]
+fn curved_edges_by_plane() {
+    let flat = |x: f64, y: f64, dy: f64, z: [f64; 4], dz: f64| net(4, move |i, j| (x + 30.0 * i as f64, y + dy * j as f64 / 3.0, z[i] + dz * j as f64 / 3.0));
+    let dome = |x: f64, y: f64| {
+        let r = [(0.0, 0.0), (50.0, 28.867513), (86.60254, 50.0), (100.0, 57.735027)];
+        let z = [60.0, 60.0, 30.0, 0.0];
+        // (every row a quarter circle of one cubic: 1, cos 30, sin 30 ...)
+        let e = [(1.0, 0.0), (0.8660254, 0.5), (0.5, 0.8660254), (0.0, 1.0)];
+        net(4, move |i, j| (x + r[i].0 * e[j].0, y + r[i].0 * e[j].1, z[i]))
+    };
+    let zero = [0.0; 4];
+    // master, slave, its edge, Alias' edge row
+    let cases: [(&str, NurbsSurface, NurbsSurface, Edge, Row); 4] = [
+        ("a dome's rim to a straight edge", flat(45.0, 40.0, -80.0, zero, 0.0), dome(40.0, 50.0), Edge::U1,
+         [(135.0, 40.0, 0.0), (96.928036, 40.0, 0.0), (83.071964, 40.0, 0.0), (45.0, 40.0, 0.0)]),
+        ("a dome's side to a straight edge", flat(205.0, 40.0, -80.0, zero, 0.0), dome(200.0, 50.0), Edge::V0,
+         [(205.0, 40.0, 0.0), (246.780548, 40.0, 0.0), (263.389338, 40.0, 0.0), (295.0, 40.0, 0.0)]),
+        ("a straight edge to a bent one", flat(365.0, 40.0, -80.0, [45.0, 45.0, 30.0, 0.0], -6.0), flat(365.0, 50.0, 80.0, zero, 0.0), Edge::V0,
+         [(365.0, 40.0, 45.0), (402.149145, 40.0, 44.296603), (429.799852, 40.0, 24.600264), (455.0, 40.0, 0.0)]),
+        ("a straight edge to a dome's side", dome(520.0, 40.0), flat(525.0, 30.0, -80.0, zero, 0.0), Edge::V0,
+         [(520.0, 40.0, 60.0), (564.518331, 40.0, 58.584834), (598.809949, 40.0, 40.259104), (620.0, 40.0, 0.0)]),
+    ];
+    for (what, m, s, e, row) in cases {
+        let worst = |planes: bool| {
+            let r = align_surface_alias(&m, Edge::V0, &s, e, &AliasAlign { planes, ..Default::default() }).unwrap().result.with_edge_at_v0(e);
+            let d = |back: bool| (0..4).map(|i| r.cp(if back { 3 - i } else { i }, 0).distance(v(row[i]))).fold(0.0, f64::max);
+            d(false).min(d(true))
+        };
+        let (now, arc) = (worst(true), worst(false));
+        println!("{what}: {now:.4}, by arc length {arc:.2}");
+        assert!(now < 0.05 && arc > 1.0);
+    }
+    // a slave whose edge bulges so far that the planes' cuts change their order: by arc length, not folded as in Alias
+    let bulge = flat(525.0, 50.0, 80.0, [0.0, 80.0, 80.0, 0.0], 0.0);
+    let r = align_surface_alias(&flat(525.0, 40.0, -80.0, zero, 0.0), Edge::V0, &bulge, Edge::V0, &AliasAlign { planes: true, ..Default::default() }).unwrap().result;
+    assert!(r.point(2.0 / 3.0, 0.0).x > r.point(1.0 / 3.0, 0.0).x + 1.0);
 }
 
 /// Continuity of the result with the master, the slave's own structure and its far rows kept.
@@ -228,7 +269,7 @@ fn trimmed_edge() {
         println!("{:?} {:?} {:?} {:?} gap {}", a.cp(0, 0), a.cp(0, 1), a.cp(1, 0), a.cp(2, 0), r.gap);
         for (i, j, q) in [(0, 0, (120.0, 0.0, 0.8)), (0, 3, (120.0, 100.0, 10.8)), (0, 1, (120.0, 33.6645, 0.8004)), (1, 0, (145.0, 0.0, 2.8)),
                           (2, 0, (169.7021, 0.0, 8.5262))] {
-            let most = if (i, j) == (0, 1) { 0.12 } else { 1e-3 }; // (along the edge; on it within 0.002)
+            let most = if (i, j) == (0, 1) { 0.003 } else { 1e-3 }; // (along the edge; on it within 0.002)
             assert!(a.cp(i, j).distance(v(q)) < most, "{i} {j} {:?}", a.cp(i, j));
         }
         let (gap, ang, dk) = face_edge_continuity(&a, Edge::U0, &m, 40);

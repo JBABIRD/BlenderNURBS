@@ -101,6 +101,28 @@ fn ends_as_alias() {
 }
 
 #[test]
+fn auto_stops_as_alias_where_one_surface_runs_on_far() {
+    // Alias 2027.1 (2026-12-27): beyond three chords of the section the fillet ends as Default does, square where the first surface ends
+    for (deg, r) in [(90.0, 3.0), (90.0, 6.0), (90.0, 12.0), (60.0, 6.0), (120.0, 6.0)] {
+        let d = r / (0.5 * f64::to_radians(deg)).tan();
+        let chord = 2.0 * r * (0.5 * f64::to_radians(180.0 - deg)).sin();
+        for (beyond, far) in [(2.98, true), (3.02, false), (8.0, false)] {
+            // the wall runs on by so many chords, then the floor
+            for wall_longer in [true, false] {
+                let (w, f) = if wall_longer { (beyond * chord, 0.0) } else { (0.0, beyond * chord) };
+                for (flow, reaches) in [(Flow::AutoNear, far), (Flow::Auto, true), (Flow::Extend, true), (Flow::Default, false)] {
+                    let s = fillet_r(&wall_at(flat(-200.0), flat(w), deg, d), &floor(flat(-200.0), flat(f)), r, &Flows::all(flow)).unwrap().0;
+                    let want = if reaches { beyond * chord } else { 0.0 };
+                    for y in ys(&s, true) {
+                        assert!((y - want).abs() < 1e-4, "{flow:?}, corner {deg}, radius {r}, {beyond} chords, wall longer {wall_longer}: {y}, not {want}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn auto_limits_as_alias() {
     // whether Auto ends square, at the farther of both ends
     let square = |ew: Edge, ef: Edge, deg: f64, r: f64| {

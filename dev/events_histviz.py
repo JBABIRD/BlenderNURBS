@@ -3,6 +3,7 @@
 (SHOT=file.png keeps a picture of the view)"""
 import importlib
 import os
+import time
 
 import bpy
 
@@ -113,10 +114,17 @@ def steps():
     ok("Esc closed the menu only", hg.running())
     yield from click(mid(tool))
     a = mid(tool)
-    for v in ('PRESS', 'RELEASE', 'PRESS', 'RELEASE'):
-        ev('LEFTMOUSE', v, a)
-        yield 0.05
-    yield 1.0
+    limit = bpy.context.preferences.inputs.mouse_double_click_time / 1000.0
+    for _turn in range(10):                          # (Blender's drawing can hold these steps up by half a second: then it was no double-click)
+        t0 = time.perf_counter()
+        for v in ('PRESS', 'RELEASE', 'PRESS', 'RELEASE'):
+            ev('LEFTMOUSE', v, a)
+            yield 0.05
+        took = time.perf_counter() - t0              # (longer than the time between the two presses)
+        yield 1.0
+        if took < limit:
+            break
+    ok("the test's two clicks came within Blender's double-click time", took < limit, (took, limit))
     last = bpy.context.window_manager.operators[-1].bl_idname if bpy.context.window_manager.operators else None
     ok("a double-click opens the skin's tool, the window stays", last == "SURFCORE_OT_skin" and hg.running(), last)
     corner = (region.width - 30, region.height - 30)

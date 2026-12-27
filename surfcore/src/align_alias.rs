@@ -6,7 +6,8 @@
 //! parameters), the rows pass through. With more: the rows keep their tangents at both ends, least squares
 //! between (measured with degree 2, 2 spans and degree 3, 4 spans). The rows:
 //! - The edge point lies on the master's edge at the same fraction of the arc length as on the slave's own
-//!   edge (Position Influence 0), at the same parameter (1), or in between (linear in the parameter).
+//!   edge (Position Influence 0), at the same parameter (1), or in between (linear in the parameter). With `planes`
+//!   (Alias' rule, found 2026-12-27) not the arc length but a plane cuts the master's edge, see `by_plane`.
 //! - G1: the first derivative across keeps its length and turns into the master's direction across the edge
 //!   (end mode Edge) or into the slave's own direction projected into the master's tangent plane (Skew).
 //! - G2, G3: the derivatives keep their component along the slave's own tangent; the rest follows from the
@@ -29,6 +30,8 @@ pub struct AliasAlign {
     pub tangent_scale: f64,
     /// Position Influence: 0 the slave's own spacing along the edge, 1 the master's.
     pub influence: f64,
+    /// Position Influence 0 by the plane across the slave's edge (Alias) instead of the fraction of arc length.
+    pub planes: bool,
     /// Tangent Balance: the factors on the master's derivatives at the start along the whole edge.
     pub tangent_balance: bool,
     /// Partial: only the stretch of the master's edge beside the slave (cut by the planes at the slave's two
@@ -55,6 +58,7 @@ impl Default for AliasAlign {
             continuity: Level::G0,
             tangent_scale: 1.0,
             influence: 0.0,
+            planes: false,
             tangent_balance: false,
             partial: false,
             lock_position: false,
@@ -175,6 +179,49 @@ fn cut_edge(m: &NurbsSurface, v: f64, q: Vec3, n: Vec3) -> f64 {
         }
     }
     best.map_or(if fs[0].abs() <= fs[cells].abs() { a } else { b }, |x| x.1)
+}
+
+/// The turn (as three columns) that takes the direction `a` to `b` the shortest way.
+fn shortest_turn(a: Vec3, b: Vec3) -> Option<impl Fn(Vec3) -> Vec3> {
+    let (a, b) = (a.normalized(1e-300)?, b.normalized(1e-300)?);
+    let (w, c) = (a.cross(b), a.dot(b));
+    if 1.0 + c < 1e-9 {
+        return None;
+    }
+    Some(move |x: Vec3| x + w.cross(x) + w.cross(w.cross(x)) * (1.0 / (1.0 + c)))
+}
+
+/// Where Alias lets the places `ts` of the slave's edge (v = `vs`) go on the master's edge v = `vm`, between its parameters `ra`
+/// and `rb`: the slave is moved, turned and scaled evenly until the ends of its edge lie on the master's; then the plane through the place,
+/// along the slave's direction across the edge and its normal there, cuts the master's edge. None where a plane misses the edge
+/// or the cuts do not follow each other (a strongly bent slave: Alias' surface is folded there).
+fn by_plane(m: &NurbsSurface, vm: f64, (ra, rb): (f64, f64), s: &NurbsSurface, vs: f64, ts: &[f64]) -> Option<Vec<f64>> {
+    let (su0, su1) = s.domain_u();
+    let (p0, p1, q0, q1) = (s.point(su0, vs), s.point(su1, vs), m.point(ra, vm), m.point(rb, vm));
+    let scale = q0.distance(q1) / p0.distance(p1);
+    if !(scale.is_finite() && scale > 0.0) {
+        return None;
+    }
+    let turn = shortest_turn(p1 - p0, q1 - q0)?;
+    let l = ts.len() - 1;
+    let mut out = Vec::with_capacity(l + 1);
+    for (i, &t) in ts.iter().enumerate() {
+        if i == 0 || i == l {
+            out.push(if i == 0 { ra } else { rb });
+            continue;
+        }
+        let d = s.derivatives(t, vs, 1);
+        let q = q0 + turn(d[0][0] - p0) * scale;
+        let (e, across) = (turn(d[1][0]), turn(d[0][1]).normalized(1e-300).unwrap_or(Vec3::ZERO));
+        let n = (e - across * e.dot(across)).normalized(1e-300)?;
+        let u = cut_edge(m, vm, q, n);
+        if (m.point(u, vm) - q).dot(n).abs() > 1e-6 * q0.distance(q1) {
+            return None;
+        }
+        out.push(u);
+    }
+    let up = rb > ra;
+    out.windows(2).all(|w| (w[1] > w[0]) == up && w[1] != w[0]).then_some(out)
 }
 
 /// The parameter of the point of the edge v = `v` of `m` closest to `q`.
@@ -606,11 +653,13 @@ pub fn align_surface_alias(
         let mut tipped = [false; 2];
         {
             let own = ArcMap::new(|u| s.derivatives(u, vs, 1)[1][0].norm(), &s.knots_u, su0, su1);
-            for (&t, row) in ts.iter().zip(&rows) {
+            let cuts = if o.planes { by_plane(&m, vm, (ra, rb), &s, vs, &ts) } else { None };
+            for (i, (&t, row)) in ts.iter().zip(&rows).enumerate() {
                 // where on the master's edge the slave's parameter goes
                 let f = (t - su0) / (su1 - su0);
                 let g = if own.total() > 0.0 { own.length_at(t) / own.total() } else { f };
-                let u = map.at_length(la + (lb - la) * g) * (1.0 - o.influence) + (ra + (rb - ra) * f) * o.influence;
+                let u = cuts.as_ref().map_or_else(|| map.at_length(la + (lb - la) * g), |c| c[i]);
+                let u = u * (1.0 - o.influence) + (ra + (rb - ra) * f) * o.influence;
                 let near = 1e-9 * (mu1 - mu0);
                 let tip = tips.0 && u - mu0 <= near || tips.1 && mu1 - u <= near;
                 tipped[0] |= tip && t <= su0;

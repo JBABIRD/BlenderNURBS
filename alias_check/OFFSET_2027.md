@@ -843,3 +843,20 @@ Alias builds without a word and goes on adding breaks; its result is folded and 
 
 On the outer side (no fold) both are within the tolerance: Alias 12 x 11, 8 x 7, 7 x 7, 7 x 6 spans, Surfcore 9 x 9, 10 x 10, 7 x 7, 7 x 7.
 Surfcore keeps its stop (fewest spans, the deviation told in mm): a wanted difference, Alias' folded surface is of no use. When Alias stops is not found.
+
+## Surfaces with a side closed to a point (Alias 2027.1, 2026-12-27, offset_pole_2027.json)
+
+A quarter dome (radius 100, height 60 mm, degree 3 x 3, one span), the same cut off near the tip, an exact eighth of a sphere (rational, degree 2 x 2).
+
+- **Object Edit > Offset**, 55 mm: dome and cut dome: every CV within 0.0001 mm of Surfcore's; so the normal at the tip is taken as Surfcore takes it since 2026-12-26 (one normal
+  for the whole side). The tip itself is not held: its four CVs lie 0.01 mm apart, in both. The eighth of a sphere: Alias turns it into a surface without weights of 18 x 16 spans that swings tens of
+  millimetres up and down at the tip (z 55 to 193); Surfcore keeps the weights and gives the sphere. Left as it is.
+- **Surface Offset**, 5 mm: dome and cut dome within 0.000001 mm. Eighth of a sphere, 40 mm: the exact sphere, one span, weights kept, within 0.00003 mm.
+- **Surface Offset, 40 mm, tolerance 0.01** (more spans needed): different spans.
+  - Alias adds no span along the side closed to a point. The reason is Min. Span Length (0.1 mm), measured along the shorter end side: a dome whose side at the tip is 0.149 mm long gets none, with 0.296 mm it gets one; the
+    same with the tip at the other end or in the other direction. When the largest error then lies on the rim, where only such a span would help, Alias stops: 4 x 1 spans, 0.032 mm off at tolerance 0.01.
+  - Surfcore measures along the middle and adds the span: 2 x 2 spans, 0.007 mm off. Its offset is the better one and keeps the tolerance, so it was left.
+  - First break: Alias at 0.50026 of the original's parameter, Surfcore at 0.733: where the first Newton step to the peak of the error is long Alias takes one damped step from the sample, as with curves (0.50027 by
+    the curves' formula, step 0.81 and 0.90 of a sample step), but follows it at 0.79 and 0.80 (offset inward, 0.2784, equal in both). On curves the limit was 0.4. A sample on the rim is never followed (0.75014 and 0.75013, by the
+    curves' formula 0.75014 and 0.75013). With Alias' breaks given, Surfcore's fit has all its CVs within 0.00003 mm on all nine records.
+  - Not built; the limit of the Newton step is not known well enough.

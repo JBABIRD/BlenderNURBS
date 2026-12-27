@@ -22,13 +22,20 @@ pub(crate) const ROWS: usize = 21;
 const MAX_SLOPE: f64 = 0.7;
 /// Auto: the gap at the corner, in chords of the section, above which the end is square (Extend).
 const MAX_GAP: f64 = 1.2;
+/// AutoNear: how far one surface may run on beyond the end of the other, in chords of the section there, measured along the contact line that is
+/// longer between the two ends; beyond that the fillet ends where the first of the two surfaces ends (measured 2.994 .. 3.003 on flat inputs with
+/// corners of 60, 90 and 120 degrees, radius 3, 6 and 12 mm, 3.00 .. 3.01 on curved ones).
+const MAX_BEYOND: f64 = 3.0;
 /// Alias' middle CVs of Edge Align lie at 0.30035 / 0.69965 of the way where the cubic raised to degree 5 has 0.3 / 0.7.
 const BLEND_SHIFT: f64 = 0.00035;
 
 /// Alias' Flow Control values. (Free, Ignore Junctions and User Defined gave Extend's results in Alias.)
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Flow {
+    /// Auto as it was until 2026-12-27: however far the one surface runs on, the fillet goes with it.
     Auto,
+    /// Alias' Auto: Default's end where one surface runs on by more than three chords.
+    AutoNear,
     Default,
     Extend,
     Connect,
@@ -44,6 +51,12 @@ pub struct Flows {
     pub range: (f64, f64),
     /// The start is where the surface begins (a variable radius counts from there); else see [`runs_back`].
     pub own_start: bool,
+}
+
+impl Flow {
+    fn is_auto(self) -> bool {
+        matches!(self, Flow::Auto | Flow::AutoNear)
+    }
 }
 
 impl Flows {
@@ -203,7 +216,12 @@ pub(crate) fn reach(a: Face, b: Face, base: f64, flows: &Flows, wanted: [bool; 2
                 // (a surface that is not flat is not carried on further than four times its own length)
                 let flat = other.s.degree_u == 1 && other.s.degree_v == 1;
                 let own = other.beyond(at(&f, 1.0 - s, from), dir) + other.beyond(at(&f, 1.0 - s, from), dir * -1.0);
-                let need = (on.beyond(at(&f, s, to), dir) + base).min(if flat { f64::MAX } else { 4.0 * own + base });
+                let mut need = (on.beyond(at(&f, s, to), dir) + base).min(if flat { f64::MAX } else { 4.0 * own + base });
+                if ![flows.start, flows.end].iter().any(|&f| matches!(f, Flow::Auto | Flow::Extend | Flow::Connect | Flow::EdgeAlign)) {
+                    // (Alias' Auto does not follow it further than this)
+                    let chord = at(&f, 0.0, from).distance(at(&f, 1.0, from));
+                    need = need.min((MAX_BEYOND + 1.0) * chord + base);
+                }
                 for (e, out) in outward(other.s).into_iter().enumerate() {
                     if out.dot(dir) > 0.3 && by[1 - k][e] + need > by[1 - k][e] {
                         by[1 - k][e] += need;
@@ -400,6 +418,18 @@ impl<'a> Track<'a> {
         !(gap.abs() > c && (gap + d * (ma - mb)).abs() > MAX_GAP * c)
     }
 
+    /// Whether one surface runs on too far beyond the end of the other for Alias' Auto (the surfaces stop at `ys`).
+    fn beyond(&self, ys: [f64; 2]) -> bool {
+        let length = |s: f64| {
+            let p = |k: usize| self.point(s, ys[0] + (ys[1] - ys[0]) * k as f64 / 32.0);
+            (1..=32).map(|k| p(k).distance(p(k - 1))).sum::<f64>()
+        };
+        // (the end of the surface that stops first: the one whose own contact is not on it any more at the other's end)
+        let first = if self.holds(0, ys[1]) { ys[1] } else { ys[0] };
+        let chord = self.point(0.0, first).distance(self.point(1.0, first));
+        length(0.0).max(length(1.0)) > MAX_BEYOND * chord
+    }
+
     /// The line at an end: the surfaces stop at `ys` (A, B; `edges`: the directions of their edges there).
     fn end(&self, flow: Flow, upper: bool, ys: [f64; 2], edges: [Option<Vec3>; 2]) -> Vec<f64> {
         let (near, far) = if (ys[0] < ys[1]) == upper { (ys[0], ys[1]) } else { (ys[1], ys[0]) };
@@ -408,10 +438,11 @@ impl<'a> Track<'a> {
             Flow::Default => square(near),
             Flow::Extend => square(far),
             Flow::Connect => self.connect(ys[0], ys[1]),
-            Flow::Auto | Flow::EdgeAlign => {
+            Flow::AutoNear if self.beyond(ys) => square(near),
+            Flow::Auto | Flow::AutoNear | Flow::EdgeAlign => {
                 let (Some(a), Some(b)) = (self.side(0, ys[0], edges[0]), self.side(1, ys[1], edges[1])) else { return square(far) };
                 let (ma, mb) = (a.slope.unwrap_or(0.0), b.slope.unwrap_or(0.0));
-                if flow == Flow::Auto && !self.suits(ys[0], ys[1], &a, &b, ma, mb) || !usable(ma) || !usable(mb) {
+                if flow.is_auto() && !self.suits(ys[0], ys[1], &a, &b, ma, mb) || !usable(ma) || !usable(mb) {
                     return square(far);
                 }
                 self.edge_align(ys[0], ys[1], &a, &b, ma, mb)
@@ -449,7 +480,7 @@ impl<'a> Track<'a> {
             let (y, e, on) = js[k];
             k += 1;
             // Auto: joints of both sides close to each other become one
-            if flow == Flow::Auto && k < js.len() && on[0] != on[1] && js[k].2[0] != js[k].2[1] && js[k].2 != on {
+            if flow.is_auto() && k < js.len() && on[0] != on[1] && js[k].2[0] != js[k].2[1] && js[k].2 != on {
                 let (ya, yb) = if on[0] { (y, js[k].0) } else { (js[k].0, y) };
                 let (ea, eb) = if on[0] { (e[0], js[k].1[1]) } else { (js[k].1[0], e[1]) };
                 if let (Some(a), Some(b)) = (self.side(0, ya, ea), self.side(1, yb, eb)) {
@@ -466,7 +497,7 @@ impl<'a> Track<'a> {
                 continue;
             };
             let (ma, mb) = (a.slope.unwrap_or(0.0), b.slope.unwrap_or(0.0));
-            if !usable(ma) || !usable(mb) || flow == Flow::Auto && !self.suits(y, y, &a, &b, ma, mb) {
+            if !usable(ma) || !usable(mb) || flow.is_auto() && !self.suits(y, y, &a, &b, ma, mb) {
                 out.push(square(y));
             } else if on[0] && on[1] {
                 out.push(line(y, y, &a, &b, ma, mb));

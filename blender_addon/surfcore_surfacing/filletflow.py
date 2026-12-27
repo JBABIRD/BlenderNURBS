@@ -3,11 +3,12 @@
 options, and what of them goes to the core (fillet_flow.rs), which cuts the fillet's ends and joints.
 
 A fillet's history holds them as "flow": [start, interior, end, range start, range end]. A history without that key is from before
-they were built (v0.443.0): its ends stay as they were."""
+they were built (v0.443.0): its ends stay as they were. With "rule": "ALIAS2027" (since 2026-12-27) Auto ends like Default where one
+surface runs on by more than three chords of the section beyond the end of the other; without it the fillet goes on to its end."""
 from bpy.props import BoolProperty, EnumProperty, FloatProperty
 
 ENDS = [
-    ("AUTO", "Auto", "Edge Align, or Extend where that would be too oblique (Alias default)"),
+    ("AUTO", "Auto", "Edge Align; Extend where that would be too oblique; Default where one side runs on far beyond the other (Alias default)"),
     ("DEFAULT", "Default", "Square to the fillet, where the first of the two sides ends"),
     ("EXTEND", "Extend", "Square to the fillet, where the last of the two sides ends"),
     ("CONNECT", "Connect Ends", "From the end of one side to the end of the other, in a plane"),
@@ -34,6 +35,10 @@ class FlowOptions:
     def flow_spec(self):
         on = self.modify_range
         return [self.flow_start, self.flow_interior, self.flow_end, self.range_start if on else 0.0, self.range_end if on else 1.0]
+
+    def flow_keys(self):
+        """The history's keys."""
+        return {"flow": self.flow_spec(), "rule": "ALIAS2027"}
 
     def draw_flow(self, layout, interior=True):
         box = layout.box()
@@ -63,6 +68,8 @@ def from_spec(spec):
 def for_core(spec):
     """The core's flow argument, or None (a history from before). A variable radius starts where the surface does."""
     f = spec.get("flow")
+    if f and spec.get("rule") == "ALIAS2027":
+        f = ["AUTO_NEAR" if x == "AUTO" else x for x in f[:3]] + list(f[3:])
     return (f[0], f[1], f[2], float(f[3]), float(f[4]), bool(spec.get("end_radius"))) if f else None
 
 

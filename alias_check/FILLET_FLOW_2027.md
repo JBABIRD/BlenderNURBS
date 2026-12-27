@@ -25,6 +25,32 @@ Where a surface ends at its contact line: y_w (wall), y_f (floor).
   20.76, c 17.32; 120 degrees: 11.99, c 10); floor slope -0.6 / -0.45 / -0.3: 14.145, -0.15: 15.473, 0.15: 18.473, 0.45: 21.473, 0.6: 22.973; both 0.3: 22.971;
   0.3 and -0.3: 16.969.
 
+### One surface runs on far beyond the end of the other (2026-12-27; fillet_pole_2027.json)
+With Auto the fillet does not follow the longer surface however far: where it runs on by **more than three chords** of the section it ends as with Default,
+square at the last station where BOTH surfaces are there. Up to three chords: Edge Align or Extend by the limits above.
+- Measured on flat plates by halving, radius 3, 6 and 12 mm, corners of 60, 90 and 120 degrees, floor edges square and with slopes of +-0.5, 0.3 on both: Alias changes
+  between 2.994 and 3.003 chords. It is the plain gap between the ends at the contacts that counts, not the one at the corner. The same with the floor longer than the wall
+  (2.95: runs on, 3.05: ends).
+- Curved inputs (a quarter dome, bent and twisted plates against a flat wall): the wall's length at which Alias changes agrees with "three chords along the longer of the
+  two contact lines, chord taken where the first surface ends". Not used to find the limit: bent plate 24.67 .. 24.77 mm in Alias, 24.69 .. 24.84 in Surfcore; z = 0.3 (x - 30) - 0.002 y^2:
+  28.77 .. 28.87 and 28.75 .. 28.91; z = 0.3 y: 26.04 .. 26.13 and 26.09 .. 26.25; dome, radius 6: 22.03 .. 22.13 and 22.34 .. 22.50 (1.5 % off: Surfcore carries the dome on differently, see below).
+- Trimmed inputs the same (radius 10, three chords 42.4 mm): floor trimmed at y 230, wall to 270: runs on to 270; to 275 and 300: ends at 230 (Extend: 275, 300). Floor trimmed
+  at 150, wall to 100: ends at 100 up to radius 11.7 (gap 3.02 chords), runs to 150 from 11.9 (2.97). (These six were read after Alias had put up its "software error" box in the
+  background, see notes/al6_catalogue.md; the numbers fit the limit found before, but take them again when Alias has been restarted.)
+- Surfcore ran on to the end of the longer surface until 2026-12-27 (150 mm past the edge of the dome). Histories with "rule": "ALIAS2027" follow Alias; older ones keep their shape.
+
+### How Extend goes on past a surface's end (not built)
+Alias does not carry the input surfaces on. It carries on the fillet itself, from the last station where both surfaces are there: with t the length along the line of ball centres, each CV
+of the section moves as P(t) = P0 + P1 t + P2 t^2 / 2, where P1 is the CV's own derivative at that station and P2 is the same for the whole section (in the wall's plane; across it it falls to 0 at the wall's contact).
+Seven lengths (4 .. 150 mm) beyond the dome fit this within 0.000004 mm, ten bent and twisted plates within 0.000004 mm.
+- Plates bent only along the fillet (radius of bend R, ball radius r): P2 is the mean of the second derivatives of the two contact lines. Exact on all of them (to 0.00004e-3 per mm).
+- Twisted plates and the dome: near that mean, not equal to it. Dome: P2 = (0, -0.000356, -0.006370) per mm; mean of the contacts, taken square to the line of centres: (0, -0.000324, -0.006252).
+  What Alias takes there was not found, so nothing was changed. Third derivatives of the inputs play no part.
+- Surfcore carries the input surfaces on by their own polynomials. Differences with Extend: flat plates and plates straight along the fillet 0.000 mm; dome, wall 4 / 8 / 12 / 20 mm longer (Auto still extends there): largest
+  0.03 / 0.10 / 0.13 / 0.43 mm; bent and twisted plates 20 mm longer: 0.10 and 0.59 mm. With Extend chosen by hand far past the end it grows: 15 mm at the dome's lower edge (wall 60 mm longer), 7 mm on a bent and 52 mm on a
+  twisted plate (up to 400 mm longer; Alias itself stopped early on the twisted one).
+- Not measured: a curved surface as the longer one.
+
 ## Interior (several surfaces in a set; one fillet surface per stretch between joints)
 Joints where a surface ends inside the run; on the other side either nothing happens there, or a joint of its own.
 - **Default, Extend, Free**: at every joint a square section at the joint's contact. (Joints of both sides 6 mm apart: two sections, three surfaces.)

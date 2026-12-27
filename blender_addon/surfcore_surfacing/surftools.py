@@ -496,6 +496,18 @@ def square_continuity(sc, S0, curves, spec):
     from . import squarerule
     if want and squarerule.covers(S0, spec, {k: spec.get(SQUARE_BOUNDS[k]) for k in want}):      # (Implied Tangent: as before)
         both = _square_pair(sc, S0, curves)
+        levels = {sides[k]: spec.get(SQUARE_BOUNDS[k]) for k in want}
+        if "G2" in levels.values():
+            S, left = squarerule.curvature(sc, S0, both, {sides[k]: (masters[k], medges[k]) for k in want}, levels, spec)
+            new = int(spec.get("max_new_spans", squarerule.MAX_NEW))
+            how = f"in {new} new spans" if new else "with these spans"
+            for k in want:
+                ang, rel = left[sides[k]]
+                if ang > SQUARE_G1_TOL:
+                    notes.append(f"boundary {k + 1}: {want[k]} not reached {how} ({ang:.3g} deg)")
+                elif rel > squarerule.CTOL:
+                    notes.append(f"boundary {k + 1}: G2 not reached {how} (curvature {100.0 * rel:.3g} %)")
+            return S, notes
         off = spec.get("colinear_off") or ()
         S, left = squarerule.tangent(sc, S0, both, {sides[k]: (masters[k], medges[k]) for k in want}, spec,
                                      [sides[k] for k in want if SQUARE_BOUNDS[k] not in off and not spec.get("explicit")])
@@ -5744,6 +5756,8 @@ class SURFCORE_OT_square(_CurveTool, bpy.types.Operator):
                     "surfaces": sorted({n[0] for n in neighbours.values()}), "neighbours": neighbours,
                     "min_degree": self.min_degree}
         spec["rule"] = "ALIAS2027"                  # older specs (no key): surftools.square_blend and square_continuity
+        if any(getattr(self, key) == "G2" for key in SQUARE_BOUNDS):
+            spec["rule_g2"] = "ALIAS2027"           # (without it: Surfcore's own construction for G2)
         for key in SQUARE_BOUNDS:
             if getattr(self, key) != "G0":
                 spec[key] = getattr(self, key)
@@ -7527,7 +7541,7 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
             # plain geometry, not compared with Alias). The other options as with a constant radius: Center Radius,
             # Explicit Control and Crown (Construction Type Radius), the widths of Arc (Chord) and Build Theoretical.
             vs = self.variable_section
-            extra = {"end_radius": self.end_radius, "mids": self._mids(context), "flow": self.flow_spec()}
+            extra = {"end_radius": self.end_radius, "mids": self._mids(context), **self.flow_keys()}
             ex = self.explicit_control and self.construction == "RADIUS"
             sec = self._section(vs) if ex else self._section(vs).split(":V")[0]
             if self.construction == "BUILD_THEO":
@@ -7558,7 +7572,7 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
             extra = {"width": self.chordal_type} if self.construction == "ARC_CHORD" else {"theoretical": self.chordal_type}
             if self.use_min_radius and self.section in FORM_SECTIONS and self.construction == "ARC_CHORD":
                 extra["min_radius"] = self.min_radius
-            extra["flow"] = self.flow_spec()
+            extra.update(self.flow_keys())
             return make_fillet(self, context, [A[0], B[0]], self._section(), self.chord_distance, self._shape(), self.flip_a,
                                self.flip_b, trim, extra)
         classic = self.section == "G1_CIRCULAR" or (self.section == "G1_TANGENT" and self.specify == "CENTER")
@@ -7566,14 +7580,14 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
             # the fillet checked in Alias (alias_check/FILLET_2027.md)
             r = self.center_radius if self.section == "G1_TANGENT" else self.radius
             return make_fillet(self, context, [A[0], B[0]], self.section, r, self.form, self.flip_a, self.flip_b, trim,
-                               {"flow": self.flow_spec()})
+                               {**self.flow_keys()})
         center = self.section not in BALL_SECTIONS and self.specify == "CENTER"
         ex = self.explicit_control
         opts = {"section": self._section(), "radius": self.center_radius if center else self.radius, "center": center,
                 "form": self._shape(), "surface_type": self.surface_type,
                 "degree_along": self.u_degree if ex else 5, "degree_across": self._across() if ex else 0,
                 "spans_along": self.spans if ex and self.uniform else 0,
-                "max_spans": self._most() if ex else 24, "flow": self.flow_spec()}
+                "max_spans": self._most() if ex else 24, **self.flow_keys()}
         cr = crown_spec(self) if self.section == "G0_CHAMFER" else None
         if cr:
             opts["crown"] = cr
@@ -7613,7 +7627,7 @@ class SURFCORE_OT_surface_fillet(FlowOptions, _CurveTool, bpy.types.Operator):
                 "surface_type": self.surface_type,
                 "degree_along": self.u_degree if ex else 5, "degree_across": self._across(vs) if ex else 0,
                 "spans_along": self.spans if ex and self.uniform else 0,
-                "max_spans": self._most() if ex else 24, "flow": self.flow_spec(), "radii": radii}
+                "max_spans": self._most() if ex else 24, **self.flow_keys(), "radii": radii}
         if kind:
             opts["kind"] = kind
         if constant:

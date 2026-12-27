@@ -30,6 +30,16 @@ before; with G2, Surfcore's own construction, the isoparms are lined up first an
    boundary is put into the tangent plane as in 3. (Colinear: 7.), and the Coons patch is built between the boundaries as they are then. A boundary at G0 Position keeps
    its CVs: the corner stays out of tangent and takes the new spans, up to Max. New Spans. Numbers: `BOUNDARY_FREE_2027.md`.
 
+10. **G2 Curvature, Blend Type Linear** (2026-12-27, history key `"rule_g2": "ALIAS2027"`): the net has degree 5 both ways, the inner knots of cubic edges three times. The second CV row is as in 3.
+   The third row is moved along the neighbour's normal until the second derivative across has the neighbour's curvature in that direction. Sites: the breaks, 1/5, 2/5 and 4/5 .. of the first
+   and last span, 1/5 beside a triple knot on both sides.
+   - **Beside a Free Boundary** its second and its third CV go, before anything else, where the G2 boundary needs them, and the Coons patch is built between the boundaries as they are then (as in 9.).
+   - **A CV that two boundaries set** is the mean of both (G1 and G2 mixed as well).
+   - **Inside**: as in 5., from the third row: times (1 - i / min(n - 5, 11))^3, i rows further in than the third. Beside a Free Boundary two CV rows stay as in the Coons patch.
+   - **New spans**: while the angle is over 0.1 degrees, the span with the largest angle is halved, then the one with the largest relative curvature difference, over 10 %. At how many places Alias
+     looks at the curvature is not known. Surfcore takes 20 a span: this number was chosen so that 7 of the 8 recordings without Explicit Control get Alias' knots, six of which need no new
+     span at all; it is a stand-in, not a rule. SQ6 19 gets five spans more than in Alias; with Alias' knots put in, its CVs are Alias' (0.00001).
+
 ## Distance to Alias' CVs (mm)
 
 | case (json) | set, continuity, options | Alias' CVs | Surfcore before | now |
@@ -51,6 +61,11 @@ before; with G2, Surfcore's own construction, the isoparms are lined up first an
 | SQ8 26, SQ8 25 | A, 1 and 2, all G1, 1 Colinear | 8 x 14, 16 x 21 | other CVs | 2 x 0 and 2 x 1 spans fewer than Alias |
 | SQ6 10, 12, 2, 7, 8 | C, all G1, blends 0.3 / 0.6, Cubic, Influence 0.5 / 1.5 | 21 x 21, 22 x 20, 20 x 21, 20 x 22, 20 x 20 | other CVs | one to three spans fewer (below) |
 
+| SQ6 13, 15, SQ7 0, SQ4 28, SQ6 20, SQ4 29 | G2: B 1; A 1; C 1; B 1 and 3; B 1 and 2, blends 0.3 / 0.6; B all | 6 x 6, 11 x 6, 12 x 9, 6 x 6 .. | SQ6 15: 4 x 4 of degree 3; the others not measured | 0.00001 |
+| SQ6 30 | B, 1 and 3 G1, 2 and 4 G2 | 6 x 6 | not measured | 0.00001 |
+| SQ7 13, 18, 14, 15 | A, Explicit degree 5: G2 on 1; 1 (2 x 1 spans); 1 and 2; all | 6 x 6, 7 x 6 | not measured | 0.0001, 0.00002, 0.0001, 0.0001 |
+| SQ6 19 | C, 1 and 3 G2, blends 0.3 / 0.6 | 13 x 9 | not measured | 18 x 9 CVs |
+
 "Before" is Surfcore's construction without the key, with Colinear as in the recording. In SQ7 9 and 10 the second CV row of the Free Boundary opposite an edge with Influence 2 is what differs. With
 Alias' knots put in, SQ6 2, 8, 10, 12 are within 0.007 mm and SQ6 7 within 0.03 mm (trial program, not the add-on).
 
@@ -58,11 +73,10 @@ Alias sometimes puts one more span right at a corner (0.002 to 0.004 of the edge
 
 ## Not solved, or not built
 
-- **G2 Curvature**: degree 5 x 5 (inner breaks three times). Recorded: 14 cases in the json. Found for one boundary without new spans (exact on SQ6 13, SQ7 13 and SQ7 18): sites are the breaks and 1/5, 2/5
-  .. of the first and last span (1/5 and 4/5 of a span between triple knots); the second row as in 3.; the third row is moved along the neighbour's normal until the second derivative across
-  has the neighbour's curvature, after the movements the two end CVs need for that were blended linearly along the edge and laid into the tangent plane. Open: when a span is
-  added (the angle alone does not explain it, a relative curvature limit of 10 % fits SQ6 15 and not SQ6 19 and 20), the corners between two G2 boundaries, and the inside. Surfcore keeps its own construction
-  (Align's core) for a Square with a G2 boundary.
+- **G2 Curvature**: when Alias adds a span for the curvature (10. above). The relative difference has no limit where the curvature across the boundary changes its sign, and there Alias added spans on set A
+  (0.125 and 0.1875 for a sign change at 0.134) and none on set C (at 0.126), nor on B. Tried without success: 2 to 32 places a span, limits of 5, 10 and 20 %, an absolute limit, a floor under the
+  curvature, mean, Gaussian and principal curvatures. The rule for the CVs was found on SQ6 13, SQ7 0, SQ4 29, SQ7 14 and the ends of SQ6 19; SQ6 20, SQ7 15, SQ6 30 and the inside of SQ6 19 (Alias' knots put in) score it.
+  Not recorded, so Surfcore keeps its own construction: G2 with Blend Type Cubic, with Colinear, beside a boundary at G0 Position, Explicit Control below degree 5. Mixed G1 and G2 was only recorded without inner CVs.
 - **Implied Tangent / Curvature**: recorded on set C (SQ7 3, 4, 5), whose edges are not planar; not evaluated. Surfcore needs a planar edge there.
 - **Explicit Control on edges that do not fit the given knots** (SQ7 20): Alias' refitted edges are up to 2.0 mm from the ones by interpolation at the sites; Surfcore's own refit stays.
 - Tangent Angle, Rebuild, Insert at Midpoint off, rational edges, edges of degree over 3, trimmed edges: not compared.

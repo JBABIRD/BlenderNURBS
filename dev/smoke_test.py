@@ -11257,6 +11257,53 @@ def t_align_options():
             bpy.data.objects.remove(o)
 
 
+def t_align_curved_edges():
+    """Align where the slave's edge or the master's is strongly curved (alias_check/align_pole_2027.json, Alias 2027.1): where the edge's points
+    go along the master's edge, G0 to G2 (until 2026-12-27 by the fraction of arc length, 2 to 8 mm along the edge off); a link from before
+    keeps its shape."""
+    before, bad, seen = {o.name for o in bpy.data.objects}, [], {}
+    folder = os.environ.get("SC_TREE") or os.path.join(os.path.expanduser("~"), "Documents", "surfcore")
+    with open(os.path.join(folder, "alias_check", "align_pole_2027.json"), encoding="utf-8") as fh:
+        data = json.load(fh)
+
+    def patch(name):
+        P = [tuple(c * k for c in q) for q in data["surfaces"][name]]
+        n = round(len(P) ** 0.5)
+        kn = [0.0] * n + [1.0] * n
+        ob = root.create_cage("SMOKE_ace_" + name, (n - 1, n - 1, kn, kn, n, n, P, None), [ctx.collection])
+        root.rebuild_display(ob)
+        return ob
+    far = lambda a, b: round(float(np.linalg.norm(np.array(a) - b, axis=1).max()), 4)
+    cvs = lambda o: np.array(root.surface_tuple(o, True)[6]) / k
+    try:
+        for c in data["cases"]:
+            if c["slave"] not in ("sD", "sE", "sF", "sG", "sH"):
+                continue                                    # (both edges curved in one plane: not solved)
+            m, s = patch(c["master"]), patch(c["slave"])
+            pick([s, m])
+            ctx.view_layer.objects.active = m
+            r = bpy.ops.surfcore.align('EXEC_DEFAULT', continuity=c["continuity"], master_edge=c["master_edge"], slave_edge=c["slave_edge"])
+            got = cvs(s)
+            d = seen[c["slave"] + c["continuity"]] = far(got, c["result"])
+            if r != {'FINISHED'} or d > (0.05 if c["continuity"] == "G0" else 0.12):
+                bad.append((c["slave"], c["continuity"], r, d))
+            if c["slave"] == "sF":
+                link = json.loads(s[root.LINK_KEY])
+                if link["opts"].pop("planes", None) is not True:
+                    bad.append("no key in the history")
+                s[root.LINK_KEY] = json.dumps(link)         # as an older version wrote it
+                m.location.z += 10 * k
+                ctx.view_layer.update()
+                root.refresh(m)
+                old = cvs(s)[4] - (0, 0, 10)
+                if abs(old[0] - 240.9682) > 0.01:
+                    bad.append(("a link from before", old.round(4).tolist()))
+    finally:
+        for o in [o for o in bpy.data.objects if o.name not in before]:
+            bpy.data.objects.remove(o)
+    check("Align, curved edges (domes, a bent plate): the slave's CVs as Alias', G0 within 0.05 mm; an older link keeps its shape", not bad, bad or seen)
+
+
 def t_align_face():
     """Align to a trimmed edge and, with Alignment Type Project, onto an untrimmed surface (v0.118.0, Alias' Align:
     masters can be trimmed edges; Project aligns an edge to the interior along a vector and makes a curve on
@@ -40007,11 +40054,12 @@ def t_square_rail_inputs():
         for on in (True, False):
             q = build(bpy.ops.surfcore.square, [], list(zip(names, e)), cont_b1="G2", cont_b2="G2", cont_b3="G2", cont_b4="G2", insert_mid=on)
             F = W(q)
-            c2 = [sc.face_edge_continuity(F, st.edge_along(sc, F, ed.edge_curve(W(bpy.data.objects[x]), y)), W(bpy.data.objects[x]), 60) for x, y in zip(names, e)]
+            es = [(st.edge_along(sc, F, ed.edge_curve(W(bpy.data.objects[x]), y)), W(bpy.data.objects[x]), y) for x, y in zip(names, e)]
+            c2 = [(0.0, sc.face_edge_continuity(F, a, b, 60)[1], _curvature_across(F, a, b, y)) for a, b, y in es]
             kn.append((round(max(x[1] for x in c2), 4), round(max(x[2] for x in c2), 5), [[round(x, 3) for x in sorted(set(y))[1:-1]] for y in F[2:4]],
                        json.loads(q["sc_build"]).get("insert_mid")))
         info["insert"] = kn
-        ok = ok and max(x[0] for x in kn) < 0.1 and max(x[1] for x in kn) < 0.005 and [x[3] for x in kn] == [None, False] and kn[0][2] != kn[1][2]
+        ok = ok and max(x[0] for x in kn) < 0.1 and max(x[1] for x in kn) < 0.01 and [x[3] for x in kn] == [None, False] and kn[0][2] != kn[1][2]
     finally:
         ed.set_picked(ctx.scene, [])
         for o in [o for o in bpy.data.objects if o.name not in names0]:
@@ -42496,10 +42544,36 @@ def t_rail_continuity():
           and b2 is not None and b2[0] in ("G1", "G2"), (r, b2))
 
 
+def _curvature_across(F, fe, M, me, n=61):
+    """Largest difference of the curvatures square to the edge fe of F between F and M (its edge me), as part of the largest curvature of M along it"""
+    ed = sys.modules[globals()["M"] + ".edges"]
+    c, out = ed.edge_curve(F, fe), []
+
+    def across(S, p, t, w):
+        u, v = sc.surface_closest(S, p)[:2]
+        D = sc.surface_derivs(S, u, v, 2)
+        su, sv, uu, uv, vv = (np.array(x, dtype=float) for x in (D[1][0], D[0][1], D[2][0], D[1][1], D[0][2]))
+        nn = np.cross(su, sv)
+        nn /= np.linalg.norm(nn)
+        d = np.cross(nn, t) if w is None else w
+        a, b = np.linalg.lstsq(np.c_[su, sv], d, rcond=None)[0]
+        return nn, d, float(nn @ (a * a * uu + 2 * a * b * uv + b * b * vv))
+    for i in range(n):
+        t = c[1][c[0]] + (c[1][-c[0] - 1] - c[1][c[0]]) * i / (n - 1)
+        p, q = sc.curve_eval(c, float(t), 1)[:2]
+        q = np.array(q, dtype=float) / np.linalg.norm(q)
+        n1, d, k1 = across(M, tuple(p), q, None)
+        n2, _d, k2 = across(F, tuple(p), q, d)
+        out.append((k1, k2 * (1.0 if n1 @ n2 > 0 else -1.0)))
+    A = np.array(out)
+    return float(np.abs(A[:, 0] - A[:, 1]).max() / np.abs(A[:, 0]).max())
+
+
 def t_square_continuity():
-    """Square's boundary continuity (Alias 2027 help: per boundary, G1 / G2 to the surface whose edge it is;
-    not compared in Alias): four pieces of one bumpy surface around a hole, their edges picked (Pick > Edge).
-    G0 leaves kinks, G1 and G2 meet all four within 0.1 deg (G2 also in curvature, a span inserted)."""
+    """Square's boundary continuity (Alias 2027: per boundary, G1 / G2 to the surface whose edge it is;
+    this hole not recorded in Alias): four pieces of one bumpy surface around a hole, their edges picked (Pick > Edge).
+    G0 leaves kinks, G1 and G2 meet all four within 0.1 deg (G2 also in curvature: the difference against the largest curvature of the
+    neighbour along the edge, as the relative one has no limit where the curvature changes its sign)."""
     ed = sys.modules[M + ".edges"]
     rng = np.random.default_rng(4)
     kn = [0, 0, 0, 0, 1, 2, 3, 4, 5, 6, 6, 6, 6]
@@ -42535,15 +42609,17 @@ def t_square_continuity():
         out = []
         for n, e in zip(names, edges):
             Sm = st.surface_world(n)
-            out.append(sc.face_edge_continuity(F, st.edge_along(sc, F, ed.edge_curve(Sm, e)), Sm, 60))
+            fe = st.edge_along(sc, F, ed.edge_curve(Sm, e))
+            q = sc.face_edge_continuity(F, fe, Sm, 60)
+            out.append((q[0], q[1], _curvature_across(F, fe, Sm, e)))
         res[lv] = (max(o[1] for o in out), max(o[2] for o in out), max(o[0] for o in out), F[4], F[5],
                    json.loads(new[0]["sc_build"]).get("cont_b1"), new[0].get("sc_report", ""))
     ok = all(len(v) == 7 for v in res.values())
     if ok:
         g0, g1, g2 = res["G0"], res["G1"], res["G2"]
-        ok = (g0[0] > 1.0 and max(g1[0], g2[0]) <= 0.1 and g2[1] <= 0.005 and max(g0[2], g1[2], g2[2]) < 0.001 * k
+        ok = (g0[0] > 1.0 and max(g1[0], g2[0]) <= 0.1 and g2[1] <= 0.01 and g1[1] > 0.05 and max(g0[2], g1[2], g2[2]) < 0.001 * k
               and g1[5] == "G1" and not g1[6] and not g2[6])
-    check("Square continuity: four surface edges, G0 kinks (6 deg), G1 and G2 within 0.1 deg (G2 curvature 0.5%)",
+    check("Square continuity: four surface edges, G0 kinks (6 deg), G1 and G2 within 0.1 deg (G2 curvature 1 % of the largest)",
           ok, {kk: tuple(round(x, 4) if isinstance(x, float) else x for x in v) for kk, v in res.items()})
     # Colinear off (Alias' Colinear Options; Surfcore's default on): the same hole with G1 / G2, the isoparms left free
     off = {}
@@ -42556,8 +42632,8 @@ def t_square_continuity():
             off[lv] = (r, len(new))
             continue
         F = st.surface_world(new[0].name)
-        out = [sc.face_edge_continuity(F, st.edge_along(sc, F, ed.edge_curve(st.surface_world(n), e)), st.surface_world(n), 60)
-               for n, e in zip(names, edges)]
+        out = [(*sc.face_edge_continuity(F, st.edge_along(sc, F, ed.edge_curve(st.surface_world(n), e)), st.surface_world(n), 60)[:2],
+                _curvature_across(F, st.edge_along(sc, F, ed.edge_curve(st.surface_world(n), e)), st.surface_world(n), e)) for n, e in zip(names, edges)]
         off[lv] = (round(max(o[1] for o in out), 4), round(max(o[2] for o in out), 4), F[4], F[5],
                    json.loads(new[0]["sc_build"]).get("colinear_off"))
     ok = all(len(v) == 5 for v in off.values())
@@ -42915,6 +42991,31 @@ def t_square_2027():
     was = {c["name"]: w[0] if w and w[0] is not None else w and w[1] for c, _n, _d, _o, w in res}
     check("Square: a history from before the rule keeps its own construction (G1: other CVs than Alias')",
           all(isinstance(was[n], tuple) or was[n] > 0.05 for n in ("SQ3 18", "SQ3 19", "SQ3 23", "SQ7 19")), was)
+
+
+def t_square_g2_2027():
+    """Square with G2 Curvature as recorded in Alias 2027.1 (alias_check/SQUARE_2027.md): every CV of 11 surfaces of degree 5 (one, two, all boundaries, mixed
+    with G1, Boundary Blend, Explicit Control; the Free Boundary beside a G2 one moves); the twelfth has other spans; a history without the key
+    "rule_g2" keeps Surfcore's own construction."""
+    limit = {n: 1e-3 for n in ("SQ6 13", "SQ6 15", "SQ7 0", "SQ4 28", "SQ6 20", "SQ4 29", "SQ7 13", "SQ7 18", "SQ7 14", "SQ7 15", "SQ6 30")}
+    res = square_alias_cases([*limit, "SQ6 19"])
+    off = {c["name"]: (c["set"], c["continuity"], None if d is None else round(d, 5)) for c, _n, d, _o, _w in res}
+    check("Square, G2 Curvature, Alias 2027.1: every CV of 11 recorded surfaces",
+          len(res) == 12 and all(d is not None and d < limit[c["name"]] for c, _n, d, _o, _w in res if c["name"] in limit), off)
+    old = {}
+    for c, _n, _d, o, _w in res:
+        if o is None or c["name"] != "SQ6 15":
+            continue
+        spec = json.loads(o["sc_build"])
+        key, S = spec.pop("rule_g2", None), st.surface_world(o.name)
+        O = st._compute(spec)[0]
+        far = max(sc.surface_closest(S, tuple(p))[2] for p in sc.surface_eval(O, [(O[2][0] + (O[2][-1] - O[2][0]) * i / 8, O[3][0] + (O[3][-1] - O[3][0]) * j / 8)
+                                                                                 for i in range(9) for j in range(9)])[0]) / k
+        old[c["name"]] = key, round(far, 4), O[4:6]
+    check("Square, G2: a history from before keeps its own construction", len(old) == 1 and old["SQ6 15"][0] == "ALIAS2027"
+          and old["SQ6 15"][1] > 0.01 and old["SQ6 15"][2] == (4, 4), old)
+    r19 = next((n, o.get("sc_report", "")) for c, n, _d, o, _w in res if c["name"] == "SQ6 19")
+    check("Square, G2 on two bent boundaries: no note that it is not reached", "not reached" not in r19[1], r19)
 
 
 def t_implied_tangent():
@@ -44562,8 +44663,8 @@ def t_rebuild_curvature_alias():
 
 def t_fillet_trimmed_input():
     """Surface Fillet with trimmed inputs: the fillet runs as far as either input's trimmed region reaches (Alias
-    2027.1, alias_check/BALL_CORNER_2027.md; floor trimmed to y 0 .. 150 of 300, wall to y 0 .. 100: the fillet runs
-    y 0 .. 150, not to the natural edge); history keeps it."""
+    2027.1, alias_check/BALL_CORNER_2027.md), at most three chords of its section (FILLET_FLOW_2027.md): floor trimmed to y 0 .. 150
+    of 300, wall to y 0 .. 100: radius 12 runs y 0 .. 150, radius 10 ends at 100, as Alias; history keeps it."""
     def plane(name, pts):
         S = (1, 1, [0, 0, 1, 1], [0, 0, 1, 1], 2, 2, [tuple(c * k for c in q) for q in pts], None)
         ob = root.create_cage(name, S, [ctx.collection])
@@ -44576,7 +44677,7 @@ def t_fillet_trimmed_input():
     wall["sc_trim"] = json.dumps({"loops": [[[0, 0], [1, 0], [1, 1 / 3], [0, 1 / 3]]]})
     root.rebuild_display(wall)
     pick([floor, wall])
-    r, new = _new_surface(bpy.ops.surfcore.surface_fillet, radius=10 * k)
+    r, new = _new_surface(bpy.ops.surfcore.surface_fillet, section="G1_CIRCULAR", specify="RADIUS", radius=12 * k)
 
     def yrange(o):
         P = np.array(sc.surface_eval(st.surface_world(o.name), [(u, v) for u in np.linspace(0, 1, 21)
@@ -44592,6 +44693,17 @@ def t_fillet_trimmed_input():
         st.update_builds_using(wall.name)
         y2 = yrange(new[0])
         check("Surface Fillet history on a trimmed floor: still ends at the trim", abs(y2[1] - 9850) < 0.01, y2)
+        for o in new:
+            root.hide_object(o)
+    for o in (floor, wall):                         # (the fillet above trimmed them)
+        loops = [[[0, 0], [1, 0], [1, 0.5], [0, 0.5]]] if o is floor else [[[0, 0], [1, 0], [1, 1 / 3], [0, 1 / 3]]]
+        o["sc_trim"] = json.dumps({"loops": loops})
+        root.rebuild_display(o)
+    pick([floor, wall])
+    r, new = _new_surface(bpy.ops.surfcore.surface_fillet, section="G1_CIRCULAR", specify="RADIUS", radius=10 * k)
+    y = yrange(new[0]) if new else None
+    check("Surface Fillet on trimmed inputs, radius 10: the floor runs on more than three chords, the fillet ends with the wall (y 9800)",
+          r == {'FINISHED'} and len(new) == 1 and abs(y[0] - 9700) < 0.01 and abs(y[1] - 9800) < 0.01, y)
 
 
 def t_fillet_uneven_wall():
@@ -45034,8 +45146,8 @@ def t_fillet_sets():
           "surfaces, degree 3 along x 6 across", ok, f"{r} {len(new)}")
     clear(new + [f1, f2, w1, w2])
 
-    # trimmed input (v0.103.0): floor 2 trimmed to y 120..230; the walls go on to 300, more than Auto's limit: the end is square there
-    # (Alias' Extend, alias_check/FILLET_FLOW_2027.md), with Edge Align it runs from the floor's trim to the walls' end
+    # trimmed input (v0.103.0): floor 2 trimmed to y 120..230; the walls go on to 300, more than three chords: Auto ends square at the
+    # floor's trim (as Alias, alias_check/FILLET_FLOW_2027.md), Extend at the walls' end, with Edge Align it runs from the one to the other
     f1, f2, w1, w2 = inputs()
     f2["sc_trim"] = json.dumps({"loops": [[[0, 0], [1, 0], [1, 110 / 180], [0, 110 / 180]]]})
     root.rebuild_display(f2)
@@ -45050,7 +45162,15 @@ def t_fillet_sets():
             ys += [float(p[1]) for p in P if abs(p[2]) < 1e-3]
         return (round(min(ys), 3), round(max(ys), 3)) if ys else None
     yc = floor_contact_y() if r == {'FINISHED'} else None
-    check("Surface Fillet sets, a floor trimmed 70 mm before the walls' end: Auto ends at the walls' end",
+    check("Surface Fillet sets, a floor trimmed 70 mm before the walls' end: Auto ends at the trim",
+          yc is not None and abs(yc[0]) < 0.01 and abs(yc[1] - 230) < 0.01, yc)
+    clear(new + [f1, f2, w1, w2])
+    f1, f2, w1, w2 = inputs()
+    f2["sc_trim"] = json.dumps({"loops": [[[0, 0], [1, 0], [1, 110 / 180], [0, 110 / 180]]]})
+    root.rebuild_display(f2)
+    r, new = run_fillet([f1, f2], [w1, w2], section="G1_CIRCULAR", radius=10 * k, flow_start="EXTEND", flow_end="EXTEND")
+    yc = floor_contact_y() if r == {'FINISHED'} else None
+    check("Surface Fillet sets, a floor trimmed 70 mm before the walls' end: Extend ends at the walls' end",
           yc is not None and abs(yc[0]) < 0.01 and abs(yc[1] - 300) < 0.01, yc)
     clear(new + [f1, f2, w1, w2])
     f1, f2, w1, w2 = inputs()
@@ -49962,6 +50082,75 @@ def t_fillet_dome_tip():
         for o in [o for o in bpy.data.objects if o.name not in before]:
             bpy.data.objects.remove(o)
     check("Surface Fillet beside, near and over the tip of a quarter dome, whole and cut off: on its surfaces, within 0.12 degrees", not bad, bad or seen)
+
+
+def t_fillet_auto_stops():
+    """Surface Fillet's Flow Control Auto where one surface runs on far beyond the end of the other (alias_check/FILLET_FLOW_2027.md): beyond three
+    chords of the section it ends where the first surface ends, as Alias 2027.1 (until 2026-12-27 it ran on to the end of the longer one, 150 mm past
+    a dome's edge); from both sides, with one surface or two on a side, against Alias' own fillets of a quarter dome and of twisted plates, and a
+    history from before keeps its shape."""
+    floor, wall, fillet, net, _area = _flow_parts()
+    flat = lambda y: (y, 0.0)
+    before, bad, worst = {o.name for o in bpy.data.objects}, [], 0.0
+    chord = 10 * math.sqrt(2)
+    folder = os.environ.get("SC_TREE") or os.path.join(os.path.expanduser("~"), "Documents", "surfcore")
+    with open(os.path.join(folder, "alias_check", "fillet_pole_2027.json"), encoding="utf-8") as fh:
+        data = json.load(fh)
+    end = lambda o: float(net(o)[:, -1, 1].max())
+    try:
+        for n, far in ((2.98, True), (3.02, False), (12.0, False)):
+            for longer in ("wall", "floor"):
+                y = 100 + n * chord
+                w, f = wall(flat(0), flat(y if longer == "wall" else 100)), floor(flat(0), flat(y if longer == "floor" else 100))
+                new = fillet([w], [f])
+                got, want = end(new[-1]) if new else 0.0, y if far else 100.0
+                if abs(got - want) > 0.01:
+                    bad.append((longer, n, round(got, 3), round(want, 3)))
+                if n == 12.0 and new:                      # the same history as an older version wrote it
+                    spec = json.loads(new[0]["sc_build"])
+                    if spec.pop("rule", None) != "ALIAS2027":
+                        bad.append((longer, "no rule in the history"))
+                    new[0]["sc_build"] = json.dumps(spec)
+                    st.update_builds_using([w.name], force=True)
+                    if abs(end(new[0]) - y) > 0.01:
+                        bad.append((longer, "a history from before", round(end(new[0]), 3), round(y, 3)))
+        # two floors on a side
+        w = wall(flat(0), flat(100 + 12 * chord))
+        new = fillet([w], [floor(flat(0), flat(40)), floor(flat(40), flat(100))])
+        if len(new) != 2 or abs(end(new[-1]) - 100) > 0.01:
+            bad.append(("two floors", len(new), round(end(new[-1]), 3) if new else None))
+
+        def shape(name):
+            d = data["inputs"][name]
+            du, dv = d["degree"]
+            ob = root.create_cage("SMOKE_stop_" + name, (du, dv, [0.0] * (du + 1) + [1.0] * (du + 1), [0.0] * (dv + 1) + [1.0] * (dv + 1), du + 1, dv + 1,
+                                                        [tuple(c * k for c in p) for p in d["cvs"]], d.get("weights")), [ctx.collection])
+            root.rebuild_display(ob)
+            return ob
+        for case in data["fillets"]:
+            if case["flow"] != "Auto" or (case["a"], case["b"]) not in (("dome", "wl40"), ("dome", "wl150"), ("pc", "v400"), ("pt", "v400")):
+                continue
+            q = case["surface"]
+            A = (*q["degree"], q["knots_u"], q["knots_v"], len(q["knots_u"]) - q["degree"][0] - 1, len(q["knots_v"]) - q["degree"][1] - 1, [tuple(c * k for c in p) for p in q["cvs"]], None)
+            uv = [(A[2][0] + (A[2][-1] - A[2][0]) * i / 12, A[3][0] + (A[3][-1] - A[3][0]) * j / 40) for i in range(13) for j in range(41)]
+            if len(q["cvs"]) != A[4] * A[5]:
+                bad.append((case["a"], case["b"], "the data's knots"))
+                continue
+            P, a, b, best = sc.surface_eval(A, uv)[0], shape(case["a"]), shape(case["b"]), 1e9
+            for fa in (False, True):
+                for fb in (False, True):
+                    for o in fillet([a], [b], radius=case["radius"] * k, flip_a=fa, flip_b=fb):
+                        F = st.surface_world(o.name)
+                        Q = sc.surface_eval(F, [(F[2][0] + (F[2][-1] - F[2][0]) * i / 12, F[3][0] + (F[3][-1] - F[3][0]) * j / 40) for i in range(13) for j in range(41)])[0]
+                        best = min(best, max(max(sc.surface_closest(X, tuple(p))[2] for p in R) / k for X, R in ((F, P), (A, Q))))
+            worst = max(worst, best)
+            if best > 0.03:
+                bad.append((case["a"], case["b"], round(best, 4)))
+    finally:
+        for o in [o for o in bpy.data.objects if o.name not in before]:
+            bpy.data.objects.remove(o)
+    check("Surface Fillet, Flow Control Auto: ends at the first surface's end beyond three chords, as Alias (dome, twisted plates); older histories keep theirs",
+          not bad, bad or f"up to {worst:.4f} mm from Alias' fillets")
 
 
 def t_draft_edge_2027():
@@ -57354,6 +57543,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Square blend", t_square_blend),
     ("Square explicit", t_square_explicit),
     ("Square, Alias 2027.1", t_square_2027),
+    ("Square G2, Alias 2027.1", t_square_g2_2027),
     ("Square rail inputs", t_square_rail_inputs),
     ("Implied tangent", t_implied_tangent),
     ("Ball corner curvature", t_ball_corner_curvature),
@@ -57385,6 +57575,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Inside fast", t_inside_fast),
     ("Align face", t_align_face),
     ("Align options", t_align_options),
+    ("Align of curved edges", t_align_curved_edges),
     ("Curvature eval", t_curvature_eval),
     ("Curvature eval poles", t_curvature_eval_poles),
     ("Draft eval", t_draft_eval),
@@ -57527,6 +57718,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Freeform Blend and NURBS to Mesh of domes", t_blend_mesh_dome),
     ("Tools beside a cap's tip", t_cap_tip),
     ("Fillet at a dome's tip", t_fillet_dome_tip),
+    ("Fillet: Auto stops", t_fillet_auto_stops),
     ("Draft from surface edges, Alias 2027.1", t_draft_edge_2027),
     ("Curve Planarize, Alias 2027.1", t_curve_planarize_2027),
     ("Curve Slice Alias", t_curve_slice_alias),
