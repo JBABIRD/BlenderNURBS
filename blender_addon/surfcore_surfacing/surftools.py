@@ -343,6 +343,12 @@ def _greville01(kn, p, n):
     return (g - kn[p]) / max(kn[-p - 1] - kn[p], 1e-300)
 
 
+def _square_pair(sc, S, curves):
+    """Boundary 1 and the first of the two boundaries beside it (2 when they are picked round the hole) as edges of S"""
+    es = [edge_along(sc, S, c) for c in curves]
+    return es[0], next((e for e in es[1:] if e[0] != es[0][0]), "U0" if es[0][0] == "V" else "V0")
+
+
 def square_blend(sc, S, curves, spec, masters):
     """Square's Blend Type (Alias 2027 help): the interior CVs from the four boundaries by a Coons patch
     (the Boolean sum of the lofts between opposite boundaries) on the Greville points. Linear: straight
@@ -351,8 +357,12 @@ def square_blend(sc, S, curves, spec, masters):
     boundary, with the chord across as length (free boundaries: the chord, so Cubic = Linear there). The
     1-3 / 2-4 Boundary Blend values move the point of equal influence of opposite boundaries (0.5: the
     middle); the 1-3 / 2-4 Influence values (Cubic only) weight the loft between those boundaries (2-4 at 0:
-    the surface blends between 1 and 3). The boundary CVs are kept. Not compared in Alias."""
+    the surface blends between 1 and 3). The boundary CVs are kept. With "rule": "ALIAS2027" the patch comes blended (squarerule.coons)
+    and only a Cubic with other continuities than G1 is built here."""
     cubic = spec.get("blend_type", "LINEAR") == "CUBIC"
+    from .squarerule import covers
+    if covers(S, spec, {}) and not (cubic and masters):
+        return S
     b13, b24 = spec.get("blend_13", 0.5), spec.get("blend_24", 0.5)
     i13, i24 = (spec.get("influence_13", 1.0), spec.get("influence_24", 1.0)) if cubic else (1.0, 1.0)
     if b13 == 0.5 and b24 == 0.5 and i13 == 1.0 and i24 == 1.0 and not (cubic and masters):
@@ -483,13 +493,54 @@ def square_continuity(sc, S0, curves, spec):
         except ValueError as e:
             notes.append(f"boundary {k + 1}: Implied Tangent: {e}")
             del want[k]
+    from . import squarerule
+    if want and squarerule.covers(S0, spec, {k: spec.get(SQUARE_BOUNDS[k]) for k in want}):      # (Implied Tangent: as before)
+        both = _square_pair(sc, S0, curves)
+        off = spec.get("colinear_off") or ()
+        S, left = squarerule.tangent(sc, S0, both, {sides[k]: (masters[k], medges[k]) for k in want}, spec,
+                                     [sides[k] for k in want if SQUARE_BOUNDS[k] not in off and not spec.get("explicit")])
+        new = int(spec.get("max_new_spans", squarerule.MAX_NEW))
+        for k in want:
+            if left[sides[k]] > SQUARE_G1_TOL:
+                notes.append(f"boundary {k + 1}: G1 not reached " + (f"in {new} new spans" if new else "with these spans") + f" ({left[sides[k]]:.3g} deg)" + _held_beside(sc, S0, curves, spec, sides[k], masters[k], medges[k]))
+        return S, notes
     S0 = square_blend(sc, S0, curves, spec, {k: (masters[k], medges[k]) for k in want if want[k] != "ANGLE"})
     held = [edge_along(sc, S0, curves[k]) for k, key in enumerate(SQUARE_BOUNDS) if spec.get(key) == "POSITION" and k < len(curves)]
     if not want:
         return S0, notes
-    S, more = meet(sc, S0, want, sides, masters, medges, spec, {k: nb[str(k)] for k in want if str(k) in nb},
-                   dict(enumerate(SQUARE_BOUNDS)), {k: f"boundary {k + 1}" for k in want}, held)
+    reach = lambda sp: meet(sc, S0, want, sides, masters, medges, sp, {k: nb[str(k)] for k in want if str(k) in nb},
+                            dict(enumerate(SQUARE_BOUNDS)), {k: f"boundary {k + 1}" for k in want}, held)
+    if spec.get("rule") == "ALIAS2027" and "G2" in want.values() and spec.get("colinear_off"):
+        # Colinear off leaves the isoparms free, it does not forbid them to line up: with G2 that way comes first, it reaches the curvature with few
+        # spans; the free way can miss it between the places looked at
+        S, more = reach({a: b for a, b in spec.items() if a != "colinear_off"})
+        if any("not reached" in x for x in more):
+            S2, more2 = reach(spec)
+            if sum("not reached" in x for x in more2) < sum("not reached" in x for x in more):
+                S, more = S2, more2
+    else:
+        S, more = reach(spec)
     return S, notes + more
+
+
+def _held_beside(sc, S, curves, spec, se, M, me):
+    """What a note adds when a boundary at G0 Position beside the edge `se` of S does not start in the tangent plane of its neighbour M there."""
+    from .edges import edge_curve
+    out = []
+    for k, key in enumerate(SQUARE_BOUNDS[:len(curves)]):
+        e = edge_along(sc, S, curves[k])
+        if spec.get(key) != "POSITION" or e[0] == se[0]:
+            continue
+        c = edge_curve(S, e)                        # (its end at the edge se)
+        t = c[1][c[0]] if se[1] == "0" else c[1][-c[0] - 1]
+        p, d = (np.array(x, dtype=float) for x in sc.curve_eval(c, float(t), 1)[:2])
+        u, v = sc.surface_closest(M, tuple(map(float, p)))[:2]
+        D = np.array(sc.surface_derivs(M, u, v, 1), dtype=float)
+        n = np.cross(D[1][0], D[0][1])
+        off = np.degrees(np.arcsin(min(1.0, abs(float(n @ d)) / max(float(np.linalg.norm(n) * np.linalg.norm(d)), 1e-300))))
+        if off > SQUARE_G1_TOL:
+            out.append(f"boundary {k + 1} is kept in position and starts {off:.3g} deg out of the tangent plane there")
+    return "".join("; " + x for x in out)
 
 
 def held_row(S, se, crv):
@@ -716,7 +767,7 @@ def draft_alias(sc, crv, pull, angle, length, side, ang_tol=DRAFT_ANGLE_TOL, max
         X, off, way = away
         for e in ("U0", "U1", "V0", "V1"):
             try:
-                X = sc.surface_extend(X, e, 4.0 * abs(length))
+                X = sc.surface_extend(X, e, 4.0 * abs(length), True)
             except ValueError:
                 pass
 
@@ -2086,7 +2137,8 @@ def _compute(spec):
         return fillet_flange_build(sc, curves, surfs, spec)
     if tool == "PANELGAP":
         from .panelgap import panel_gap
-        uv, _pts = sc.project_curve(curves[0], surfs[0], None, 200)
+        from .surfedit import line_uv
+        uv = line_uv(spec, curves[0], surfs[0])
         pieces, cuts, _worst = panel_gap(sc, surfs[0], uv, spec["gap"], spec["center_radius"], spec["form"], spec["length"],
                                          spec.get("down", 1.0), center=spec.get("center", False),
                                          flip_gap=spec.get("flip_gap", False), closeout=spec.get("closeout", False),
@@ -2101,7 +2153,8 @@ def _compute(spec):
         return pieces[spec["piece"]][1], "", None, contacts
     if tool == "SYMFILLETLINE":
         from .symfillet import symmetric_fillet_line
-        uv, _pts = sc.project_curve(curves[0], surfs[0], None, 200)
+        from .surfedit import line_uv
+        uv = line_uv(spec, curves[0], surfs[0])
         F, uvb, uva, (r0, r1) = symmetric_fillet_line(sc, surfs[0], uv, surfs[1], spec.get("section", "G2_CURVATURE"),
                                                        spec.get("form", 0.5), spec.get("flip", False),
                                                        curvature=spec.get("curvature", "BOTH"),
@@ -2199,10 +2252,17 @@ def _compute(spec):
             from .surfopts import rebuild_inputs
             curves = rebuild_inputs(sc, curves, spec["rebuild"], onotes)
         s, gap = sc.surface_square(curves, spec.get("min_degree", 3))
+        from . import squarerule
+        blended = squarerule.covers(s, spec, {})
+        if blended:
+            s = squarerule.coons(s, _square_pair(sc, s, curves), spec.get("blend_13", 0.5), spec.get("blend_24", 0.5))
         if spec.get("explicit"):                # Alias' Explicit Control: U (along boundary 1) / V degree, spans
             ex = spec["explicit"]
-            s = snap_knots(explicit_rebuild(sc, s, along_dir(sc, s, curves[0]), ex["deg_u"], ex["deg_v"],
-                                            ex["spans_u"], ex["spans_v"]))
+            exact = None
+            if blended:
+                exact = squarerule.explicit(s, edge_along(sc, s, curves[0]), ex["deg_u"], ex["deg_v"], ex["spans_u"], ex["spans_v"])
+            s = exact or snap_knots(explicit_rebuild(sc, s, along_dir(sc, s, curves[0]), ex["deg_u"], ex["deg_v"],
+                                                     ex["spans_u"], ex["spans_v"]))
             spec = {**spec, "max_new_spans": 0}  # Alias: the Continuity Options only without Explicit Control
         s, notes = square_continuity(sc, s, curves, spec)
         notes = onotes + notes
@@ -4358,6 +4418,8 @@ def retrim_stamp():
     for o in bpy.data.objects:
         if BUILD_KEY in o and '"retrim_at"' in o[BUILD_KEY]:
             last = max(last, json.loads(o[BUILD_KEY]).get("retrim_at") or 0)
+        if "sc_trim_history" in o:                # (Trim Surface: trimorder.py)
+            last = max(last, json.loads(o["sc_trim_history"]).get("at") or 0)
     return last + 1
 
 
@@ -4373,7 +4435,15 @@ def record_retrim(fillet_ob, inputs, at=None):
 def retrim_inputs(fillet_ob, retrim, contacts):
     """History of a fillet with trimmed inputs (Alias: trim automatic): give each input its trim loops
     from before the fillet again and cut them at the new contact line, keeping the side away from the
-    fillet's middle."""
+    fillet's middle. Then the trims that Trim Surface made after the fillet come again (trimorder.py)."""
+    from .trimorder import after_cut
+    _retrim(fillet_ob, retrim, contacts)
+    at = json.loads(fillet_ob[BUILD_KEY]).get("retrim_at")
+    if at is not None:
+        after_cut(retrim, at)
+
+
+def _retrim(fillet_ob, retrim, contacts):
     from . import sc
     from .importing import TRIM_KEY
     from .surfedit import trim_with_uv
@@ -5593,7 +5663,7 @@ class SURFCORE_OT_square(_CurveTool, bpy.types.Operator):
                           description="Continuity to the surface whose edge the third boundary is")
     cont_b4: EnumProperty(name="Boundary 4", items=BOUND_ITEMS, default="G0",
                           description="Continuity to the surface whose edge the fourth boundary is")
-    blend_type: EnumProperty(name="Blend Type", default="CUBIC", items=[
+    blend_type: EnumProperty(name="Blend Type", default="LINEAR", items=[
         ("LINEAR", "Linear", "The interior from the boundary curves only"),
         ("CUBIC", "Cubic", "The interior also leaves each boundary with a continuity along the surface it meets "
                            "(the same as Linear where every boundary is G0)")])
@@ -5604,10 +5674,10 @@ class SURFCORE_OT_square(_CurveTool, bpy.types.Operator):
     blend_24: FloatProperty(name="2-4 Boundary Blend", default=0.5, min=SQUARE_BLEND_RANGE[0],
                             max=SQUARE_BLEND_RANGE[1],
                             description="Point of equal influence of boundaries 2 and 4, from boundary 2")
-    influence_13: FloatProperty(name="1-3 Influence", default=1.0, min=0.0, max=1.0,
+    influence_13: FloatProperty(name="1-3 Influence", default=1.0, min=0.0, max=2.0,
                                 description="How much boundaries 1 and 3 shape the surface (Cubic; at 0 it "
                                             "blends mostly between 2 and 4)")
-    influence_24: FloatProperty(name="2-4 Influence", default=1.0, min=0.0, max=1.0,
+    influence_24: FloatProperty(name="2-4 Influence", default=1.0, min=0.0, max=2.0,
                                 description="How much boundaries 2 and 4 shape the surface (Cubic; at 0 it "
                                             "blends mostly between 1 and 3)")
     max_new_spans: IntProperty(name="Max. New Spans", default=10, min=0, max=50,
@@ -5616,10 +5686,10 @@ class SURFCORE_OT_square(_CurveTool, bpy.types.Operator):
     insert_mid: bpy.props.BoolProperty(name="Insert at Midpoint", default=True,
                                        description="New spans go into the middle of the span with the largest deviation; off: "
                                                    "where the deviation is largest (Alias: on)")
-    colinear_b1: bpy.props.BoolProperty(name="Colinear 1", default=True, description=COLINEAR_TIP)
-    colinear_b2: bpy.props.BoolProperty(name="Colinear 2", default=True, description=COLINEAR_TIP)
-    colinear_b3: bpy.props.BoolProperty(name="Colinear 3", default=True, description=COLINEAR_TIP)
-    colinear_b4: bpy.props.BoolProperty(name="Colinear 4", default=True, description=COLINEAR_TIP)
+    colinear_b1: bpy.props.BoolProperty(name="Colinear 1", default=False, description=COLINEAR_TIP)
+    colinear_b2: bpy.props.BoolProperty(name="Colinear 2", default=False, description=COLINEAR_TIP)
+    colinear_b3: bpy.props.BoolProperty(name="Colinear 3", default=False, description=COLINEAR_TIP)
+    colinear_b4: bpy.props.BoolProperty(name="Colinear 4", default=False, description=COLINEAR_TIP)
     rebuild_b1: bpy.props.BoolProperty(name="Rebuild 1", default=False, description=REBUILD_TIP)
     rebuild_b2: bpy.props.BoolProperty(name="Rebuild 2", default=False, description=REBUILD_TIP)
     rebuild_b3: bpy.props.BoolProperty(name="Rebuild 3", default=False, description=REBUILD_TIP)
@@ -5673,6 +5743,7 @@ class SURFCORE_OT_square(_CurveTool, bpy.types.Operator):
             spec = {"tool": "SQUARE", "inputs": inputs, "curves": [it[1] for it in inputs if it[0] == "C"],
                     "surfaces": sorted({n[0] for n in neighbours.values()}), "neighbours": neighbours,
                     "min_degree": self.min_degree}
+        spec["rule"] = "ALIAS2027"                  # older specs (no key): surftools.square_blend and square_continuity
         for key in SQUARE_BOUNDS:
             if getattr(self, key) != "G0":
                 spec[key] = getattr(self, key)
@@ -7763,6 +7834,9 @@ def sync_set_pieces(o, spec):
             elif TRIM_KEY in T:
                 del T[TRIM_KEY]
             rebuild_display(T)
+            if spec.get("retrim_at") is not None:
+                from .trimorder import after_cut
+                after_cut([t], spec["retrim_at"])
     return None if mine is None else {**spec, "piece": mine}
 
 

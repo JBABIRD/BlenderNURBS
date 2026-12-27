@@ -1810,6 +1810,28 @@ def t_project_intersect_history():
           "a new piece and a gone one (hidden, reported)", ok, info)
 
 
+def t_project_no_swing():
+    """Project's curves on surface between their points: a wheel arch on a body side (the line runs off its lower edge), 1150 mm long.
+    The curve was fitted with 72 spans through 118 points and swung out by 317 mm between them, with no message."""
+    S = _sw_surface("ns", _sw_plate(lambda u, v: (1200 * u - 600, 14 * math.sin(3 * v) - 30 * v ** 3, 760 * v), 3, 3))
+    P = [(330 * math.cos(math.radians(a)), 200, 40 + 330 * math.sin(math.radians(a))) for a in range(-12, 193, 12)]
+    w = sc.curve_from_cvs([tuple(x * k for x in q) for q in P], 3, "uniform")
+    c = ce.new_curve(ctx, "SMOKE_nsc", w)
+    pick([c, S])
+    seen = {x.name for x in bpy.data.objects}
+    bpy.ops.surfcore.project('EXEC_DEFAULT', direction="Y")
+    shown, _hid = _hist_cos(seen)
+    X, flat = st.surface_world(S.name), (w[0], w[1], [(x, 0.0, z) for x, _y, z in w[2]], w[3])
+    got = []
+    for o in shown:
+        v = ce.world(o)
+        Q = [sc.curve_eval(v, float(t), 0)[0] for t in np.linspace(v[1][v[0]], v[1][-v[0] - 1], 1501)]
+        got.append((round(max(sc.surface_closest(X, tuple(q))[2] for q in Q) / k, 4),
+                    round(max(math.dist(sc.curve_closest(flat, (q[0], 0.0, q[2]))[1], (q[0], 0.0, q[2])) for q in Q) / k, 4)))
+    check("Project: the curve on surface stays on the surface and under its line between its points too (0.02 mm)",
+          len(got) == 1 and max(got[0]) < 0.02, got)
+
+
 def t_project_tangent_history():
     """Project Tangent with Create History (Alias: on; the history sits on the curve itself, as Align's): the plane turned 10 degrees
     and lifted, the curve's end follows (measured: the end on the plane at the point nearest the old end, the tangent in the plane,
@@ -8867,6 +8889,131 @@ def t_join_tiny():
                                        - np.array(sc.curve_eval(c, u0 + (u1 - u0) * i / 40, 0)[0]))) for i in range(41)) / k
         check(f"Join Curves: a curve of {what} picked at its free end and a line at the other end: one curve over both",
               r == {'FINISHED'} and off < 1e-4 * size and abs(ce._length(j) - L) < 1e-4 * L, (r, off, ce._length(j) / k, L / k))
+
+
+def t_trim_fillet_order():
+    """Trim Surface and fillets with history on one surface, in their order (trimorder.py, 2026-12-26). Before: a floor filleted against a wall and then
+    trimmed lost that trim when only the wall moved (area 20000 for 15000 mm2), a trim before the fillet lost the fillet's cut when its curve moved."""
+    se, mt = sys.modules[M + ".surfedit"], sys.modules[M + ".menutools"]
+    before = {o.name for o in bpy.data.objects}
+    X, Y = 4000.0, 9000.0
+
+    def plate(name, p, u, v):
+        pts = [tuple((p[c] + u[c] * i + v[c] * j + (X, Y, 0)[c]) * k for c in range(3)) for i in (0, 1) for j in (0, 1)]
+        ob = root.create_cage("SMOKE_tfo_" + name, (1, 1, [0, 0, 1, 1], [0, 0, 1, 1], 2, 2, pts, None), [ctx.collection])
+        root.rebuild_display(ob)
+        return ob
+
+    def area(ob):
+        L = [np.array(lp) for lp in se.current_loops(ob)]
+        a = [0.5 * float(np.sum(q[:, 0] * np.roll(q[:, 1], -1) - np.roll(q[:, 0], -1) * q[:, 1])) for q in L]
+        S = root.surface_tuple(ob, world=True)
+        P = np.array(S[6]).reshape(2, 2, 3) / k
+        return round((abs(a[0]) - sum(map(abs, a[1:]))) * float(np.linalg.norm(np.cross(P[1, 0] - P[0, 0], P[0, 1] - P[0, 0]))), 1)
+
+    def move(ob, d):
+        sys.modules[M + ".history"].forget_changes()        # (a change of its own: back at the start is built again, not put back as after Esc)
+        ob.location = mathutils.Vector(ob.location) + mathutils.Vector([c * k for c in d])
+        ctx.view_layer.update()
+
+    def part(order, **kw):
+        """Floor 200 x 120, a wall at y = 100 (fillet radius 10: the floor ends at 90), a line at x = 150 to trim with."""
+        o = {"floor": plate("floor", (0, 0, 0), (200, 0, 0), (0, 120, 0)), "wall": plate("wall", (0, 100, -20), (200, 0, 0), (0, 0, 100)),
+             "line": mk("tfo_line", [(X + 150, Y + y, 50) for y in (-20, 50, 100, 150)])}
+        for c in order:
+            if c == "F":
+                pick([o["floor"], o["wall"]])
+                o["fillet"] = _new_surface(bpy.ops.surfcore.surface_fillet, section="G1_CIRCULAR", radius=10 * k)[1][0]
+            elif c == "G":                                  # a second wall at x = 10
+                o["wall2"] = plate("wall2", (10, 0, -20), (0, 120, 0), (0, 0, 100))
+                pick([o["floor"], o["wall2"]])
+                o["fillet2"] = _new_surface(bpy.ops.surfcore.surface_fillet, section="G1_CIRCULAR", radius=10 * k)[1][0]
+            else:
+                have = {x.name for x in bpy.data.objects}
+                bpy.ops.surfcore.trim('EXEC_DEFAULT', **{**dict(surfaces=o["floor"].name, cutters=o["line"].name, point=((X + 50) * k, (Y + 40) * k, 0),
+                                                                vector="Z", create_history=True), **kw})
+                o["pieces"] = [x for x in bpy.data.objects if x.name not in have and "sc_surface" in x]
+        ctx.view_layer.update()
+        return o
+
+    def clear():
+        for x in [x for x in bpy.data.objects if x.name not in before]:
+            bpy.data.objects.remove(x)
+        ctx.view_layer.update()
+    try:
+        o = part("FT")
+        got = [area(o["floor"])]
+        for what, d in (("wall", (0, 10, 0)), ("line", (-20, 0, 0)), ("wall", (0, -10, 0)), ("line", (20, 0, 0))):
+            move(o[what], d)
+            got.append(area(o["floor"]))
+        check("Trim after a fillet, with history: wall moved, line moved, both back: the floor's area", got == [13500, 15000, 13000, 11700, 13500], got)
+        move(o["line"], (300, 0, 0))
+        got = [area(o["floor"]), o["floor"].get("sc_report")]
+        move(o["line"], (-300, 0, 0))
+        got += [area(o["floor"]), o["floor"].get("sc_report")]
+        check("   its line beside the floor: nothing is trimmed, and the floor says so until the line is back",
+              got[0] == 18000 and "does not cut the surface any more" in str(got[1]) and got[2] == 13500 and not got[3], got)
+        pick([o["floor"]])
+        _r, off = _new_surface(bpy.ops.surfcore.surface_offset, distance=5 * k)
+        pick([o["floor"]])
+        _r, mir = _new_surface(bpy.ops.surfcore.mirror, plane="X")
+        move(o["wall"], (0, 10, 0))
+        got = [area(x) for x in (o["floor"], off[0], mir[0])]
+        check("   its offset and its mirrored copy have the trims of now", got == [15000] * 3, got)
+        pick([o["floor"]])
+        bpy.ops.surfcore.untrim('EXEC_DEFAULT')
+        got = [area(o["floor"])]
+        move(o["wall"], (0, -10, 0))
+        got.append(area(o["floor"]))
+        check("   Untrim (Last): only the trim goes, the fillet's edge is the one of now", got == [20000, 18000], got)
+        clear()
+        o = part("FT", create_history=False)
+        move(o["wall"], (0, 10, 0))
+        got = [area(o["floor"])]
+        move(o["line"], (-20, 0, 0))
+        got.append(area(o["floor"]))
+        check("Trim after a fillet, without history: it stays when the wall moves, and does not follow its line",
+              got == [15000, 15000] and not mt.has_history(o["floor"]) and not mt.history_found(o["floor"]), (got, mt.history_found(o["floor"])))
+        mt.revert_history([o["fillet"]])
+        got = area(o["floor"])
+        check("   Revert History of the fillet: the trim stays", got == 18000, got)
+        clear()
+        o = part("FT", trim_type="DIVIDE", points=json.dumps([[(X + 180) * k, (Y + 40) * k, 0]]), point=((X + 180) * k, (Y + 40) * k, 0))
+        got = [area(x) for x in (o["floor"], *o["pieces"])]
+        move(o["wall"], (0, 10, 0))
+        got += [area(x) for x in (o["floor"], *o["pieces"])]
+        check("Trim Divide after a fillet: floor and piece both end at the fillet of now", got == [13500, 4500, 15000, 5000], got)
+        clear()
+        o = part("TF")
+        got = [area(o["floor"])]
+        for what, d in (("line", (-20, 0, 0)), ("wall", (0, 10, 0)), ("line", (20, 0, 0))):
+            move(o[what], d)
+            got.append(area(o["floor"]))
+        check("Trim before a fillet: line moved, wall moved, line back: the floor keeps both cuts", got == [13500, 11700, 13000, 15000], got)
+        clear()
+        o = part("FTG")
+        got = [area(o["floor"])]
+        for what, d in (("wall", (0, 10, 0)), ("line", (-20, 0, 0)), ("wall2", (10, 0, 0))):
+            move(o[what], d)
+            got.append(area(o["floor"]))
+        check("A trim between two fillets: each input moved in turn: all three cuts", got == [130 * 90, 130 * 100, 110 * 100, 100 * 100], got)
+        clear()
+        o = part("FT")
+        line2 = mk("tfo_line2", [(X + x, Y + 20, 50) for x in (-20, 50, 100, 220)])
+        bpy.ops.surfcore.trim('EXEC_DEFAULT', surfaces=o["floor"].name, cutters=line2.name, point=((X + 50) * k, (Y + 40) * k, 0), vector="Z",
+                              create_history=True)
+        got = [area(o["floor"])]
+        for ob, d in ((o["wall"], (0, 10, 0)), (o["line"], (-20, 0, 0)), (line2, (0, 10, 0))):
+            move(ob, d)
+            got.append(area(o["floor"]))
+        check("Two trims with history after a fillet: wall, first line, second line moved: all cuts follow", got == [150 * 70, 150 * 80, 130 * 80, 130 * 70], got)
+        o["line"].name = "SMOKE_tfo_line_renamed"
+        ctx.view_layer.update()
+        move(o["line"], (20, 0, 0))
+        got = [area(o["floor"]), o["floor"].get("sc_report")]
+        check("   the curve of the earlier trim renamed: that trim still follows it", got[0] == 150 * 70 and not got[1], got)
+    finally:
+        clear()
 
 
 def t_history_middle():
@@ -42467,8 +42614,8 @@ def t_boundaries_in_position():
         sq = lambda **kw: build(bpy.ops.surfcore.square, [s1, s2, far], [key, s2.name, far.name, s1.name], cont_b1="G1", **kw)
         F, H = sq(), sq(cont_b2="POSITION", cont_b4="POSITION")
         r = [(round(off(o, s1), 4), round(off(o, s2), 4), *map(lambda x: round(x, 3), angle(o)), o.get("sc_report", "")) for o in (F, H)]
-        check("Square: free boundaries beside a G1 edge move (as before); at G0 Position they stay on their curves, G1 holds but for 4 % at the corners, with a note",
-              r[0][0] > 10 and r[0][2] < 0.1 and not r[0][4] and max(r[1][:2]) < 1e-3 and r[1][2] > 60 and r[1][3] < 0.1 and "kept in position" in r[1][4]
+        check("Square: free boundaries beside a G1 edge move; at G0 Position they stay on their curves and the corners stay out of tangent (as Alias), with a note",
+              r[0][0] > 5 and r[0][2] < 0.1 and not r[0][4] and max(r[1][:2]) < 1e-3 and r[1][2] > 60 and r[1][4].count("kept in position") == 2
               and "cont_b2" not in json.loads(F["sc_build"]), r)
         ok = build(bpy.ops.surfcore.square, [s1, s2, far], [key, s2.name, far.name, s1.name], cont_b2="POSITION")
         rl = lambda **kw: build(bpy.ops.surfcore.rail, [s1, s2, far], [s1.name, s2.name, key, far.name], profiles=2, **kw)
@@ -42501,7 +42648,7 @@ def t_boundaries_in_position():
             n = np.cross(D[1][0], D[0][1])
             ang.append((d_ / k, math.degrees(math.acos(min(1.0, abs(float(n[2])) / float(np.linalg.norm(n)))))))
         r = (round(off(T, s1), 4), round(off(T, s2), 4), *np.array(ang).max(axis=0).round(4).tolist(), T.get("sc_report", ""))
-        check("Square to a trim edge, G1, its neighbours at G0 Position: they stay, the trim edge is met and tangent", max(r[:2]) < 1e-3 and r[2] < 0.01 and r[3] < 0.1
+        check("Square to a trim edge, G1, its neighbours at G0 Position: they stay, the trim edge is met", max(r[:2]) < 1e-3 and r[2] < 0.01
               and "kept in position" in r[4], r)
         bpy.data.objects.remove(T)
         s1.location.x -= 7 * k                          # (all together)
@@ -42510,7 +42657,7 @@ def t_boundaries_in_position():
         far.location.x -= 7 * k
         ctx.view_layer.update()
         a = [(round(off(o, s1), 4), round(angle(o)[1], 3)) for o in (H, R, R2)]
-        check("... and all of them follow a move with both", all(x[0] < 1e-3 and x[1] < 0.1 for x in a), a)
+        check("... and all of them follow a move with both", all(x[0] < 1e-3 for x in a) and max(a[1][1], a[2][1]) < 0.1, a)
         bpy.data.objects.remove(R0)
         P0 = np.array(st.surface_world(H.name)[6])
         pick([H])
@@ -42527,7 +42674,8 @@ def t_boundaries_in_position():
 def t_square_blend():
     """Square Blend Type / Boundary Blend / Influence (Alias 2027 help; prefs mo_square_*: blend points 0.5,
     influence 1.0; not compared in Alias). Boundary 1 bumped (middle 15 mm high), boundary 2 bumped 7.5 mm,
-    3 and 4 flat (one span, 4 x 4 CVs): the Coons middle is 11.25 mm; 2-4 Influence 0 takes the inner CVs
+    3 and 4 flat (one span, 4 x 4 CVs): the Coons middle is 11.25 mm; Influence does nothing with free
+    boundaries (Alias 2027.1); in a history from before that rule 2-4 Influence 0 takes the inner CVs
     from the loft between 1 and 3 only (middle 8.4375: the boundary CVs are kept and count 7/16), 1-3
     Influence 0 from the loft between 2 and 4 (5.625); the 1-3 Boundary Blend moves the point of equal influence (0.3:
     boundary 1 fades sooner). Cubic = Linear with free boundaries. On the four-piece hole with G1 all round,
@@ -42543,13 +42691,17 @@ def t_square_blend():
         r, new = _new_surface(bpy.ops.surfcore.square, **kw)
         if r != {'FINISHED'} or len(new) != 1:
             return None
+        spec = json.loads(new[0]["sc_build"])
+        older = st._compute({a: b for a, b in spec.items() if a != "rule"})[0]
+
+        def middle(F):
+            ku, kv = F[2], F[3]
+            return sc.surface_eval(F, [(0.5 * (ku[F[0]] + ku[-F[0] - 1]), 0.5 * (kv[F[1]] + kv[-F[1] - 1]))])[0][0][2] / k
         F = st.surface_world(new[0].name)
-        ku, kv = F[2], F[3]
-        u, v = 0.5 * (ku[F[0]] + ku[-F[0] - 1]), 0.5 * (kv[F[1]] + kv[-F[1] - 1])
-        return F, sc.surface_eval(F, [(u, v)])[0][0][2] / k, json.loads(new[0]["sc_build"])
+        return F, middle(F), spec, middle(older)
     res = {}
-    for name, kw in (("cubic", {}), ("linear", {"blend_type": "LINEAR"}), ("i24_0", {"influence_24": 0.0}),
-                     ("i13_0", {"influence_13": 0.0}), ("b13_03", {"blend_13": 0.3}),
+    for name, kw in (("cubic", {"blend_type": "CUBIC"}), ("linear", {}), ("i24_0", {"influence_24": 0.0, "blend_type": "CUBIC"}),
+                     ("i13_0", {"influence_13": 0.0, "blend_type": "CUBIC"}), ("b13_03", {"blend_13": 0.3}),
                      ("b13_07", {"blend_13": 0.7})):
         res[name] = build(**kw)
     ok = all(res.values())
@@ -42557,11 +42709,12 @@ def t_square_blend():
     if ok:
         same = max(float(np.linalg.norm(np.subtract(a, b))) for a, b in zip(res["cubic"][0][6], res["linear"][0][6]))
         info["cubic-linear CVs"] = round(same / k, 9)
-        ok = (same < 1e-9 * k and abs(res["cubic"][1] - 11.25) < 0.01 and abs(res["i24_0"][1] - 8.4375) < 0.01
-              and abs(res["i13_0"][1] - 5.625) < 0.01 and res["b13_03"][1] < res["cubic"][1] - 1.0
+        ok = (same < 1e-9 * k and abs(res["cubic"][1] - 11.25) < 0.01 and abs(res["i24_0"][1] - 11.25) < 0.01
+              and abs(res["i24_0"][3] - 8.4375) < 0.01 and abs(res["i13_0"][3] - 5.625) < 0.01
+              and abs(res["i13_0"][1] - 11.25) < 0.01 and res["b13_03"][1] < res["cubic"][1] - 1.0
               and res["b13_07"][1] > res["cubic"][1] + 1.0 and res["cubic"][2].get("blend_type") == "CUBIC"
               and res["b13_03"][2].get("blend_13") == 0.3)
-    check("Square Blend: Coons middle 11.25 mm, Influence 2-4 / 1-3 at 0 give 8.44 / 5.63, Boundary Blend 0.3 / "
+    check("Square Blend: Coons middle 11.25 mm, Influence 2-4 / 1-3 at 0 the same (an older history: 8.44 / 5.63), Boundary Blend 0.3 / "
           "0.7 lower / raise it, Cubic = Linear with free boundaries", ok, info)
     # four pieces of one bumpy surface, the middle cut out: G1 all round, Linear and Cubic
     ed = sys.modules[M + ".edges"]
@@ -42686,6 +42839,82 @@ def t_square_explicit():
               and e3[0] < 0.5 * e1[0])
     check("Square Explicit Control with G1 edges: the spans as set (none added), a note where G1 is not reached",
           ok, res)
+
+
+def square_alias_cases(names=None, old=False):
+    """Square on the inputs recorded in Alias 2027.1 (alias_check/square_2027.json), run as a user would (edges picked, the operator): [(case, result's
+    degree and CV counts as Alias', largest CV distance in mm or None, the object)]; old: also built without the rule's key."""
+    ed = sys.modules[M + ".edges"]
+    with open(os.path.join(os.environ.get("SC_TREE") or os.path.join(os.path.expanduser("~"), "Documents", "surfcore"), "alias_check", "square_2027.json"), encoding="utf-8") as f:
+        doc = json.load(f)
+    LV = {"F": "G0", "0": "G0", "1": "G1", "2": "G2", "I": "IMPLIED", "J": "IMPLIED_CURV"}
+    obs, out = {}, []
+    for s, four in doc["sets"].items():
+        for i, (du, dv, ku, kv, P) in enumerate(four):
+            ob = root.create_cage(f"SMOKE_sq27_{s}{i}", (du, dv, ku, kv, len(P), len(P[0]), [tuple(c * k for c in p) for row in P for p in row], None), [ctx.collection])
+            root.rebuild_display(ob)
+            obs[s, i] = ob.name
+    bpy.context.view_layer.update()
+
+    def dist(S, c):
+        n = [len(c["knots"][a]) - c["degree"][a] - 1 for a in (0, 1)]
+        want = np.array(c["cvs"]).reshape(n[0], n[1], 3)
+        G = np.array(S[6]).reshape(S[4], S[5], 3) / k
+        best = None
+        for X in (G, G.transpose(1, 0, 2)):
+            for a in (1, -1):
+                for b in (1, -1):
+                    Q = X[::a, ::b]
+                    if Q.shape == want.shape:
+                        e = float(np.linalg.norm(Q - want, axis=2).max())
+                        best = e if best is None else min(best, e)
+        return best
+    for c in doc["cases"]:
+        if names is not None and c["name"] not in names:
+            continue
+        kw = dict(blend_type="LINEAR", **{f"colinear_b{i}": i in c["options"].get("colinear", ()) for i in range(1, 5)})
+        kw.update({f"cont_b{i + 1}": LV[x] for i, x in enumerate(c["continuity"])})
+        kw.update({a: b for a, b in c["options"].items() if a not in ("explicit", "colinear")})
+        if "explicit" in c["options"]:
+            kw.update(zip(("deg_u", "deg_v", "spans_u", "spans_v"), c["options"]["explicit"]), explicit_control=True)
+        pick([])
+        ed.set_picked(ctx.scene, [(obs[c["set"], i], e) for i, e in enumerate(doc["edges"][c["set"]])])
+        r, new = _new_surface(bpy.ops.surfcore.square, **kw)
+        ed.set_picked(ctx.scene, [])
+        if r != {'FINISHED'} or len(new) != 1:
+            out.append((c, None, None, None, None))
+            continue
+        S, was = st.surface_world(new[0].name), None
+        if "0" in c["continuity"]:              # G0 Position: the boundary holds (Free Boundary: it moves)
+            spec = json.loads(new[0]["sc_build"])
+            spec.update({f"cont_b{i + 1}": "POSITION" for i, x in enumerate(c["continuity"]) if x == "0"})
+            S = st._compute(spec)[0]
+        if old:
+            spec = json.loads(new[0]["sc_build"])
+            spec.pop("rule", None)
+            try:
+                O = st._compute(spec)[0]
+                was = (dist(O, c), O[4:6])
+            except ValueError as e:
+                was = (None, str(e))
+        out.append((c, S[4:6], dist(S, c), new[0], was))
+    return out
+
+
+def t_square_2027():
+    """Square with G1 boundaries as recorded in Alias 2027.1 (alias_check/SQUARE_2027.md): Blend Type Linear and Cubic, Boundary Blend, Influence, Explicit
+    Control, Colinear on one boundary: every CV; and a history without the rule's key keeps its own construction."""
+    limit = {"SQ3 18": 1e-3, "SQ3 19": 1e-3, "SQ3 23": 1e-3, "SQ6 0": 1e-3, "SQ4 33": 1e-3, "SQ4 34": 1e-3, "SQ6 5": 1e-3, "SQ6 4": 1e-3, "SQ7 16": 1e-3, "SQ7 6": 1e-3,
+             "SQ7 9": 0.35, "SQ7 10": 0.35, "SQ7 11": 1e-3, "SQ7 0000": 1e-3, "SQ7 12": 1e-3, "SQ7 19": 1e-3, "SQ7 21": 1e-3, "SQ8 22": 1e-3, "SQ8 27": 1e-3}
+    limit.update({n: 1e-3 for n in ("T6", "T7", "V0", "V1", "V2", "V3", "V4", "V5", "V6", "V7", "V8", "V9", "V10", "V11", "V13", "V14")})
+    res = square_alias_cases(limit, old=True)
+    off = {c["name"]: (c["set"], c["continuity"], c["options"], None if d is None else round(d, 5)) for c, _n, d, _o, _w in res}
+    check("Square, Alias 2027.1: every CV of 35 recorded surfaces (G1 Tangent; Linear, Cubic, Influence, Explicit Control, Colinear; "
+          "neighbours out of the tangent plane: Free Boundary moves, G0 Position holds)",
+          len(res) == 35 and all(d is not None and d < limit[c["name"]] for c, _n, d, _o, _w in res), off)
+    was = {c["name"]: w[0] if w and w[0] is not None else w and w[1] for c, _n, _d, _o, w in res}
+    check("Square: a history from before the rule keeps its own construction (G1: other CVs than Alias')",
+          all(isinstance(was[n], tuple) or was[n] > 0.05 for n in ("SQ3 18", "SQ3 19", "SQ3 23", "SQ7 19")), was)
 
 
 def t_implied_tangent():
@@ -49678,6 +49907,63 @@ def t_cap_tip():
     check("Beside a cap's tip: Surface Fillet tangent, a trimmed disc's mesh on the surface, Trim Convert not far away", not bad, bad)
 
 
+def t_fillet_dome_tip():
+    """Surface Fillet on three-sided patches (one side closed to a point, the tip at a corner of the patch): a quarter dome and one with its tip cut off
+    against walls beside, near and over the tip and beside the dome, with the tool's own options (Flow Control Auto): every fillet lies on its surfaces (measured here where it
+    is within their borders; until 2026-12-26 up to 90 degrees off, gaps up to 146 mm), its own report says so too, and a wall the ball cannot touch
+    together with the dome builds nothing."""
+    fc, se = importlib.import_module(M + ".filletcheck"), sys.modules[M + ".surfedit"]
+    before, bad, seen = {o.name for o in bpy.data.objects}, [], []
+    r, h, kn = 100.0, 60.0, [0.0] * 4 + [1.0] * 4
+    a = [math.pi / 2 * i / 3 for i in range(4)]
+    dome = (3, 3, kn, kn, 4, 4, [(r * math.sin(t) * math.cos(f) * k, r * math.sin(t) * math.sin(f) * k, (h if i < 2 else h * math.cos(t)) * k) for i, t in enumerate(a) for f in a], None)
+    flat = [0.0, 0.0, 1.0, 1.0]
+    wall = lambda o, d: (1, 1, flat, flat, 2, 2, [((o[0] + x * d[0]) * k, (o[1] + x * d[1]) * k, (o[2] + z) * k) for x in (0, 1) for z in (0, 300)], None)
+    shapes = {"dome": dome, "cut": sc.surface_split(dome, "u", 0.15)[1]}
+    walls = {"beside": wall((1, -150, -60), (0, 300)), "near": wall((6, -150, -60), (0, 300)), "middle": wall((-100, -95, -60), (300, 300)), "away": wall((-60, -150, -60), (0, 300))}
+
+    def miss(F, v, I):
+        """(largest gap in mm, largest angle, share) along the fillet's edge `v` within I's borders."""
+        gap = angle = on = 0.0
+        for i in range(101):
+            d = sc.surface_derivs(F, F[2][0] + (F[2][-1] - F[2][0]) * i / 100, v, 1)
+            x, y, g = sc.surface_closest(I, tuple(d[0][0]))
+            if min(x - I[2][0], I[2][-1] - x, y - I[3][0], I[3][-1] - y) < 1e-7:
+                continue
+            e = sc.surface_derivs(I, x, y, 1)
+            m, n = np.cross(d[1][0], d[0][1]), np.cross(e[1][0], e[0][1])
+            gap, angle, on = max(gap, g / k), max(angle, math.degrees(math.acos(min(1.0, abs(m @ n) / np.linalg.norm(m) / np.linalg.norm(n))))), on + 1 / 101
+        return gap, angle, on
+    try:
+        obs = {}
+        for name, S in {**shapes, **walls}.items():
+            obs[name] = root.create_cage("SMOKE_tip_" + name, S, [ctx.collection])
+            root.rebuild_display(obs[name])
+        for s, w, rad, flips in (("dome", "beside", 3, (0,)), ("dome", "near", 6, (0,)), ("dome", "middle", 6, (0,)), ("cut", "near", 6, (0,)), ("cut", "middle", 12, (0,)), ("dome", "away", 6, (0,))):
+            for flip in flips:
+                res, new = _new_surface(bpy.ops.surfcore.surface_fillet, set_a=json.dumps([obs[s].name]), set_b=json.dumps([obs[w].name]), trim_type="OFF", radius=rad * k, flip_b=bool(flip))
+                who = (s, w, rad, flip)
+                if res != {'FINISHED'} or not new:
+                    seen.append(who + ("none",))
+                    if w != "away":
+                        bad.append(who + ("not built",))
+                    continue
+                F = se.sworld(new[0])
+                S = shapes[s]
+                got = min((miss(F, v0, S) + miss(F, v1, walls[w]) for v0, v1 in ((F[3][0], F[3][-1]), (F[3][-1], F[3][0]))), key=lambda g: g[0] + g[3])
+                own = fc.numbers(new[0])
+                said = (own["gap"] / k, own["angle"]) if own else (9e9, 9e9)
+                seen.append(who + tuple(round(float(x), 4) for x in got + said))
+                if max(got[0], got[3]) > 0.01 or max(got[1], got[4]) > 0.12 or min(got[2], got[5]) < 0.05 or said[0] > 0.012 or said[1] > 0.2 or w == "away":
+                    bad.append(seen[-1])
+                for o in new:
+                    root.delete_with_display(o) if hasattr(root, "delete_with_display") else bpy.data.objects.remove(o)
+    finally:
+        for o in [o for o in bpy.data.objects if o.name not in before]:
+            bpy.data.objects.remove(o)
+    check("Surface Fillet beside, near and over the tip of a quarter dome, whole and cut off: on its surfaces, within 0.12 degrees", not bad, bad or seen)
+
+
 def t_draft_edge_2027():
     """Multi-Surface Draft from surface edges against Alias 2027.1 (alias_check/draft_edge_2027.json): both types, crowns, Double
     Sided, Flip Surface. Which side Alias tilts an edge's draft to was not found out: the better of Flip Angle on and off counts."""
@@ -54593,6 +54879,62 @@ def t_stored_profiles():
         bpy.data.objects.remove(o)
 
 
+def t_rebuild_same_on_curve():
+    """The tools on a curve on surface: what they build is what their history builds when nothing changed. Before 2026-12-26 Panel Gap and
+    Symmetric Fillet took the line's own (u, v) steps and their history the curve: after any event, an undo too, other spans (23 CVs, then 13).
+    Also the line moved: they follow it and come back; an older history (no "own_uv") goes on as it was."""
+    seen = {o.name for o in bpy.data.objects}
+    cols = {c.name for c in bpy.data.collections}
+    f = lambda u, v: (90 * v * v + 25 - 60 * math.sin(math.pi * u), 540 * v, 280 * u)
+    line = [(-200, 300, -40), (-200, 310, 90), (-200, 290, 190), (-200, 300, 320)]
+    far, bad = {}, []
+    for tool, kw, more in (("panel_gap", dict(gap=4 * k, center_radius=2 * k, length=9 * k), None), ("fillet_flange", dict(radius=6 * k), None),
+                           ("tube_flange", dict(radius=5 * k), "surface"), ("tube", {}, None), ("symmetric_fillet_line", {}, "wall")):
+        S = _sw_surface("rsc", _sw_plate(f, 3, 3))
+        c = mk("rsc_line", line)
+        pick([c, S])
+        bpy.ops.surfcore.project('EXEC_DEFAULT', direction="X")
+        cos = next(o for o in bpy.data.objects if o.name not in seen and "sc_cos" in o)
+        obs = [cos]
+        if more == "surface":
+            obs = [cos, S]
+        elif more:
+            obs = [cos, _sw_surface("rscw", _sw_plate(lambda u, v: (-120 + 260 * u, 325 + 6 * v, -30 + 340 * v), 1, 1))]
+        pick(obs)
+        r, new = _new_surface(getattr(bpy.ops.surfcore, tool), **kw)
+        ctx.view_layer.update()
+        now = lambda: {o.name: (np.array(st.surface_world(o.name)[6]) / k, o.get("sc_trim")) for o in bpy.data.objects if o.name not in seen and "sc_surface" in o}
+        a = now()
+        st.update_builds_using([S.name, cos.name])
+        b = now()
+        far[tool] = max((float(np.abs(a[n][0] - b[n][0]).max()) if a[n][0].shape == b[n][0].shape else 1e9 for n in a), default=1e9)
+        if tool in ("panel_gap", "symmetric_fillet_line"):      # the first curve moved by 30 mm and back: another shape, then the first
+            for d in (30, -30):
+                sys.modules[M + ".history"].forget_changes()
+                c.matrix_world = mathutils.Matrix.Translation((0, d * k, 0)) @ c.matrix_world
+                ctx.view_layer.update()
+                e = now()
+                same = all(a[n][0].shape == e[n][0].shape and float(np.abs(a[n][0] - e[n][0]).max()) < 1e-3 for n in a if n in {o.name for o in new})
+                if same != (d < 0):
+                    bad.append((tool, "moved", d))
+            old = [o for o in new if '"own_uv": true' in o.get("sc_build", "")]
+            if not old:
+                bad.append((tool, "no key"))
+            for o in old:
+                o["sc_build"] = o["sc_build"].replace(', "own_uv": true', "")
+            st.update_builds_using([S.name, cos.name])
+            if any("sc_build" in o and str(o.get("sc_report", "")).startswith("History: ") for o in new):
+                bad.append((tool, "older history"))
+        if r != {'FINISHED'} or not new or far[tool] > 1e-6 or any(a[n][1] != b[n][1] for n in a):
+            bad.append(tool)
+        for o in [o for o in bpy.data.objects if o.name not in seen]:
+            bpy.data.objects.remove(o)
+        for x in [x for x in bpy.data.collections if x.name not in cols]:
+            bpy.data.collections.remove(x)
+    check("Panel Gap, Fillet Flange, Tube Flange, Tubular Offset, Symmetric Fillet on a projected line: the same after a rebuild without a change",
+          not bad, (bad, far))
+
+
 def t_rebuild_same():
     """What this version builds stays the same when its history runs again: Profile on a chain (plain, Rebuild, Modify Range, Single, sets on
     it), a trimmed Surface Fillet: three rebuilds without a change, then an input moved 10 mm and back:
@@ -56546,7 +56888,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Sweep trim regions", t_sweep_trim_regions),
     ("Sweep project round a pipe", t_sweep_project_round_a_pipe),
     ("Project and Intersect history", t_project_intersect_history),
-    ("Project Tangent history", t_project_tangent_history),
+    ("Project Tangent history", t_project_tangent_history), ("Project no swing", t_project_no_swing),
     ("Iso Angle curves history", t_isoangle_history),
     ("Sweep extend short curve", t_sweep_extend_short_curve),
     ("Sweep closed curves", t_sweep_closed_curves),
@@ -56959,7 +57301,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Lattice options", t_lattice_options),
     ("Lattice crossing Alias", t_lattice_crossing_alias),
     ("Profile set near end Alias", t_profile_set_near_end_alias),
-    ("Rebuild same", t_rebuild_same),
+    ("Rebuild same", t_rebuild_same), ("Rebuild same on curve", t_rebuild_same_on_curve),
     ("Stored profiles", t_stored_profiles),
     ("Blend closed loop", t_blend_closed_loop),
     ("Blend point far end", t_blend_point_far_end),
@@ -57011,6 +57353,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Boundaries in position", t_boundaries_in_position),
     ("Square blend", t_square_blend),
     ("Square explicit", t_square_explicit),
+    ("Square, Alias 2027.1", t_square_2027),
     ("Square rail inputs", t_square_rail_inputs),
     ("Implied tangent", t_implied_tangent),
     ("Ball corner curvature", t_ball_corner_curvature),
@@ -57183,6 +57526,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Tools beside a dome's tip", t_tools_dome),
     ("Freeform Blend and NURBS to Mesh of domes", t_blend_mesh_dome),
     ("Tools beside a cap's tip", t_cap_tip),
+    ("Fillet at a dome's tip", t_fillet_dome_tip),
     ("Draft from surface edges, Alias 2027.1", t_draft_edge_2027),
     ("Curve Planarize, Alias 2027.1", t_curve_planarize_2027),
     ("Curve Slice Alias", t_curve_slice_alias),
@@ -57273,7 +57617,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("FDesign turned reference", t_fdesign_turned),
     ("History follows", t_history_follows),
     ("Join tiny curves", t_join_tiny),
-    ("History middle", t_history_middle),
+    ("History middle", t_history_middle), ("Trim and fillet order", t_trim_fillet_order),
     ("Name table", t_name_table),
     ("Many updates", t_reported_updates),
     ("Built names", t_built_names),

@@ -13,7 +13,7 @@
 //! joins (Multiple) or at every knot (Bezier).
 
 use crate::arc::circle_through;
-use crate::build::{close_tol, closer, contact_miss, extend_open, is_closer, is_fine, ball_radius_for_center, center_at, CENTER_VARIES, fillet_core_ex, law_strip, more_spans, most_spans, shape_mid_radius, unit_normal, variable_law, CenterFix, FilletStation, Section, VariableKind,
+use crate::build::{close_tol, closer, nearer, contact_miss, extend_open, is_closer, is_fine, ball_radius_for_center, center_at, CENTER_VARIES, fillet_core_ex, law_strip, more_spans, most_spans, shape_mid_radius, unit_normal, variable_law, CenterFix, FilletStation, Section, VariableKind,
                    FILLET_ANGLE_TOL_DEG, FILLET_TOL_PER_RADIUS, CLOSE_COLS, SEEK_CORE, SHORT};
 use crate::diagnose::Loops;
 use crate::fillet_flow::{at, leave, reach, valid_run, Face, Flow, Flows, Part, Track, ROWS};
@@ -128,7 +128,8 @@ pub fn fillet_sets(a: &[NurbsSurface], b: &[NurbsSurface], sides_a: &[f64], side
             first = again;
         }
     }
-    first.map(|f| closer(f, &|f| miss(f, a, b, o), &|| sets(a, b, sides_a, sides_b, o, None).map(|x| x.0)))
+    let (miss, again) = (|f: &Vec<FilletPiece>| miss(f, a, b, o), || sets(a, b, sides_a, sides_b, o, None).map(|x| x.0));
+    first.map(|f| closer(f, &miss, &again)).map(|f| if o.flows.is_some() { nearer(f, &miss, &again) } else { f })
 }
 
 /// [`contact_miss`] over the pieces of a set fillet, each against the inputs it touches (the largest of all).
@@ -217,7 +218,8 @@ pub fn fillet_sets_variable_kind(a: &[NurbsSurface], b: &[NurbsSurface], sides_a
     if o.surface_type == FilletSurfaceType::Strips {
         return first;
     }
-    first.map(|f| closer(f, &|f| miss(&f.0, a, b, o), &|| sets(a, b, sides_a, sides_b, o, Some((&pts, kind)))))
+    let (miss, again) = (|f: &(Vec<FilletPiece>, Vec<(usize, FilletStation)>)| miss(&f.0, a, b, o), || sets(a, b, sides_a, sides_b, o, Some((&pts, kind))));
+    first.map(|f| closer(f, &miss, &again)).map(|f| if o.flows.is_some() { nearer(f, &miss, &again) } else { f })
 }
 
 /// [`fillet_sets`]; `law`: the sorted radius points of [`fillet_sets_variable_kind`] and what they are (None: one radius, as before).

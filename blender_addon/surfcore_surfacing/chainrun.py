@@ -239,7 +239,7 @@ class SurfaceSet:
         for j, S in enumerate(self.S):
             for e in ("U0", "U1", "V0", "V1"):
                 try:
-                    S = self.sc.surface_extend(S, e, length)
+                    S = self.sc.surface_extend(S, e, length, True)
                 except ValueError:
                     pass
             self.X[j] = S

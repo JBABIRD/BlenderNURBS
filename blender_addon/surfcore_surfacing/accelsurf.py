@@ -72,7 +72,7 @@ def accelerated_surface(sc, S, crv, opts, tol, stations=41):
     X = S
     for e in ("U0", "U1", "V0", "V1"):          # the offset may run past the surface's edges
         try:
-            X = sc.surface_extend(X, e, 4.0 * L)
+            X = sc.surface_extend(X, e, 4.0 * L, True)
         except ValueError:
             pass
     deg, kn = crv[0], crv[1]

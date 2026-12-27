@@ -180,9 +180,9 @@ pub(crate) fn leave(inside: &dyn Fn(f64) -> bool, from: f64, to: f64) -> f64 {
 /// `wanted`: whether its start / end in its own direction are ends of the whole fillet.
 pub(crate) fn reach(a: Face, b: Face, base: f64, flows: &Flows, wanted: [bool; 2], build: &dyn Fn(&NurbsSurface, &NurbsSurface) -> Option<NurbsSurface>) -> Option<NurbsSurface> {
     let mut by = [[base; 4]; 2];
-    let build = |by: &[[f64; 4]; 2]| build(&extend_by(a.s, by[0]).ok()?, &extend_by(b.s, by[1]).ok()?);
+    let build = |by: &[[f64; 4]; 2]| build(&extend_by(a.s, by[0], base).ok()?, &extend_by(b.s, by[1], base).ok()?);
     let mut f = build(&by)?;
-    if flows.start == Flow::Default && flows.end == Flow::Default {
+    if flows.start == Flow::Default && flows.end == Flow::Default || crate::build::NEAR_REACH.get() {
         return Some(f);
     }
     for _ in 0..3 {

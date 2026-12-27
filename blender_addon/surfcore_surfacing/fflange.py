@@ -298,24 +298,9 @@ class Section:
 
 def _basis(knots, deg, xs):
     """B-spline basis matrix (len(xs) x number of CVs) for a clamped knot vector."""
+    from .curveedit import basis_matrix
     kn = np.asarray(knots, dtype=np.float64)
-    n = len(kn) - deg - 1
-    out = np.zeros((len(xs), n))
-    for r, x in enumerate(xs):
-        x = min(max(float(x), kn[deg]), kn[n])
-        if x >= kn[n]:
-            out[r, n - 1] = 1.0
-            continue
-        N = np.array([1.0 if kn[i] <= x < kn[i + 1] else 0.0 for i in range(len(kn) - 1)])
-        for p in range(1, deg + 1):
-            M = np.zeros(len(kn) - p - 1)
-            for i in range(len(M)):
-                a = (x - kn[i]) / (kn[i + p] - kn[i]) * N[i] if kn[i + p] > kn[i] else 0.0
-                b = (kn[i + p + 1] - x) / (kn[i + p + 1] - kn[i + 1]) * N[i + 1] if kn[i + p + 1] > kn[i + 1] else 0.0
-                M[i] = a + b
-            N = M
-        out[r] = N[:n]
-    return out
+    return basis_matrix(kn, deg, np.clip(np.asarray(xs, dtype=np.float64), kn[deg], kn[len(kn) - deg - 1]))
 
 
 def _fit_tracks(params, tracks, inner, deg=5, closed=False):
@@ -406,7 +391,7 @@ class _OnSurface:
     def grow(self, length):
         for e in ("U0", "U1", "V0", "V1"):      # contacts are solved on the surface extended past its edges
             try:
-                self.X = self.sc.surface_extend(self.X, e, length)
+                self.X = self.sc.surface_extend(self.X, e, length, True)
             except ValueError:
                 pass
 

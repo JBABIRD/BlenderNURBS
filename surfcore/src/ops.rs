@@ -878,25 +878,168 @@ fn corner_step(length: f64, speeds: &[f64]) -> f64 {
 /// Extend a surface across one of its edges ("U0", "U1", "V0", "V1") by `length`,
 /// continuing every control-point line's last span (curvature continuous).
 pub fn surface_extend(s: &NurbsSurface, edge: &str, length: f64) -> Result<NurbsSurface, Error> {
-    let (along_u, at_end) = match edge {
-        "U0" => (true, false),
-        "U1" => (true, true),
-        "V0" => (false, false),
-        "V1" => (false, true),
-        _ => return Err(Error::Invalid("edge must be U0, U1, V0 or V1".into())),
-    };
+    let (along_u, at_end) = side_of(edge)?;
     // the same parameter step for every line, as Alias 2027 (alias_check/EXTEND_2027.md): the mean over the
     // edge's two corners of length / speed across the edge there
     let lines: Vec<NurbsCurve> = surface_lines(s, along_u).iter().map(normalized).collect();
-    let speed = |l: &NurbsCurve| l.derivatives(if at_end { 1.0 } else { 0.0 }, 1)[1].norm().max(1e-300);
-    let dt = corner_step(length, &lines.iter().map(speed).collect::<Vec<_>>());
-    let lines: Vec<NurbsCurve> = if at_end { lines } else { lines.iter().map(|l| l.reversed()).collect() };
+    extend_lines(s, &lines, along_u, at_end, corner_step(length, &edge_speeds(&lines, at_end)))
+}
+
+/// Whether the edge "U0", "U1", "V0" or "V1" is an end of u, and whether it is the far one.
+fn side_of(edge: &str) -> Result<(bool, bool), Error> {
+    match edge {
+        "U0" => Ok((true, false)),
+        "U1" => Ok((true, true)),
+        "V0" => Ok((false, false)),
+        "V1" => Ok((false, true)),
+        _ => Err(Error::Invalid("edge must be U0, U1, V0 or V1".into())),
+    }
+}
+
+/// The speeds of the CV lines (normalized) across the edge they end at.
+fn edge_speeds(lines: &[NurbsCurve], at_end: bool) -> Vec<f64> {
+    lines.iter().map(|l| l.derivatives(if at_end { 1.0 } else { 0.0 }, 1)[1].norm().max(1e-300)).collect()
+}
+
+/// `s` with its CV lines (normalized) carried on by the parameter step `dt`.
+fn extend_lines(s: &NurbsSurface, lines: &[NurbsCurve], along_u: bool, at_end: bool, dt: f64) -> Result<NurbsSurface, Error> {
     let mut out = Vec::new();
-    for l in &lines {
-        let e = extend_by_param(&normalized(l), dt)?;
+    for l in lines {
+        let e = extend_by_param(&normalized(&if at_end { l.clone() } else { l.reversed() }), dt)?;
         out.push(if at_end { e } else { normalized(&e.reversed()) });
     }
     surface_from_lines(&out, along_u, s)
+}
+
+/// [`surface_extend`] for a surface that a ball is to roll on past its edge, not further than makes sense there: on a patch that runs to a point (or
+/// nearly to one) the mean of the two corners is up to 20 times `length` at the wide end, and the surface lay over itself; and where the
+/// lines across run together, they stop before they meet: behind that the surface shows its other side (fillets up to 90 degrees off, 2026-12-26).
+/// What is regular that far comes out as from `surface_extend`.
+/// Beyond the length `plain` it also stops where its normal has turned by a right angle: from there on a dome's rim curls under itself.
+/// `both`: the edge across is still to be carried on (the lines across may turn once round together, else the surface lies over itself behind the tip).
+pub(crate) fn surface_extend_regular(s: &NurbsSurface, edge: &str, length: f64, both: bool, plain: f64) -> Result<NurbsSurface, Error> {
+    /// How many times `length` the widest place may be carried on by.
+    const WIDEST: f64 = 4.0;
+    let (along_u, at_end) = side_of(edge)?;
+    let lines: Vec<NurbsCurve> = surface_lines(s, along_u).iter().map(normalized).collect();
+    let speeds = edge_speeds(&lines, at_end);
+    let most = speeds.iter().fold(0.0f64, |m, &x| m.max(x));
+    let mut dt = corner_step(length, &speeds).min(WIDEST * length / most);
+    let free = (FULL_TURN - turned(s, along_u, (0.0, 1.0), 0.0, f64::MAX).0).max(0.0) * if both { 0.5 } else { 1.0 };
+    let sure = dt * (plain / length).min(1.0);
+    for _ in 0..12 {
+        let e = extend_lines(s, &lines, along_u, at_end, dt)?;
+        let old = 1.0 / (1.0 + dt);
+        let range = if at_end { (old, 1.0) } else { (1.0 - old, 0.0) };
+        let bent = if dt > sure { bent_share(&e, along_u, range) } else { 1.0 };
+        if bent < 1.0 {
+            dt = sure.max(0.95 * bent * dt);
+            continue;
+        }
+        let share = regular_share(&e, along_u, at_end, dt).min(turned(&e, along_u, range, dt, free).1);
+        if share >= 1.0 {
+            return Ok(e);
+        }
+        dt *= 0.9 * share.max(0.05);
+    }
+    Ok(s.clone()) // (folded right at its edge)
+}
+
+/// [`surface_extend_regular`] at one edge, taken in the order U0, U1, V0, V1; a side closed to a point stays as it is (there is nothing across it).
+pub fn surface_carry_on(s: &NurbsSurface, edge: &str, length: f64) -> Result<NurbsSurface, Error> {
+    let (along_u, at_end) = side_of(edge)?;
+    if crate::iges_read::pole_side(s, along_u, !at_end) {
+        return Ok(s.clone());
+    }
+    surface_extend_regular(s, edge, length, !at_end, length)
+}
+
+/// Degrees the lines across may turn round on a surface carried on at both sides.
+const FULL_TURN: f64 = 345.0;
+
+/// How far the lines across (along v for `along_u`) turn within the surface on the way from `range.0` to `range.1` (shares of the domain), in degrees,
+/// the largest of the places along them; and the share of the way (0 .. 1) after which one of them has turned by `most`. A fan of lines
+/// from a tip turns by its opening angle, the straight lines of a pipe not at all.
+fn turned(s: &NurbsSurface, along_u: bool, range: (f64, f64), dt: f64, most: f64) -> (f64, f64) {
+    let steps = (24.0 * dt.clamp(1.0, 8.0)) as usize;
+    let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
+    let mut out: (f64, f64) = (0.0, 1.0);
+    for y in [0.0, 0.05, 0.3, 0.7, 0.95, 1.0] {
+        let frame = |m: usize| -> Option<(Vec3, Vec3)> {
+            let x = range.0 + (range.1 - range.0) * m as f64 / steps as f64;
+            let (a, b) = if along_u { (x, y) } else { (y, x) };
+            let (u, v) = (u0 + (u1 - u0) * a, v0 + (v1 - v0) * b);
+            let d = s.derivatives(u, v, 1);
+            Some(((if along_u { d[0][1] } else { d[1][0] }).normalized(1e-300)?, s.point_normal(u, v).1))
+        };
+        let mut sum: f64 = 0.0;
+        let mut last = frame(0);
+        for m in 1..=steps {
+            let next = frame(m);
+            if let (Some((t, _)), Some((q, n))) = (last, next) {
+                if let Some(t) = (t - n * t.dot(n)).normalized(1e-9) {
+                    sum += t.angle_deg(q);
+                }
+            }
+            if sum > most {
+                out.1 = out.1.min((m - 1) as f64 / steps as f64);
+                break;
+            }
+            last = next;
+        }
+        out.0 = out.0.max(sum);
+    }
+    out
+}
+
+/// The share of the way from `range.0` to `range.1` (as for [`turned`]) on which the normal stays within a right angle of the one at its start.
+fn bent_share(s: &NurbsSurface, along_u: bool, range: (f64, f64)) -> f64 {
+    const STEPS: usize = 32;
+    let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
+    let normal = |x: f64, y: f64| {
+        let (a, b) = if along_u { (x, y) } else { (y, x) };
+        s.point_normal(u0 + (u1 - u0) * a, v0 + (v1 - v0) * b).1
+    };
+    let mut good = STEPS;
+    for y in [0.02, 0.25, 0.5, 0.75, 0.98] {
+        let first = normal(range.0, y);
+        if let Some(m) = (1..=good).find(|&m| normal(range.0 + (range.1 - range.0) * m as f64 / STEPS as f64, y).dot(first) < 0.0) {
+            good = m - 1;
+        }
+    }
+    good as f64 / STEPS as f64
+}
+
+/// The share of the part added to `e` (from a surface with the parameter length 1 made longer by `dt`) that does not fold: across every place of the
+/// old edge the surface's normal turns steadily, and its area does not shrink to nothing.
+fn regular_share(e: &NurbsSurface, along_u: bool, at_end: bool, dt: f64) -> f64 {
+    const STEPS: usize = 16;
+    let ((u0, u1), (v0, v1)) = (e.domain_u(), e.domain_v());
+    let area = |x: f64, y: f64| {
+        let x = if at_end { x } else { 1.0 - x };
+        let (a, b) = if along_u { (x, y) } else { (y, x) };
+        let d = e.derivatives(u0 + (u1 - u0) * a, v0 + (v1 - v0) * b, 1);
+        d[1][0].cross(d[0][1])
+    };
+    let places = [0.0, 0.02, 0.1, 0.25, 0.4, 0.5, 0.6, 0.75, 0.9, 0.98, 1.0];
+    let first: Vec<Vec3> = places.iter().map(|&y| area(1.0 / (1.0 + dt), y)).collect();
+    let most = first.iter().map(|n| n.norm()).fold(0.0, f64::max);
+    let mut good = STEPS;
+    for (&y, &n0) in places.iter().zip(&first) {
+        if n0.norm() <= 1e-6 * most {
+            continue;                            // (the corner at a tip)
+        }
+        let mut last = n0;
+        for m in 1..=good {
+            let n = area((1.0 + dt * m as f64 / STEPS as f64) / (1.0 + dt), y);
+            if n.dot(last) <= 0.0 || n.norm() < 0.05 * n0.norm() {
+                good = m - 1;
+                break;
+            }
+            last = n;
+        }
+    }
+    good as f64 / STEPS as f64
 }
 
 /// Join two surfaces that share an edge into one (C0 across the joint).

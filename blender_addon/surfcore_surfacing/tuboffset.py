@@ -393,7 +393,7 @@ def _extended(sc, S, amount):
     X = S
     for e in ("U0", "U1", "V0", "V1"):
         try:
-            X = sc.surface_extend(X, e, amount)
+            X = sc.surface_extend(X, e, amount, True)
         except ValueError:
             pass
     return X

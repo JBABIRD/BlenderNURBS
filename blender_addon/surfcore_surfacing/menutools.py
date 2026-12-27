@@ -131,8 +131,8 @@ ALIAS_TYPES = {"sc_softmod": "SoftMod"}                  # (recorded in Alias 20
 
 def history_found(o):
     """The history keys Delete Construction History would take off `o` (nothing is changed)."""
-    from . import rigrecord, softmod, symmodel
-    found = [k for k in HISTORY_KEYS if k in o]
+    from . import rigrecord, softmod, symmodel, trimorder
+    found = [k for k in HISTORY_KEYS if k in o and (k != trimorder.KEY or trimorder.follows(o))]
     if "sc_stitch" in o:                                 # Stitch And Seam: only a group with history on
         try:
             st = json.loads(o["sc_stitch"])
@@ -152,13 +152,16 @@ def history_found(o):
 
 def delete_history(obs):
     """Delete Construction History: the history keys taken off `obs` (the shapes stay). Returns {name: [what went]}."""
-    from . import handchange, rigrecord, softmod, subdalign, symmodel
+    from . import handchange, rigrecord, softmod, subdalign, symmodel, trimorder
     done = {}
     for o in obs:
         found = history_found(o)
-        gone = [k for k in HISTORY_KEYS if k in o]
+        gone = [k for k in HISTORY_KEYS if k in found]
         for k in gone:
-            del o[k]
+            if k == trimorder.KEY:                       # (a trim made after a fillet comes again when that one moves)
+                trimorder.drop(o)
+            else:
+                del o[k]
         for c in (o, *(o.children if "sc_stitch" in found else ())):
             handchange.drop(c)
         o.pop("sc_fillet_check", None)                   # (filletcheck.py: the numbers of a fillet that is none now)
@@ -1116,7 +1119,10 @@ class SURFCORE_OT_history_viz_pick(bpy.types.Operator):
 # --------------------------------------------------------------------------- History Visualizer: More menu
 
 def has_history(ob):
-    return ob is not None and not ob.get("sc_display") and any(k in ob for k in INPUT_KEYS if k != INSTANCE_KEY)
+    from . import trimorder
+    if ob is None or ob.get("sc_display"):
+        return False
+    return trimorder.follows(ob) or any(k in ob for k in INPUT_KEYS if k not in (INSTANCE_KEY, trimorder.KEY))
 
 
 def _sys_pkg():
@@ -1233,6 +1239,7 @@ def replace_inputs(ob, pairs):
 def revert_history(obs):
     """Revert History: what the tools that built `obs` cut of their inputs (trims, curves cut by Curve Fillet) as it was
     before them, then their history deleted (the objects stay). Returns {name: [inputs given back]}."""
+    from . import trimorder
     from .history import TOOL_KEY, _json, _set_loops, link_of
     from .surftools import BUILD_KEY, update_builds_using
     done, back = {}, {}
@@ -1245,7 +1252,8 @@ def revert_history(obs):
                 _set_loops(n, loops)
                 given.append(n)
                 if spec.get("retrim_at") is not None:
-                    back[n] = (spec["retrim_at"], loops)
+                    trimorder.after_cut([n], spec["retrim_at"])          # (what Trim Surface cut after it stays cut)
+                    back[n] = (spec["retrim_at"], trimorder.now(bpy.data.objects[n]) if n in bpy.data.objects else loops)
                     at = spec["retrim_at"]
         rec = _json(o, TOOL_KEY) or {}
         for n, (was, now) in (rec.get("cuts") or {}).items():         # inputs it cut without keeping that in its history

@@ -28,6 +28,7 @@ class _Inputs:
         P = [np.asarray(s[6], dtype=np.float64) for s in surfs]
         self.lo, self.hi = np.array([p.min(axis=0) for p in P]), np.array([p.max(axis=0) for p in P])
         self.longer = {}
+        self.ends_short = set()                                      # the inputs that cannot be carried on evenly (a side closed to a point)
         self.seen = set()                                            # the inputs a fillet's edge lies on
         self.lines = {}
 
@@ -71,7 +72,11 @@ class _Inputs:
             for e in _EDGES:
                 if not closed[e[0] == "V"]:
                     try:
-                        S = self.sc.surface_extend(S, e, max(self.width, 2.0 * by))
+                        size = max(self.width, 2.0 * by)
+                        E = self.sc.surface_extend(S, e, size, True)
+                        if E != self.sc.surface_extend(S, e, size):
+                            self.ends_short.add(i)
+                        S = E
                     except ValueError:
                         pass
             self.longer[i] = S, max(self.width, 2.0 * by)
@@ -82,7 +87,7 @@ class _Inputs:
         return u in (S[2][0], S[2][-1]) or v in (S[3][0], S[3][-1])
 
     def at(self, p, side):
-        """[(gap, unit normal, input, (its surface, u, v))] of the inputs in `side` as near to p as the nearest one (within `near`),
+        """[(gap, unit normal (0 past the border of one in `ends_short`), input, (its surface, u, v))] of the inputs in `side` as near to p as the nearest one (within `near`),
         nearest first. Several where they meet: which of them the closest point belongs to is chance there."""
         q = tuple(map(float, p))
         box = np.linalg.norm(np.maximum(0.0, np.maximum(self.lo[side] - p, p - self.hi[side])), axis=1)     # (a surface lies within its CVs)
@@ -100,13 +105,16 @@ class _Inputs:
                 S = self.surfs[side[k]]
                 u, v, d = self.sc.surface_closest(S, q)
                 if d < self.reach and self._on_border(d, S, u, v):
-                    E = self._extended(side[k], d)
+                    i = side[k]
+                    E = self._extended(i, d)
                     u, v, d = self.sc.surface_closest(E, q)
-                    found.append((d, E, u, v, side[k]))
+                    if i in self.ends_short or d > self.near and self._on_border(d, E, u, v):
+                        d, u = 0.0, None                             # (past a tip or the rim beside it: no surface there to compare with)
+                    found.append((d, E, u, v, i))
                     best = min(best, d)
         found = sorted((f for f in found if f[0] <= best + self.near), key=lambda f: f[0])
         self.seen.update(f[4] for f in found)
-        return [(d, np.asarray(self.sc.surface_eval(S, [(u, v)])[1][0]), i, (S, u, v)) for d, S, u, v, i in found]
+        return [(d, np.zeros(3), i, (S, S[2][0], v)) if u is None else (d, np.asarray(self.sc.surface_eval(S, [(u, v)])[1][0]), i, (S, u, v)) for d, S, u, v, i in found]
 
 
 def _angle(a, b):

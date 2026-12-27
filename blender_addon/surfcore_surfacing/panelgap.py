@@ -235,7 +235,7 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
         X = S
         for e in ("U0", "U1", "V0", "V1"):
             try:
-                X = sc.surface_extend(X, e, 3.0 * (gap + big))
+                X = sc.surface_extend(X, e, 3.0 * (gap + big), True)
             except ValueError:
                 pass
         uvc, P = _resample(sc, S, uv, 201)
@@ -864,7 +864,7 @@ class SURFCORE_OT_panel_gap(bpy.types.Operator):
                                         "gap": self.gap, "center_radius": self.center_radius, "form": self.form,
                                         "length": self.length, "down": -1.0 if self.flip else 1.0,
                                         "center": self.center, "flip_gap": self.flip_gap, "closeout": closeout,
-                                        "sides": sides})
+                                        "sides": sides, "own_uv": True})
             made.append(ob)
         if self.trim:
             mid = tuple(map(float, uv[len(uv) // 2]))

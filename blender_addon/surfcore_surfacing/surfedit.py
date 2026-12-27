@@ -57,17 +57,31 @@ def trim_followers(name):
     """After the user trims or untrims a surface: its offsets (Create Trim) take the new trim, and what was built
     on its trim edges follows them. Only these: other history (fillets re-trimming their inputs) must not run on a
     trim edit."""
+    take_trims(name)
+    from .trimedge import follow_trims
+    follow_trims([name])
+
+
+def take_trims(name, seen=()):
+    """The surfaces that take the trims of `name` over (offsets, mirrored copies, array copies) take its new ones, and those built from them."""
+    from .history import held
     from .surftools import BUILD_KEY, builds_using, make_or_update
     from . import REPORT_KEY
     for o in builds_using(name):
         spec = json.loads(o[BUILD_KEY])
-        if spec.get("tool") in ("OFFSET", "VAROFFSET", "OBJOFFSET"):
-            try:
+        if o.name in seen or spec.get("tool") not in ("OFFSET", "VAROFFSET", "OBJOFFSET", "MIRROR", "ARRAYCOPY") or held(o):
+            continue
+        try:
+            if spec["tool"] == "ARRAYCOPY":
+                if name != spec.get("source"):
+                    continue
+                from .arrays import update_copy
+                update_copy(o, spec)
+            else:
                 make_or_update(o, spec, o.name, o.users_collection)
-            except ValueError as e:
-                o[REPORT_KEY] = f"History: {e}"
-    from .trimedge import follow_trims
-    follow_trims([name])
+        except ValueError as e:
+            o[REPORT_KEY] = f"History: {e}"
+        take_trims(o.name, {*seen, name})
 
 
 def new_surface(context, name, s_world, like=None, loops=None):
@@ -325,6 +339,23 @@ def cos_uv(curve_ob, surf_ob, samples=200):
     return uv
 
 
+def line_uv(spec, crv, S):
+    """For the history of a tool on a curve on surface: the (u, v) line it was built along, `cos_uv`. Its curve is only fitted to that line
+    (0.01 mm): taken from the curve again, what is built came out with other spans after any event, an undo too (2026-12-26). `spec`: key
+    "own_uv"; older histories have none and go on projecting their curve, as one whose line is not on its curve any more."""
+    sc = _sc()
+    ob = object_named(spec["curves"][0]) if spec.get("own_uv") else None
+    if ob is not None and COS_KEY in ob:
+        d = json.loads(ob[COS_KEY])
+        if d.get("surface") == spec["surfaces"][0] and len(d.get("uv") or ()) > 1:
+            uv = [tuple(p) for p in d["uv"]]
+            near = 2.0 * max(float(getattr(bpy.context.scene, "surfcore_tol_position", 1e-5)), 1e-9)
+            some = [uv[i] for i in np.unique(np.linspace(0, len(uv) - 1, 25).astype(int))]
+            if all(np.linalg.norm(np.subtract(sc.curve_closest(crv, tuple(p))[1], p)) <= near for p in sc.surface_eval(S, some)[0]):
+                return uv
+    return sc.project_curve(crv, S, None, 200)[0]
+
+
 def _make_cos(context, name, pts, uv, surf_ob, line=False, crv=None):
     """A curve on surface: the 3D curve fitted to the points (fewest spans within the position tolerance,
     at most 256; line: degree 1 if they lie on a straight line; crv: this one) and the exact (u, v) polyline kept for trimming."""
@@ -467,9 +498,58 @@ def follow_cos(name):
             c[COS_KEY] = json.dumps({**d, "on": key})
 
 
+def _between_points(Q, m=8):
+    """The line between points in order, by the cubic through the four next to each step: (its points, m to a step, how far they can be
+    off at every step: the two parabolas through three of the four differ by that much, at a slight corner as well). None for fewer
+    than four points."""
+    step = np.linalg.norm(np.diff(Q, axis=0), axis=1)
+    Q = Q[np.r_[True, step[:-1] > 1e-3 * step.mean(), True]]        # (points that all but coincide say nothing about the way)
+    n = len(Q) - 1
+    if n < 3 or np.linalg.norm(Q[-1] - Q[-2]) < 1e-9 * step.sum():
+        return None
+    t = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(Q, axis=0), axis=1))]
+    i = np.arange(n)
+    x = t[i, None] + np.diff(t)[:, None] * np.arange(m) / m
+
+    def through(k):                                     # Lagrange, k: the points of every step
+        T, out = t[k], 0.0
+        for a in range(k.shape[1]):
+            w = np.ones_like(x)
+            for b in range(k.shape[1]):
+                if b != a:
+                    w = w * (x - T[:, b, None]) / (T[:, a] - T[:, b])[:, None]
+            out = out + w[..., None] * Q[k[:, a]][:, None]
+        return out
+
+    lo = np.clip(i - 1, 0, n - 3)
+    left, right = np.clip(i - 1, 0, n - 2), np.clip(i, 0, n - 2)
+    R = through(lo[:, None] + np.arange(4))
+    off = np.maximum(*(np.linalg.norm(through(a[:, None] + np.arange(3)) - R, axis=2).max(1) for a in (left, right)))
+    sag = np.linalg.norm(R - (Q[i, None] + (Q[i + 1] - Q[i])[:, None] * (np.arange(m) / m)[:, None]), axis=2).max(1)
+    return np.vstack([R.reshape(-1, 3), Q[-1:]]), np.repeat(off + sag / m ** 2, m)
+
+
+def _swings(c, line, allowed, per_span=12):
+    """A fitted curve leaves the line between its points by more than allowed (one value for every step of the line)."""
+    from .curveedit import basis_matrix
+    ks = sorted(set(c[1][c[0]:len(c[1]) - c[0]]))
+    X = basis_matrix(c[1], c[0], np.linspace(ks[0], ks[-1], per_span * (len(ks) - 1) + 1)) @ np.asarray(c[2], dtype=np.float64)
+    A, d = line[:-1], np.diff(line, axis=0)
+    L = np.maximum((d * d).sum(1), 1e-300)
+    for i in range(0, len(X), 200):
+        W = X[i:i + 200, None] - A[None]
+        t = np.clip(np.einsum("pij,ij->pi", W, d) / L, 0.0, 1.0)
+        D = np.linalg.norm(W - t[..., None] * d[None], axis=2)
+        if (D > allowed).all(axis=1).any():
+            return True
+    return False
+
+
 def cos_fit(pts, tol):
     """The 3D curve of a curve on surface through its points: degree 3, the fewest spans within tol
-    (doubling, at most 256; the closest fit when none is within tol), split at sharp corners and joined again."""
+    (doubling, at most 256; the closest fit when none is within tol), split at sharp corners and joined again.
+    A fit with hardly more points than CVs can pass through all of them and swing out in between (317 mm on a wheel arch with
+    72 spans through 118 points, 2026-12-26): such a one is fitted again with points in between."""
     sc = _sc()
     P = np.asarray(pts, dtype=np.float64)
 
@@ -477,11 +557,18 @@ def cos_fit(pts, tol):
         if len(Q) < 4:
             return sc.curve_from_cvs([tuple(q) for q in Q], 1, "chord")
         spans, best = max(1, min(64, len(Q) // 12)), None
+        line = _between_points(Q)
+        far = lambda c: max(float(np.linalg.norm(np.array(sc.curve_closest(c, tuple(q))[1]) - q)) for q in Q)
         while True:
             c = sc.curve_fit([tuple(q) for q in Q], 3, spans)
-            dev = max(float(np.linalg.norm(np.array(sc.curve_closest(c, tuple(q))[1]) - q)) for q in Q)
-            if best is None or dev < best[0]:
-                best = (dev, c)
+            dev = far(c)
+            swings = line is not None and _swings(c, line[0], np.maximum(line[1], max(tol, 2.0 * dev)))
+            if swings:
+                c = sc.curve_fit([tuple(q) for q in np.vstack([line[0][:-1:2], line[0][-1:]])], 3, spans)
+                dev = far(c)
+                swings = _swings(c, line[0], np.maximum(line[1], max(tol, 2.0 * dev)))
+            if best is None or (swings, dev) < best[0]:
+                best = ((swings, dev), c)
             if dev <= tol or spans >= 256 or len(Q) < 3 + 2 * spans:
                 return best[1]
             spans *= 2
@@ -1379,8 +1466,10 @@ class SURFCORE_OT_untrim(bpy.types.Operator):
                 else:
                     ob[STAGES_KEY] = "[]"
                     ob[STAGE_COS_KEY] = "[]"
-                if "sc_trim_history" in ob:          # the trim with history is gone
-                    del ob["sc_trim_history"]
+                from .trimorder import undone                    # the trim with history is gone
+                known, loops = undone(ob, self.stages == "LAST")
+                if known:                            # (where a fillet before it cuts the surface now)
+                    prev = json.dumps({"loops": loops}) if loops else ""
                 if prev:
                     ob[TRIM_KEY] = prev
                 else:

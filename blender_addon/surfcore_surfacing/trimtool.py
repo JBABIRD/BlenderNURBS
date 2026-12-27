@@ -352,10 +352,14 @@ def update_trim_history(name):
     from .importing import TRIM_KEY
     from .surfedit import cos_uv, domain, intersection_lines, natural_loop, sworld, trim_followers
     from .history import held
+    from .trimorder import moved
+    moved(name)
     for ob in [o for o in bpy.data.objects if HISTORY_KEY in o]:
         try:
             h = json.loads(ob[HISTORY_KEY])
         except ValueError:
+            continue
+        if "at" in h:                                   # (cut again in its place among the fillets: trimorder.py)
             continue
         if name not in [p[0] for p in h["proj"]] and name not in h["isect"] and name not in h["cos"] and not (h.get("own") and name == ob.name):
             continue
@@ -796,6 +800,7 @@ class TrimSession:
         from . import hide_object, rebuild_display
         from .importing import TRIM_KEY
         from .surfedit import STAGES_KEY, new_surface, push_stage, sworld, trim_followers
+        from . import trimorder
         st = settings(context)
         if mode is not None:
             st.trim_type = mode
@@ -875,20 +880,23 @@ class TrimSession:
             ob[STAGE_COS_KEY] = json.dumps((sc_list + [stage_cos])[-32:])
             self.last_selectors[name] = [(s[1], s[2]) for s in self.selectors if s[0] == name]
             snap.setdefault("hist", {})[name] = ob.get(HISTORY_KEY)
-            if self.mode == "TRIM" and st.three_d and st.create_history and not by["DIVIDE"]:
-                ob[HISTORY_KEY] = json.dumps({
-                    "before": json.loads(before)["loops"] if before else None,
-                    "proj": [[c["src"], self._direction(context, c)] for c in self.curves
-                             if c["kind"] == "PROJ" and name in c["per"]],
-                    "limit": ([st.positive_distance, st.negative_distance] if st.limit_projection else None),
-                    "isect": [c["src"] for c in self.curves if c["kind"] == "ISECT" and name in c["per"]],
-                    "cos": [c["obj"] for c in self.curves if c["kind"] == "COS" and name in c["per"]],
-                    "selectors": [[list(uv), t] for uv, t in sels],
-                    "extend": 0.5 if st.extend else 0.01, **({"own": True} if self.own else {})})
+            follows = self.mode == "TRIM" and st.three_d and st.create_history and not by["DIVIDE"]
+            rec = {"proj": [[c["src"], self._direction(context, c)] for c in self.curves
+                            if c["kind"] == "PROJ" and name in c["per"]],
+                   "limit": ([st.positive_distance, st.negative_distance] if st.limit_projection else None),
+                   "isect": [c["src"] for c in self.curves if c["kind"] == "ISECT" and name in c["per"]],
+                   "cos": [c["obj"] for c in self.curves if c["kind"] == "COS" and name in c["per"]],
+                   "selectors": [[list(uv), t] for uv, t in sels],
+                   "extend": 0.5 if self.opt(context, "extend") else 0.01, **({"own": True} if self.own else {})}
+            was = again["keys"][name].get(HISTORY_KEY) if again else ob.get(HISTORY_KEY)
+            key = trimorder.recorded(ob, json.loads(before)["loops"] if before else None, trimorder.but_last(was) if again else was, rec, follows,
+                                     [p for c in self.curves for p in c["per"].get(name, [])], pieces if st.divide_history else ())
+            if key:
+                ob[HISTORY_KEY] = key
             elif HISTORY_KEY in ob:
                 del ob[HISTORY_KEY]
             snap.setdefault("tool", {})[name] = ob.get(TOOL_KEY)
-            if self.mode == "TRIM" and (pieces and st.divide_history or HISTORY_KEY in ob):      # Query Edit opens it again
+            if self.mode == "TRIM" and (pieces and st.divide_history or follows):      # Query Edit opens it again
                 self._write(context, ob, before, sels, pieces)
             elif TOOL_KEY in ob:
                 del ob[TOOL_KEY]

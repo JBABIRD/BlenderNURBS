@@ -1172,6 +1172,10 @@ def follow_trims(names, blends_only=False):
     """The trims of the surfaces `names` changed: what was built on their trim edges is built again, and what follows that."""
     from . import REPORT_KEY, SBLEND_KEY, make_or_update_sblend
     from .surftools import BUILD_KEY, update_builds_using
+    if blends_only:                             # (after a history run: the surfaces that its fillets have cut)
+        from .surfedit import take_trims
+        for n in names:
+            take_trims(n)
     names, builds, blends = set(names), [], []
     for o in bpy.data.objects:
         for key, out in ((SBLEND_KEY, blends), (BUILD_KEY, builds)):

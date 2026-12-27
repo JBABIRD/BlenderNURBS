@@ -24,7 +24,7 @@ def _extended(sc, S, reach):
         if closed[0 if e[0] == "U" else 1]:
             continue
         try:
-            S = sc.surface_extend(S, e, reach)
+            S = sc.surface_extend(S, e, reach, True)
         except ValueError:
             pass
     return S

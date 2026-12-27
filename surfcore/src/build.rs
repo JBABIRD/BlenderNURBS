@@ -541,6 +541,7 @@ pub(crate) fn shape_mid_radius(shape: &[(f64, f64)], theta: f64) -> f64 {
 pub(crate) fn ball_at(a: &NurbsSurface, b: &NurbsSurface, c0: Vec3, rho: f64) -> Option<(Vec3, (f64, f64), (f64, f64))> {
     let (mut cc, mut ga, mut gb) = (c0, None, None);
     let (ca, cb) = (closed_directions(a), closed_directions(b));
+    let mut step = f64::MAX;
     for _ in 0..100 {
         let qa = project_wrap(a, cc, ga, ca);
         let qb = project_wrap(b, cc, gb, cb);
@@ -551,10 +552,45 @@ pub(crate) fn ball_at(a: &NurbsSurface, b: &NurbsSurface, c0: Vec3, rho: f64) ->
         let na = if (cc - fa).dot(na) < 0.0 { na * -1.0 } else { na };
         let nb = if (cc - fb).dot(nb) < 0.0 { nb * -1.0 } else { nb };
         let next = (fa + na * rho + fb + nb * rho) * 0.5;
-        let step = next.distance(cc);
+        step = next.distance(cc);
         cc = next;
         if step < 1e-12 * rho.max(1.0) {
             break;
+        }
+    }
+    // where the surfaces meet at a small angle these steps come to nothing long before the ball touches both (1.8 degrees off beside a sphere's top):
+    // on along the two normals
+    if step > 1e-10 * rho {
+        let kept = (cc, ga, gb);
+        for _ in 0..20 {
+            let (qa, qb) = (project_wrap(a, cc, ga, ca), project_wrap(b, cc, gb, cb));
+            (ga, gb) = (Some(qa), Some(qb));
+            let (da, db) = (cc - a.point(qa.0, qa.1), cc - b.point(qb.0, qb.1));
+            let (na, nb) = (unit_normal(a, qa.0, qa.1)?, unit_normal(b, qb.0, qb.1)?);
+            let na = if da.dot(na) < 0.0 { na * -1.0 } else { na };
+            let nb = if db.dot(nb) < 0.0 { nb * -1.0 } else { nb };
+            let (g, ra, rb) = (na.dot(nb), rho - da.dot(na), rho - db.dot(nb));
+            let det = 1.0 - g * g;
+            if det < 1e-8 {
+                break;
+            }
+            let by = na * ((ra - g * rb) / det) + nb * ((rb - g * ra) / det);
+            if by.norm() > 0.5 * rho {
+                break;
+            }
+            cc = cc + by;
+            if by.norm() < 1e-12 * rho.max(1.0) {
+                break;
+            }
+        }
+        (ga, gb) = (Some(project_wrap(a, cc, ga, ca)), Some(project_wrap(b, cc, gb, cb)));
+        // (over a border there is nothing to touch: as it was)
+        let touches = |s: &NurbsSurface, q: Option<(f64, f64)>| q.is_some_and(|q| {
+            let (p, n) = s.point_normal(q.0, q.1);
+            ((cc - p).dot(n).abs() - rho).abs() < 1e-6 * rho && (cc - p).cross(n).norm() < 1e-4 * rho
+        });
+        if !touches(a, ga) || !touches(b, gb) {
+            (cc, ga, gb) = kept;
         }
     }
     Some((cc, ga?, gb?))
@@ -778,6 +814,8 @@ thread_local! {
     pub(crate) static MISSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// The position tolerance the fillets are held to ([`within`]); infinite: none given.
     static LIMIT: std::cell::Cell<f64> = const { std::cell::Cell::new(f64::INFINITY) };
+    /// Built once more with the inputs made only as long as the ball needs ([`nearer`], [`crate::fillet_flow::reach`]).
+    pub(crate) static NEAR_REACH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Built once more because the result missed its surfaces ([`closer`]): the share of the tolerance to aim at, 0 otherwise.
     static CLOSER: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
 }
@@ -826,6 +864,11 @@ pub(crate) fn close_tol(tol: f64) -> f64 {
     if is_closer() { tol.min(0.5 * LIMIT.get()) * CLOSER.get() } else { tol }
 }
 
+/// How often a miss (gap, angle in degrees) is over the tolerances.
+fn over(miss: (f64, f64)) -> f64 {
+    (miss.0 / LIMIT.get()).max(miss.1 / FILLET_ANGLE_TOL_DEG)
+}
+
 /// The fillet `first`, or where it misses its surfaces (`miss`: gap and angle in degrees at the contacts; over [`LIMIT`] or
 /// [`FILLET_ANGLE_TOL_DEG`]) the one of `again`: the ball's centre line traced on true offsets and at even steps, more sections, up to
 /// [`MORE_SPANS`] spans. Taken only when it is within both or misses by less than half as much (a kink of the inputs stays).
@@ -833,14 +876,14 @@ pub(crate) fn closer<R>(first: R, miss: &dyn Fn(&R) -> (f64, f64), again: &dyn F
     if is_closer() || FINE_CORE.get() {
         return first;
     }
-    let over = |r: &R| { let m = miss(r); (m.0 / LIMIT.get()).max(m.1 / FILLET_ANGLE_TOL_DEG) };
+    let over = |r: &R| over(miss(r));
     let was = over(&first);
     if was <= 1.0 {
         return first;
     }
     let mut best: Option<(R, f64)> = None;
     let mut before = f64::MAX;
-    for share in [1.0, 0.5, 0.2] {
+    for share in [1.0, 0.5, 0.2, 0.05] {
         let got = { let _held = Held::new(&CLOSER, share); again() };
         let Ok(r) = got else { break };
         let x = over(&r);
@@ -857,6 +900,26 @@ pub(crate) fn closer<R>(first: R, miss: &dyn Fn(&R) -> (f64, f64), again: &dyn F
         Some((r, x)) if x <= 1.0 || x < 0.5 * was => r,
         _ => first,
     }
+}
+
+/// The fillet `built`, or where it still misses its surfaces, perhaps only far out on an input carried on for Flow Control (a dome's rim, a tip), the one
+/// of `again` with the inputs made no longer than the ball needs; taken as in [`closer`].
+pub(crate) fn nearer<R>(built: R, miss: &dyn Fn(&R) -> (f64, f64), again: &dyn Fn() -> Result<R, Error>) -> R {
+    if NEAR_REACH.get() || is_closer() || FINE_CORE.get() {
+        return built;
+    }
+    let was = over(miss(&built));
+    if was <= 1.0 {
+        return built;
+    }
+    let _held = Held::new(&NEAR_REACH, true);
+    let Ok(mut near) = again() else { return built };
+    let mut now = over(miss(&near));
+    if now > 1.0 && now < was {
+        near = closer(near, miss, again);
+        now = over(miss(&near));
+    }
+    if now <= 1.0 || now < 0.5 * was { near } else { built }
 }
 
 /// How far the long edges of the fillet `g` (u0 on one of `a`, u1 on one of `b`) lie from those surfaces: the largest gap and, with
@@ -936,7 +999,9 @@ fn fillet_shaped(a: &NurbsSurface, b: &NurbsSurface, radius: f64, side_a: f64, s
         }
     }
     let tangent = !matches!(shape, Section::Fixed(_));
-    first.map(|f| closer(f, &|f| contact_miss(&f.0, &[a], &[b], tangent, tol), &|| fillet_shaped_once(a, b, radius, side_a, side_b, close_tol(tol), min_spans, shape, ends)))
+    let miss = |f: &(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>)| contact_miss(&f.0, &[a], &[b], tangent, tol);
+    let once = |tol: f64| fillet_shaped_once(a, b, radius, side_a, side_b, tol, min_spans, shape, ends);
+    first.map(|f| closer(f, &miss, &|| once(close_tol(tol)))).map(|f| if ends.is_some() { nearer(f, &miss, &|| once(close_tol(tol))) } else { f })
 }
 
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
@@ -959,7 +1024,8 @@ fn fillet_shaped_once(a: &NurbsSurface, b: &NurbsSurface, radius: f64, side_a: f
         }
     }
     MISSED.set(false);
-    fillet_core(a, b, radius, side_a, side_b, tol, min_spans, shape)
+    let on = |p: Vec3, q: Vec3| !outside(a, p) && !outside(b, q);
+    fillet_core_ex(a, b, radius, side_a, side_b, tol, min_spans, shape, 5, if ends.is_some() { Some(&on) } else { None }).map(|r| (r.0, r.1, r.2))
 }
 
 /// Whether the ball's contacts on the first and the second surface lie on the surfaces the fillet is cut to.
@@ -967,20 +1033,21 @@ pub(crate) type OnBoth<'a> = &'a dyn Fn(Vec3, Vec3) -> bool;
 
 /// `s` made longer by `by` at its edges, so that the ball rolls to the ends of the fillet; a closed direction has no
 /// ends (a pipe carried on over its seam gave a fillet that ran round it 1.1 times), nor has the tip of a cap closed all round (carried on over
-/// it the surface lies on its own other side, and the contacts jumped between the two: fillets up to 22 degrees off, 2026-12-26).
+/// it the surface lies on its own other side, and the contacts jumped between the two: fillets up to 22 degrees off, 2026-12-26) or of a
+/// three-sided patch.
 pub(crate) fn extend_open(s: &NurbsSurface, by: f64) -> Result<NurbsSurface, Error> {
-    extend_by(s, [by; 4])
+    extend_by(s, [by; 4], by)
 }
 
-/// [`extend_open`] by its own length at each of the edges U0, U1, V0, V1.
-pub(crate) fn extend_by(s: &NurbsSurface, by: [f64; 4]) -> Result<NurbsSurface, Error> {
+/// [`extend_open`] by its own length at each of the edges U0, U1, V0, V1; `plain`: see [`crate::ops::surface_extend_regular`].
+pub(crate) fn extend_by(s: &NurbsSurface, by: [f64; 4], plain: f64) -> Result<NurbsSurface, Error> {
     let (cu, cv) = closed_directions(s);
     let mut e = s.clone();
     let tip = |along_u, first| crate::iges_read::pole_side(s, along_u, first);
-    let still = [("U0", cu || cv && tip(true, true)), ("U1", cu || cv && tip(true, false)), ("V0", cv || cu && tip(false, true)), ("V1", cv || cu && tip(false, false))];
+    let still = [("U0", cu || tip(true, true)), ("U1", cu || tip(true, false)), ("V0", cv || tip(false, true)), ("V1", cv || tip(false, false))];
     for ((edge, closed), by) in still.into_iter().zip(by) {
         if !closed {
-            e = crate::ops::surface_extend(&e, edge, by)?;
+            e = crate::ops::surface_extend_regular(&e, edge, by, edge.ends_with('0'), plain)?;
         }
     }
     Ok(e)
@@ -1580,6 +1647,9 @@ fn fillet_core(a: &NurbsSurface, b: &NurbsSurface, radius: f64, side_a: f64, sid
 pub(crate) fn fillet_core_ex(a: &NurbsSurface, b: &NurbsSurface, radius: f64, side_a: f64, side_b: f64, tol: f64, min_spans: usize, section: &Section, degree_along: usize, on: Option<OnBoth>) -> Result<(NurbsSurface, Vec<(f64, f64)>, Vec<(f64, f64)>), Error> {
     let mut centers = ball_line(a, b, radius, side_a, side_b, on)?;
     start_ring(&mut centers, a, b, on);
+    if on.is_some() {
+        centers = touching(centers, a, b, radius, 2e-3, on)?;
+    }
     if FINE_CORE.get() || is_closer() {
         return fillet_along(a, b, radius, &evenly(&centers, a, b, radius), tol, min_spans, section, degree_along);
     }
@@ -1590,6 +1660,70 @@ pub(crate) fn fillet_core_ex(a: &NurbsSurface, b: &NurbsSurface, radius: f64, si
         return again.or(first);
     }
     first
+}
+
+/// The run of `centers` whose ball touches both surfaces (made longer), the one with the most contacts on the surfaces the fillet is cut to (`on`);
+/// `off`: how far a centre may be off, in radii. Far
+/// out on a surface made longer there may be no such ball any more: the sections there met the surfaces at up to 12 degrees, and where the ball
+/// only lay against a border a fillet came out that touches nothing (2026-12-26). As it was where every ball touches.
+fn touching(centers: Vec<Vec3>, a: &NurbsSurface, b: &NurbsSurface, radius: f64, off: f64, on: Option<OnBoth>) -> Result<Vec<Vec3>, Error> {
+    let closed = [closed_directions(a), closed_directions(b)];
+    type Feet = [(f64, f64); 2];
+    let good = |s: &NurbsSurface, c: Vec3, (u, v): (f64, f64)| {
+        let (p, n) = s.point_normal(u, v);
+        let d = c.distance(p);
+        (d - radius).abs() <= off * radius && (c - p).dot(n).abs() > 0.999 * d
+    };
+    let nearest = |c: Vec3| -> Option<Feet> {
+        let (qa, qb) = (surface_closest(a, c), surface_closest(b, c));
+        let q = [(qa.0, qa.1), (qb.0, qb.1)];
+        (good(a, c, q[0]) && good(b, c, q[1])).then_some(q)
+    };
+    // the feet of the next ball, beside those of its neighbour: a surface made longer may curl up to the ball from behind
+    let beside = |c: Vec3, q: Feet| -> Option<Feet> {
+        let q = [project_wrap(a, c, Some(q[0]), closed[0]), project_wrap(b, c, Some(q[1]), closed[1])];
+        (good(a, c, q[0]) && good(b, c, q[1])).then_some(q)
+    };
+    let mut best: Option<(usize, usize, usize)> = None;
+    let mut k = 0;
+    while k < centers.len() {
+        let Some(q) = nearest(centers[k]) else {
+            k += 1;
+            continue;
+        };
+        let mut run: std::collections::VecDeque<Feet> = [q].into();
+        let (mut from, mut to) = (k, k + 1);
+        while let Some(q) = centers.get(to).and_then(|&c| beside(c, *run.back()?)) {
+            run.push_back(q);
+            to += 1;
+        }
+        while let Some(q) = from.checked_sub(1).and_then(|f| beside(centers[f], *run.front()?)) {
+            run.push_front(q);
+            from -= 1;
+        }
+        k = to;
+        if from == 0 && to == centers.len() {
+            return Ok(centers);
+        }
+        // (it starts and ends at balls whose feet are the nearest points: from there it is followed again)
+        let own = |k: usize, q: &Feet| nearest(centers[k]).is_some_and(|n| a.point(n[0].0, n[0].1).distance(a.point(q[0].0, q[0].1)).max(b.point(n[1].0, n[1].1).distance(b.point(q[1].0, q[1].1))) < 0.01 * radius);
+        while run.front().is_some_and(|q| !own(from, q)) {
+            run.pop_front();
+            from += 1;
+        }
+        while run.back().is_some_and(|q| !own(to - 1, q)) {
+            run.pop_back();
+            to -= 1;
+        }
+        let held = run.iter().filter(|q| on.is_none_or(|on| on(a.point(q[0].0, q[0].1), b.point(q[1].0, q[1].1)))).count();
+        if best.is_none_or(|b| (held, run.len()) > (b.0, b.2 - b.1)) {
+            best = Some((held, from, to));
+        }
+    }
+    match best {
+        Some((held, from, to)) if held > 0 && to - from >= 4 => Ok(centers[from..to].to_vec()),
+        _ => Err(Error::Invalid("the ball does not fit between the surfaces (try the other sides)".into())),
+    }
 }
 
 /// The ball centres `centers` with about `n` even steps: those nearer to the one before than a third of a step left out, balls put
@@ -2371,6 +2505,10 @@ fn law_stations_on(a: &NurbsSurface, b: &NurbsSurface, ae: NurbsSurface, be: Nur
         spine.iter().map(|x| x.0).collect()
     };
     let ring = start_ring(&mut centers, &ae, &be, Some(&on));
+    // (these lie on fitted offsets, each is moved onto its own radius below)
+    let count = centers.len();
+    centers = touching(centers.clone(), &ae, &be, rm, 0.1, Some(&on)).unwrap_or(centers);
+    let ring = ring && centers.len() == count;
     if is_closer() {
         centers = evenly(&centers, &ae, &be, rm);
     }
@@ -2637,7 +2775,9 @@ fn fillet_law(a: &NurbsSurface, b: &NurbsSurface, rmin: f64, rmax: f64, law: &dy
               fix: Option<&CenterFix>) -> Result<LawFillet, Error> {
     let first = fillet_law_once(a, b, rmin, rmax, law, section, side_a, side_b, tol, ends, fix)?;
     let (tangent, near) = (!matches!(section, Section::Fixed(_)), FILLET_TOL_PER_RADIUS * rmin);
-    Ok(closer(first, &|f| contact_miss(&f.0, &[a], &[b], tangent, near), &|| fillet_law_once(a, b, rmin, rmax, law, section, side_a, side_b, tol, ends, fix)))
+    let (miss, again) = (|f: &LawFillet| contact_miss(&f.0, &[a], &[b], tangent, near), || fillet_law_once(a, b, rmin, rmax, law, section, side_a, side_b, tol, ends, fix));
+    let built = closer(first, &miss, &again);
+    Ok(if ends.is_some() { nearer(built, &miss, &again) } else { built })
 }
 
 /// A fillet, its contact polylines and the smallest and largest radius used.
@@ -2659,7 +2799,8 @@ fn fillet_law_from(a: &NurbsSurface, b: &NurbsSurface, mut est: (f64, f64), law:
         }
     }
     let (tangent, near) = (!matches!(section, Section::Fixed(_)), FILLET_TOL_PER_RADIUS * used.0);
-    last.map(|f| closer(f, &|f| contact_miss(&f.0, &[a], &[b], tangent, near), &|| fillet_law_once(a, b, used.0, used.1, law, section, side_a, side_b, tol, ends, fix)))
+    let (miss, again) = (|f: &LawFillet| contact_miss(&f.0, &[a], &[b], tangent, near), || fillet_law_once(a, b, used.0, used.1, law, section, side_a, side_b, tol, ends, fix));
+    last.map(|f| closer(f, &miss, &again)).map(|f| if ends.is_some() { nearer(f, &miss, &again) } else { f })
 }
 
 #[allow(clippy::too_many_arguments)]

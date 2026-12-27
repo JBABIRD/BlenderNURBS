@@ -305,7 +305,7 @@ def _grown(sc, B, length):
     """B carried on past its four edges (None when it cannot be)."""
     try:
         for e in ("U0", "U1", "V0", "V1"):
-            B = sc.surface_extend(B, e, length)
+            B = sc.surface_extend(B, e, length, True)
     except ValueError:
         return None
     return B
@@ -633,7 +633,7 @@ class SURFCORE_OT_symmetric_fillet_line(bpy.types.Operator):
         ob[BUILD_KEY] = json.dumps({"tool": "SYMFILLETLINE", "curves": [crv.name], "surfaces": [A.name, Bo.name],
                                     "section": self._section(), "form": self.form, "flip": self.flip,
                                     "curvature": self.curvature, "range": list(rng) if rng else None,
-                                    "explicit": list(ex) if ex else None})
+                                    "explicit": list(ex) if ex else None, "own_uv": True})
         from .surftools import contact_curves, record_retrim, trim_choice
         trim = trim_choice(self)
         if trim == "COS":

@@ -178,22 +178,21 @@ def chained(context, cs):
 
 def basis_matrix(k, p, ts):
     """B-spline basis values N_i,p(t) for each t (rows) on the knot vector k (clamped)."""
-    k = np.asarray(k, dtype=np.float64)
+    k, ts = np.asarray(k, dtype=np.float64), np.asarray(ts, dtype=np.float64).reshape(-1)
     n = len(k) - p - 1
     out = np.zeros((len(ts), n))
-    for r, t in enumerate(ts):
-        if t >= k[-1]:
-            out[r, n - 1] = 1.0
-            continue
+    for at in range(0, len(ts), 1000):          # (all t of a block at once: a draft with 230 CVs took 25 s, 2026-12-26)
+        t = ts[at:at + 1000, None]
         N = ((k[:-1] <= t) & (t < k[1:])).astype(np.float64)
         for q in range(1, p + 1):
-            M = np.zeros(len(k) - q - 1)
-            for i in range(len(k) - q - 1):
-                a = (t - k[i]) / (k[i + q] - k[i]) * N[i] if k[i + q] > k[i] else 0.0
-                b = (k[i + q + 1] - t) / (k[i + q + 1] - k[i + 1]) * N[i + 1] if k[i + q + 1] > k[i + 1] else 0.0
-                M[i] = a + b
-            N = M
-        out[r] = N[:n]
+            m = len(k) - q - 1
+            up, down = k[q:q + m] - k[:m], k[q + 1:q + 1 + m] - k[1:1 + m]
+            N = np.where(up > 0, (t - k[:m]) / np.where(up > 0, up, 1.0) * N[:, :m], 0.0) \
+                + np.where(down > 0, (k[q + 1:q + 1 + m] - t) / np.where(down > 0, down, 1.0) * N[:, 1:m + 1], 0.0)
+        out[at:at + 1000] = N[:, :n]
+    end = ts >= k[-1]
+    out[end] = 0.0
+    out[end, n - 1] = 1.0
     return out
 
 

@@ -1067,9 +1067,14 @@ fn surface_join(a: SurfT, b: SurfT) -> PyResult<(SurfT, f64)> {
     let (s, g) = surfcore::ops::surface_join(&to_surface(a)?, &to_surface(b)?).map_err(err)?;
     Ok((from_surface(&s), g))
 }
+/// Extend a surface across an edge ("U0" ...). `roll`: for something that rolls on past the edge (the inputs of the fillet tools, taken in the order
+/// U0, U1, V0, V1), see `surfcore::ops::surface_carry_on`; the same as without it but beside a side (nearly) closed to a point.
 #[pyfunction]
-fn surface_extend(surface: SurfT, edge: &str, length: f64) -> PyResult<SurfT> {
-    Ok(from_surface(&surfcore::ops::surface_extend(&to_surface(surface)?, edge, length).map_err(err)?))
+#[pyo3(signature = (surface, edge, length, roll = false))]
+fn surface_extend(surface: SurfT, edge: &str, length: f64, roll: bool) -> PyResult<SurfT> {
+    let s = to_surface(surface)?;
+    let extend = if roll { surfcore::ops::surface_carry_on } else { surfcore::ops::surface_extend };
+    Ok(from_surface(&extend(&s, edge, length).map_err(err)?))
 }
 #[pyfunction]
 fn surface_offset(surface: SurfT, distance: f64) -> PyResult<SurfT> {
