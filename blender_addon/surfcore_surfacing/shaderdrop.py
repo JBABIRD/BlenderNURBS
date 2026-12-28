@@ -6,9 +6,9 @@ is not picked, only that one, and the pick stays; over nothing, nothing. Esc or 
 the surfaces that would get the shader are outlined and the status bar counts them. (Alias' help: "drag a shader onto selected objects".)
 A press and release on a swatch of the panel without moving is a click: the picked surfaces get the shader.
 
-Apply Shaders (Alias' help, Visualization > Apply Shaders): a click on geometry, or a box round it, gives it the current shader, by Component,
-Material, Object or Layer; a right click picks the shader up from the geometry (Alias: on the right button's radial menu). Another tool or Esc
-ends it."""
+Apply Shaders as Alias 2027.1 (alias_check/SHADERS_2027.md): the tool begins with nothing picked; a click on geometry, or a box round it, gives
+it the current shader and leaves nothing picked. Middle button: radial menu Assign By Component, Material, Object, Layer. Right button: radial
+menu Make Material Active, Shader Edit Tool, New From Current; the next click does it. Another tool ends it; Esc too (in Alias Esc does nothing)."""
 import bpy
 import numpy as np
 from bpy.props import EnumProperty, StringProperty
@@ -299,8 +299,70 @@ def reached(context, obs, by):
     return list(out.values())
 
 
+# Apply Shaders' steps (Alias' prompts): what a click does; chosen on the right button's radial menu
+STEPS = {"ASSIGN": "Click on the geometry that you wish to assign the shader to",
+         "ACTIVE": "Click on geometry to make its shader active",
+         "EDIT": "Click on geometry to open its shader in the Shader Editor",
+         "COPY": "Click on geometry to duplicate its shader"}
+_apply = {"step": "ASSIGN"}
+
+
+class SURFCORE_OT_apply_mode(bpy.types.Operator):
+    """What a click of Apply Shaders does, and what it reaches"""
+    bl_idname = "surfcore.apply_mode"
+    bl_label = "Apply Shaders"
+    bl_options = {'INTERNAL'}
+
+    step: EnumProperty(items=[(k, k.title(), v) for k, v in STEPS.items()], options={'SKIP_SAVE'})
+    by: EnumProperty(items=[("KEEP", "Keep", "")] + BY, default="KEEP", options={'SKIP_SAVE'})
+
+    @classmethod
+    def description(cls, _context, props):
+        return STEPS[props.step] if props.by == "KEEP" else next(t for k, _n, t in BY if k == props.by)
+
+    def execute(self, context):
+        _apply["step"] = self.step
+        if self.by != "KEEP":
+            context.window_manager.surfcore_shader_by = self.by
+        return {'FINISHED'}
+
+
+def _radial(layout, entries):
+    """Entries {side: (text, icon, properties)} in Blender's order of a pie: left, right, down, up."""
+    pie = layout.menu_pie()
+    for side in ("left", "right", "down", "up"):
+        if side in entries:
+            text, ic, props = entries[side]
+            op = pie.operator("surfcore.apply_mode", text=text, icon=ic)
+            for k, v in props.items():
+                setattr(op, k, v)
+        else:
+            pie.separator()
+
+
+class SURFCORE_MT_apply_by(bpy.types.Menu):
+    """Middle button: what a click reaches"""
+    bl_label = "Assign By"
+
+    def draw(self, context):
+        now = context.window_manager.surfcore_shader_by
+        name = dict((k, n) for k, n, _t in BY)
+        _radial(self.layout, {side: ("Assign By " + name[k], 'CHECKMARK' if k == now else 'NONE', {"step": "ASSIGN", "by": k})
+                              for side, k in (("up", "COMPONENT"), ("right", "MATERIAL"), ("down", "OBJECT"), ("left", "LAYER"))})
+
+
+class SURFCORE_MT_apply_tools(bpy.types.Menu):
+    """Right button: what a click does"""
+    bl_label = "Apply Shaders"
+
+    def draw(self, _context):
+        _radial(self.layout, {"up": ("Make Material Active", 'EYEDROPPER', {"step": "ACTIVE"}),
+                              "right": ("Shader Edit Tool", 'NODE_MATERIAL', {"step": "EDIT"}),
+                              "down": ("New From Current", 'DUPLICATE', {"step": "COPY"})})
+
+
 class SURFCORE_OT_apply_shaders(_InView, bpy.types.Operator):
-    """Apply Shaders: click surfaces, or drag a box round them, to give them the current shader; a right click takes the shader from a surface"""
+    """Apply Shaders: click surfaces, or drag a box round them, to give them the current shader. Middle button: what a click reaches; right button: tools"""
     bl_idname = "surfcore.apply_shaders"
     bl_label = "Apply Shaders"
     bl_options = {'INTERNAL'}
@@ -309,7 +371,13 @@ class SURFCORE_OT_apply_shaders(_InView, bpy.types.Operator):
         if context.area is None or context.mode != 'OBJECT':
             self.report({'INFO'}, "Apply Shaders: in Object Mode in a 3D view")
             return {'CANCELLED'}
+        from .shaderlib import pick_only
         self._press = None
+        _apply["step"] = "ASSIGN"
+        if context.selected_objects:                                # (as Alias: the tool begins with nothing picked)
+            with prompts.internal():
+                pick_only(context, [])
+                bpy.ops.ed.undo_push(message="Apply Shaders")
         _show(True, "")
         prompts.running(self, self._stop)
         context.window_manager.modal_handler_add(self)
@@ -324,19 +392,52 @@ class SURFCORE_OT_apply_shaders(_InView, bpy.types.Operator):
     def _say(self, context):
         from .shaderlib import current, name_of
         _state["key"] = key = current(context.scene)
-        prompts.set_status(context, f"Apply Shaders: {name_of(key)}.   ► Click the surfaces, or drag a box round them (by "
-                                    f"{context.window_manager.surfcore_shader_by.title()})   Right click: take the shader from a surface   Esc: end")
+        step = _apply["step"]
+        by = f", or drag a box (by {context.window_manager.surfcore_shader_by.title()})" if step == "ASSIGN" else ""
+        prompts.set_status(context, f"Apply Shaders: {name_of(key)}.   ► {STEPS[step]}{by}   Middle button: assign by ...   Right button: tools   "
+                                    "Esc: end")
 
     def _give(self, context, obs):
-        from .shaderlib import current, give
+        """A click or box as Alias: it picks or un-picks, and all that is picked then gets the shader (picked meanwhile in the Outliner, say);
+        nothing stays picked."""
+        from .shaderlib import current, give, pick_only, picked
+        was = picked(context)
+        obs = [o for o in was if o not in obs] + [o for o in obs if o not in was]
         obs = reached(context, obs, context.window_manager.surfcore_shader_by)
         if obs:
             with prompts.internal():
                 give(self, context, current(context.scene), obs)
+                pick_only(context, [])
                 bpy.ops.ed.undo_push(message="Apply Shaders")
 
+    def _tool(self, context, ob):
+        """A click in one of the right button's three steps."""
+        from .shaderlib import NONE, copy_of, key_of, name_of, shader_on
+        if ob is None:
+            return
+        step, m, scene = _apply["step"], shader_on(ob), context.scene
+        if step == "ACTIVE":
+            scene.surfcore_shader = NONE if m is None else key_of(m)
+            _apply["step"] = "ASSIGN"
+            self.report({'INFO'}, f"{name_of(scene.surfcore_shader)} is the current shader")
+            with prompts.internal():
+                bpy.ops.ed.undo_push(message="Make Material Active")        # (else undoing the next click would take the old shader back)
+            return
+        if m is None:
+            self.report({'INFO'}, f"{ob.name} has the default shader")
+            return
+        with prompts.internal():
+            if step == "COPY":
+                m = copy_of(m)
+                scene.surfcore_shader = "=" + m.name
+                self.report({'INFO'}, f"{m.name}: a copy, now the current shader")
+                bpy.ops.ed.undo_push(message="Duplicate Shader")
+            elif scene.surfcore_shader != key_of(m):                # (as Alias: the shader in the editor is the active one)
+                scene.surfcore_shader = key_of(m)
+                bpy.ops.ed.undo_push(message="Shader Edit Tool")
+            bpy.ops.surfcore.shader_editor(material=m.name)
+
     def modal(self, context, event):
-        from .shaderlib import key_of, shader_on
         if prompts.stopped(self):
             return {'CANCELLED'}
         if event.type == 'ESC' and event.value == 'PRESS':
@@ -347,12 +448,13 @@ class SURFCORE_OT_apply_shaders(_InView, bpy.types.Operator):
         if event.type == 'MOUSEMOVE':
             if self._press is None:
                 _f, ob = self._over(context, event)
-                _mark(o.name for o in (reached(context, [ob], context.window_manager.surfcore_shader_by) if ob is not None else []))
+                by = context.window_manager.surfcore_shader_by if _apply["step"] == "ASSIGN" else "COMPONENT"
+                _mark(o.name for o in (reached(context, [ob], by) if ob is not None else []))
             else:
                 region = self._press[0][0]
                 _state["mouse"] = (event.mouse_x - region.x, event.mouse_y - region.y)
                 a, b = self._press[1], _state["mouse"]
-                _state["box"] = a if max(abs(a[0] - b[0]), abs(a[1] - b[1])) > 6 else None
+                _state["box"] = a if _apply["step"] == "ASSIGN" and max(abs(a[0] - b[0]), abs(a[1] - b[1])) > 6 else None
             self._say(context)
             prompts._redraw_views(context)
             return {'PASS_THROUGH'} if self._press is None else {'RUNNING_MODAL'}
@@ -366,25 +468,20 @@ class SURFCORE_OT_apply_shaders(_InView, bpy.types.Operator):
             view, a = self._press
             b = (event.mouse_x - view[0].x, event.mouse_y - view[0].y)
             self._press = _state["box"] = None
-            if max(abs(a[0] - b[0]), abs(a[1] - b[1])) > 6:
-                obs = boxed(context, view, a, b)
+            if _apply["step"] != "ASSIGN":
+                self._tool(context, hit(context, view, a))
+            elif max(abs(a[0] - b[0]), abs(a[1] - b[1])) > 6:
+                self._give(context, boxed(context, view, a, b))
             else:
                 ob = hit(context, view, a)
-                obs = [ob] if ob is not None else []
-            self._give(context, obs)
+                self._give(context, [ob] if ob is not None else [])
             self._say(context)
             return {'RUNNING_MODAL'}
-        if event.type == 'RIGHTMOUSE' and event.value == 'PRESS':
-            found, ob = self._over(context, event)
-            if found is None:
+        if event.type in {'MIDDLEMOUSE', 'RIGHTMOUSE'} and event.value == 'PRESS' and not event.ctrl:
+            if self._over(context, event)[0] is None:
                 return {'PASS_THROUGH'}
-            m = shader_on(ob)
-            if m is not None:
-                context.scene.surfcore_shader = key_of(m)
-                self.report({'INFO'}, f"{m.name} is the current shader")
-            elif ob is not None:
-                self.report({'INFO'}, f"{ob.name} has the default shader")
-            self._say(context)
+            with prompts.internal():
+                bpy.ops.wm.call_menu_pie(name="SURFCORE_MT_apply_by" if event.type == 'MIDDLEMOUSE' else "SURFCORE_MT_apply_tools")
             return {'RUNNING_MODAL'}
         return {'PASS_THROUGH'}
 
@@ -423,7 +520,7 @@ def boxed(context, view, a, b):
     return out
 
 
-CLASSES = (SURFCORE_OT_shader_drag, SURFCORE_OT_apply_shaders)
+CLASSES = (SURFCORE_OT_shader_drag, SURFCORE_OT_apply_mode, SURFCORE_MT_apply_by, SURFCORE_MT_apply_tools, SURFCORE_OT_apply_shaders)
 
 
 def register():

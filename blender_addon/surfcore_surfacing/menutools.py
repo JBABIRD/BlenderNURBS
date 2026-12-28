@@ -1520,7 +1520,8 @@ def clean_up(scene, null_nodes=False, layers=True, shaders=True, cos=True, locat
                 bpy.data.collections.remove(c)
     if shaders:                                    # materials no object uses (Surfcore's own shade materials stay)
         named = _mentioned()
-        gone = [m for m in bpy.data.materials if m.users == 0 and m.library is None and m.name not in SURFCORE_MATERIALS
+        # (`sc_kept`: a shader that shaderlib.keep holds in the file)
+        gone = [m for m in bpy.data.materials if m.users - (m.use_fake_user and "sc_kept" in m) == 0 and m.library is None and m.name not in SURFCORE_MATERIALS
                 and m.name not in named]
         out["shaders"] = [m.name for m in gone]
         for m in gone:

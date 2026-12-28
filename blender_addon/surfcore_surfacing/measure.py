@@ -27,7 +27,7 @@ import math
 import blf
 import bpy
 from .borders import scene_ray_cast      # also meets surfaces drawn as their border
-from .nametable import in_scene
+from .nametable import drawn_in_scene
 import gpu
 import numpy as np
 from bpy.props import EnumProperty
@@ -1439,7 +1439,7 @@ def draw_locators():
     lines, labels, flat = [], [], ([], [])
     from .curveman import redrawn
     try:
-        for ob in in_scene(ctx.scene, LOC_KEY):
+        for ob in drawn_in_scene(ctx.scene, LOC_KEY):
             if not ob.visible_get():
                 continue
             d = _parsed(ob)

@@ -55,7 +55,7 @@ import json
 import sys
 
 from . import dense
-from .nametable import in_scene
+from .nametable import drawn_in_scene
 from .tips import tip
 import bpy
 import gpu
@@ -2250,7 +2250,7 @@ def _draw_labels():
 def _draw_view():
     try:
         scene = bpy.context.scene
-        obs = in_scene(scene, KEY)
+        obs = drawn_in_scene(scene, KEY)
         if obs:
             _draw_points(scene, obs)
             _draw_stress([o for o in obs if o.name in _stress])

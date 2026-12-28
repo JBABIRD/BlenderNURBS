@@ -219,9 +219,26 @@ def _carried(knots, at, a, b, u):
     return P
 
 
-def build(V, T, points, view, size):
+def own_limit(V, T, tris):
+    """The Max edge length Alias takes while none is typed in: 1.1 x the side of the mesh's cells (recorded on cells of 5 mm: an edge of 5.47 mm
+    stays, one of 5.525 is halved; also right for cells of 2.5 and 10 x 5 mm). The cells: the triangles `tris` under the profiles."""
+    q = V[T[tris]]
+    return 1.1 * float(np.median(np.linalg.norm(q - np.roll(q, -1, axis=1), axis=2)))
+
+
+def _columns(X, most):
+    """Parameters of the columns along the patch's sides, given as points at even parameters (n, 3 per side): the ends, where a side bends (0.3 % of
+    its length; Alias about 0.1 mm on 35), and the rest halved until no step is longer than `most`."""
+    t = np.linspace(0.0, 1.0, len(X))
+    long = np.max([np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(X[:, i:i + 3], axis=0), axis=1))]) for i in range(0, X.shape[1], 3)], axis=0)
+    cut = _needed(X, 0.003 * float(long[-1]))
+    out = [np.linspace(t[i], t[j], _halved(float(long[j] - long[i]), most) + 1)[:-1] for i, j in zip(cut, cut[1:])]
+    return np.concatenate(out + [[1.0]])
+
+
+def build(V, T, points, view, size=None):
     """The patch between two profiles (their four end points on the mesh, rows of `points`), seen along `view`: (P (rows, columns, 3), the
-    triangles the profiles run over). size: Max edge length."""
+    triangles the profiles run over). size: Max edge length, for the edges along and across, each direction by itself; None: `own_limit`."""
     view = _unit(np.asarray(view, float))
     p0, p1, q0, q1 = np.asarray(points, float).reshape(4, 3)
 
@@ -232,6 +249,8 @@ def build(V, T, points, view, size):
         q0, q1 = q1, q0
     A, tris = section(V, T, p0, p1, view)
     B, more = section(V, T, q0, q1, view)
+    if size is None:
+        size = own_limit(V, T, tris + more)
     N = np.cross(V[T[:, 1]] - V[T[:, 0]], V[T[:, 2]] - V[T[:, 0]])
     f0, f1 = 0.5 * (A[0] + A[-1]), 0.5 * (B[0] + B[-1])
     way = f1 - f0
@@ -262,24 +281,25 @@ def build(V, T, points, view, size):
     def tangents(a, b):
         a, b = a - f0, b - f1
         return d0 + np.cross(w0, a) - a + b @ back.T, d1 + np.cross(w1, b) + b - a @ on.T
-    # rows: where either section bends, the rest halved; columns: halved; no side longer than size / root 2, so that the diagonals keep within size
+    # rows: where either section bends, the rest halved; columns: the same along the sides; no edge longer than size (a diagonal may be, as in Alias)
     sa, sb = _shares(A), _shares(B)
     t = np.unique(np.concatenate([sa, sb]))
     both = np.column_stack([_at(A, sa, t), _at(B, sb, t)])
     t = t[_needed(both, 1e-3 * size)]
-    most = size / math.sqrt(2.0)
     n = np.maximum(np.linalg.norm(np.diff(_at(A, sa, t), axis=0), axis=1), np.linalg.norm(np.diff(_at(B, sb, t), axis=0), axis=1))
-    t = np.concatenate([np.linspace(a, b, _halved(x, most) + 1)[:-1] for a, b, x in zip(t[:-1], t[1:], n)] + [[1.0]])
+    t = np.concatenate([np.linspace(a, b, _halved(x, size) + 1)[:-1] for a, b, x in zip(t[:-1], t[1:], n)] + [[1.0]])
     if len(t) > MOST_ROWS:
         raise ValueError("the patch needs thousands of rows: a longer Max edge length")
     a, b = _at(A, sa, t), _at(B, sb, t)
     e0, e1 = tangents(a, b)
-    cols = _halved(float(np.linalg.norm(b - a, axis=1).max()), most)
-    if cols > MOST_ROWS:
+    if _halved(float(np.linalg.norm(b - a, axis=1).max()), size) > MOST_ROWS:
         raise ValueError("the patch needs thousands of columns: a longer Max edge length")
     if sides is not None:
-        return _carried(*sides, a, b, np.linspace(0.0, 1.0, cols + 1)), sorted(set(tris) | set(more))
-    u = np.linspace(0.0, 1.0, cols + 1)[None, :, None]
+        return _carried(*sides, a, b, _columns(np.array([np.concatenate(sides[1](x)[:2]) for x in np.linspace(0.0, 1.0, 129)]), size)), sorted(set(tris) | set(more))
+    far = int(np.argmax(np.linalg.norm(b - a, axis=1)))
+    u = np.linspace(0.0, 1.0, 129)[:, None]
+    u = _columns((2 * u ** 3 - 3 * u ** 2 + 1) * a[far] + (u ** 3 - 2 * u ** 2 + u) * e0[far] + (3 * u ** 2 - 2 * u ** 3) * b[far] + (u ** 3 - u ** 2) * e1[far], size)
+    u = u[None, :, None]
     P = ((2 * u ** 3 - 3 * u ** 2 + 1) * a[:, None] + (u ** 3 - 2 * u ** 2 + u) * e0[:, None]
          + (3 * u ** 2 - 2 * u ** 3) * b[:, None] + (u ** 3 - u ** 2) * e1[:, None])
     return P, sorted(set(tris) | set(more))
@@ -483,7 +503,7 @@ def _length(context, x):
 
 
 def put_in(ob, points, view, size, tol):
-    """Build and Stitch on an object's mesh: (triangles of the patch, its border sides that met no mesh)."""
+    """Build and Stitch on an object's mesh: (triangles of the patch, its border sides that met no mesh). size None: the mesh's own limit."""
     V, T, F = mc.arrays(ob)
     P, seeds = build(V, T, points, view, size)
     W, G, old, lone = stitch(V, T, P, seeds, view, tol)
@@ -521,8 +541,10 @@ class SURFCORE_OT_mesh_patch(bpy.types.Operator):
     points: FloatVectorProperty(size=12, options={'HIDDEN', 'SKIP_SAVE'})
     view: FloatVectorProperty(size=3, default=(0.0, 0.0, -1.0), options={'HIDDEN', 'SKIP_SAVE'})
     tessellation_size: FloatProperty(name="Max edge length", default=0.01, min=1e-7, unit='LENGTH', precision=4,
-                                     description="No side of the patch's triangles is longer than this (Alias: 10 mm); Whole Holes: the distance "
+                                     description="No edge of the patch along or across is longer than this (Alias: 10 mm); Whole Holes: the distance "
                                                  "between the patch's vertices")
+    mesh_limit: BoolProperty(name="Edges like the mesh's", default=False, options={'HIDDEN', 'SKIP_SAVE'},
+                             description="Take the length of the mesh's own cells in place of Max edge length, as Alias until a value is typed in")
     stitch_patch: BoolProperty(name="Stitch Patch", default=False,
                                description="Make the patch part of the mesh (Alias' Stitch button); off: a new mesh beside it")
     stitch_tolerance: FloatProperty(name="Stitch tolerance", default=0.0005, min=0.0, unit='LENGTH', precision=5,
@@ -558,13 +580,14 @@ class SURFCORE_OT_mesh_patch(bpy.types.Operator):
         if ob is None or ob.type != 'MESH':
             self.report({'INFO'}, "Mesh Patch: click a mesh, then the two end points of a profile on either side of the hole")
             return {'CANCELLED'}
+        size = None if self.mesh_limit else self.tessellation_size
         try:
             if self.stitch_patch:
-                n, lone = put_in(ob, self.points, self.view, self.tessellation_size, self.stitch_tolerance)
+                n, lone = put_in(ob, self.points, self.view, size, self.stitch_tolerance)
                 made = ob
             else:
                 V, T, _F = mc.arrays(ob)
-                P, seeds = build(V, T, self.points, self.view, self.tessellation_size)
+                P, seeds = build(V, T, self.points, self.view, size)
                 N = np.cross(V[T[seeds, 1]] - V[T[seeds, 0]], V[T[seeds, 2]] - V[T[seeds, 0]]).sum(axis=0)
                 X, G, _ring = grid(P, N)
                 made = mc.new_object(ob.name + " patch", X, G, ob, ob.data.polygons[0].use_smooth)
@@ -637,6 +660,11 @@ class SURFCORE_OT_mesh_patch(bpy.types.Operator):
         return {'FINISHED'} if total else {'CANCELLED'}
 
 
+def typed_in(scene):
+    """Whether Max edge length was ever set in this scene; until then the patch's edges go with the mesh's (as Alias)."""
+    return "surfcore_meshpatch_edge_m" in scene
+
+
 class SURFCORE_OT_mesh_patch_click(_Step, bpy.types.Operator):
     """Mesh Patch, the clicks in the view (Alias): the mesh, the first profile's two end points, the second one's; points can be moved; Build shows
     the patch, Stitch puts it in. The patch is only shown: leaving the tool without Stitch leaves the mesh as it was"""
@@ -706,14 +734,15 @@ class SURFCORE_OT_mesh_patch_click(_Step, bpy.types.Operator):
             return {'RUNNING_MODAL'}
         if name == "Build":
             try:
-                self.patch = build(*self.data, self.ends, self.view, s.surfcore_meshpatch_edge)[0]
+                self.patch = build(*self.data, self.ends, self.view, s.surfcore_meshpatch_edge if typed_in(s) else None)[0]
             except ValueError as e:
                 self.report({'INFO'}, f"Mesh Patch: {e}")
                 return {'RUNNING_MODAL'}
         elif self.patch is not None:
             ob = bpy.data.objects[self.mesh]
             done = bpy.ops.surfcore.mesh_patch('EXEC_DEFAULT', mesh=ob.name, points=[float(x) for p in self.ends for x in p],
-                                               view=[float(x) for x in self.view], tessellation_size=s.surfcore_meshpatch_edge, stitch_patch=True,
+                                               view=[float(x) for x in self.view], tessellation_size=s.surfcore_meshpatch_edge,
+                                               mesh_limit=not typed_in(s), stitch_patch=True,
                                                stitch_tolerance=s.surfcore_meshpatch_tolerance)
             if done == {'FINISHED'}:
                 bpy.ops.ed.undo_push(message="Mesh Patch")
@@ -823,7 +852,8 @@ def register_scene():
     from .units import real_length_property
     S = bpy.types.Scene
     S.surfcore_meshpatch_edge = real_length_property("surfcore_meshpatch_edge_m", 0.01, name="Max edge length", min=1e-7, precision=4,
-                                                     description="No side of the patch's triangles is longer than this (Alias: 10 mm)")
+                                                     description="No edge of the patch along or across is longer than this. Until a value is set, the edges are "
+                                                                 "about as long as the mesh's (as Alias)")
     S.surfcore_meshpatch_tolerance = real_length_property("surfcore_meshpatch_tolerance_m", 0.0005, name="Stitch tolerance", min=0.0, precision=5,
                                                           description="How far the patch's sides may lie off the mesh (Alias: 0.5 mm)")
 

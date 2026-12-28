@@ -182,6 +182,12 @@ ring = np.c_[0.5 + 0.3 * np.cos(t), 0.5 + 0.3 * np.sin(t)]
 got = np.sort(nm.crossings(nm.Path(ring, plane(ring) * 1000), [1, 0], [0.9, 0.613])[1])
 want = 0.5 + np.array([-1, 1]) * math.sqrt(0.09 - 0.113 ** 2)
 ok(len(got) == 2 and np.abs(got - want).max() < 1e-6, "an isoparm cut by a round trim, off by", f"{np.abs(got - want).max():.1e} (by the trim's chords {0.3 * (1 - math.cos(math.pi / 90)):.1e})")
+# several sets of curves at once: the tables they give one by one
+sets = [[(d, clamped(d, n), rng.normal(size=(d + n, 3)) * 100 + 5000, rng.uniform(0.5, 2, d + n) if r else None) for d, n, r in what]
+        for what in ([(3, 1, 0), (5, 3, 0), (3, 2, 1), (3, 4, 0)], [], [(1, 1, 0)], [(5, 2, 1), (3, 1, 0), (5, 1, 0), (3, 3, 0)] * 9)]
+one, all_ = [nm.beziers(x) for x in sets], nm.beziers_of(sets)
+ok(len(one) == len(all_) and all(list(a) == list(b) and all(np.array_equal(p, q) for k in a for p, q in zip(a[k], b[k])) for a, b in zip(one, all_)),
+   "the tables of", len(sets), "sets worked out at once are those of each by itself, number by number")
 # --- speed: 600 surfaces' borders
 curves = [(5, clamped(5, 3), np.c_[np.linspace(0, 400, 8), rng.normal(size=8) * 20, rng.normal(size=8)] + rng.uniform(-2000, 2000, 3), None) for _ in range(2400)]
 t0 = time.perf_counter()

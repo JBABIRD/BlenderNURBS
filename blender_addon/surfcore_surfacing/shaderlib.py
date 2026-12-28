@@ -18,6 +18,8 @@ from .nametable import objects_by_name
 
 SHADER_KEY = sn.SHADER_KEY
 DEFAULT = "metallic_silver"
+NONE = "-"                      # the default shader, made active with Apply Shaders (as Alias' DefaultShader)
+KEPT = "sc_kept"                # a shader Surfcore keeps in the file while no object has it
 
 
 # --------------------------------------------------------------------------- shaders: "<id>" of the library or "=<name>" of a material in the file
@@ -51,6 +53,8 @@ def key_of(mat):
 
 
 def name_of(key):
+    if key == NONE:
+        return "Default Shader"
     if key.startswith("="):
         return key[1:]
     m = in_file(key) if key in sn.BY_ID else None
@@ -62,7 +66,70 @@ def current(scene):
     key = scene.surfcore_shader
     if key.startswith("="):
         return key if key[1:] in bpy.data.materials else DEFAULT
-    return key if key in sn.BY_ID else DEFAULT
+    return key if key in sn.BY_ID or key == NONE else DEFAULT
+
+
+def keep(mat):
+    """The shader stays in the file while no object has it (Alias: until Delete Unused; here Edit > Delete > Clean Up)."""
+    if not mat.use_fake_user:
+        mat.use_fake_user = True
+        mat[KEPT] = True
+
+
+def _as_made(mat):
+    """Is this the library's shader, unchanged? (It is made again whenever it is assigned: no need to keep it.)"""
+    from .units import mm_per_unit
+    idn = mat.get(SHADER_KEY)
+    if idn not in sn.BY_ID or mat.name.split(".")[0] != sn.BY_ID[idn][1]:
+        return False
+
+    def values(m):
+        return [(n.name, s.identifier, tuple(v) if hasattr(v, "__len__") and not isinstance(v, str) else v)
+                for n in m.node_tree.nodes for s in n.inputs if not s.is_linked and hasattr(s, "default_value") for v in (s.default_value,)]
+    new = sn.make(bpy.data, idn, mm_per_unit(bpy.context.scene))
+    try:
+        return values(new) == values(mat)
+    finally:
+        bpy.data.materials.remove(new)
+
+
+class keeping:
+    """with keeping(obs): shaders the objects lose inside it, and that no other object has, stay in the file (Alias: an unused shader
+    stays in the Shader Lister)."""
+
+    def __init__(self, obs):
+        self.mats = {m.name: m for m in map(shader_on, obs) if m is not None and m.library is None}.values()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        for m in self.mats:
+            if m.users == 0 and not _as_made(m):
+                keep(m)
+        return False
+
+
+def numbered(name):
+    """The name of a copy as Alias gives it: "name#2", "name#3" ... (of a copy too)."""
+    base, sep, n = name.rpartition("#")
+    base = base if sep and n.isdigit() else name
+    n = 2
+    while f"{base}#{n}" in bpy.data.materials:
+        n += 1
+    return f"{base}#{n}"
+
+
+def copy_of(src):
+    """A copy of a shader: on no object, changed alone."""
+    m = src.copy()
+    m.name = numbered(src.name)
+    if SHADER_KEY in m:
+        m["sc_shader_from"] = m[SHADER_KEY]
+        del m[SHADER_KEY]
+    m.use_fake_user = False
+    keep(m)
+    return m
 
 
 # --------------------------------------------------------------------------- which objects take a shader
@@ -123,11 +190,12 @@ def assign(obs, mat):
     """Give the objects (targets()) the material; returns how many there were."""
     from . import is_surface
     from .cadio import set_display_material
-    for ob in obs:
-        if is_surface(ob):
-            set_display_material(ob, mat)
-        else:
-            _set_mesh(ob, mat)
+    with keeping(obs):
+        for ob in obs:
+            if is_surface(ob):
+                set_display_material(ob, mat)
+            else:
+                _set_mesh(ob, mat)
     return len(obs)
 
 
@@ -137,16 +205,17 @@ def to_default(obs):
     from . import is_surface, surface_material
     from .cadio import COLOR_MAT_KEY, set_display_material
     plain = surface_material(False)
-    for ob in obs:
-        if is_surface(ob):
-            set_display_material(ob, plain)
-            ob.pop(COLOR_MAT_KEY, None)
-        elif len(ob.data.materials):
-            for s in ob.material_slots:
-                if s.link == 'OBJECT':
-                    s.material = None
-                    s.link = 'DATA'
-            ob.data.materials.clear()
+    with keeping(obs):
+        for ob in obs:
+            if is_surface(ob):
+                set_display_material(ob, plain)
+                ob.pop(COLOR_MAT_KEY, None)
+            elif len(ob.data.materials):
+                for s in ob.material_slots:
+                    if s.link == 'OBJECT':
+                        s.material = None
+                        s.link = 'DATA'
+                ob.data.materials.clear()
     return len(obs)
 
 
@@ -170,6 +239,45 @@ def shader_on(ob):
     return None
 
 
+_makers = set()
+
+
+def makes_geometry(idname):
+    """Do this tool's new surfaces get the current shader? Those of the Surfaces tab and Surface Offset; not the tools that take surfaces apart or
+    copy them (the pieces keep theirs)."""
+    if not _makers:
+        from .palette import SURFACES
+        _makers.update(e[1] for e in SURFACES if len(e) > 1 and str(e[1]).startswith("surfcore."))
+        _makers.update(e[2] for e in SURFACES if len(e) > 2 and e[1] == "MENU")
+        _makers.add("surfcore.surface_offset")
+    return idname in _makers
+
+
+class for_new_geometry:
+    """with for_new_geometry(context, idname): surfaces a tool makes inside it get the current shader (Alias 2027.1: the active one). Only when a
+    shader was chosen in this file: until then everything stays as it was."""
+
+    def __init__(self, context, idname):
+        scene = context.scene
+        self.key = current(scene) if scene.is_property_set("surfcore_shader") and makes_geometry(idname) else NONE
+        if scene.surfcore_shader != self.key:               # (its material is no longer in the file)
+            self.key = NONE
+
+    def __enter__(self):
+        self.had = set(bpy.data.objects.keys()) if self.key != NONE else None
+        return self
+
+    def __exit__(self, kind, *_exc):
+        if self.had is None or kind is not None:
+            return False
+        from . import is_surface
+        obs = [o for o in bpy.data.objects if o.name not in self.had and is_surface(o) and takes(o) and shader_on(o) is None]
+        mat = material_of(self.key) if obs else None
+        if mat is not None:
+            assign(obs, mat)
+        return False
+
+
 def said(n):
     return f"{n} picked surface{'s' if n != 1 else ''}"
 
@@ -181,6 +289,12 @@ def give(op, context, key, obs=None):
         context.scene.surfcore_shader = key
         op.report({'INFO'}, f"{name_of(key)} is the current shader. Nothing is picked: pick surfaces and click it again, drag it onto a "
                             "surface, or use Apply Shaders")
+        return {'FINISHED'}
+    if key == NONE:
+        n = to_default(obs)
+        context.scene.surfcore_shader = key
+        op.report({'INFO'}, f"Default Shader: {n} object{'s' if n != 1 else ''}")
+        redraw(context)
         return {'FINISHED'}
     mat = material_of(key)
     if mat is None:
@@ -256,27 +370,96 @@ class SURFCORE_OT_shader_pick_up(bpy.types.Operator):
 
 
 class SURFCORE_OT_shader_duplicate(bpy.types.Operator):
-    """Copy the current shader and give the copy to the picked objects: changed there, the others keep theirs"""
+    """Copy the current shader: the copy becomes the current one, no object gets it (assign it with Assign to Picked)"""
     bl_idname = "surfcore.shader_duplicate"
     bl_label = "Duplicate Shader"
     bl_options = {'REGISTER', 'UNDO'}
 
     def execute(self, context):
         src = material_of(current(context.scene))
-        m = src.copy()
-        m.name = src.name + " Copy"
-        if SHADER_KEY in m:
-            m["sc_shader_from"] = m[SHADER_KEY]
-            del m[SHADER_KEY]
-        obs = picked(context)
-        if obs:
-            assign(obs, m)
-        else:
-            m.use_fake_user = True              # (nothing carries it yet: a saved file would lose it)
+        if src is None:
+            self.report({'INFO'}, "Duplicate Shader: the default shader has no copy, use New Shader")
+            return {'CANCELLED'}
+        m = copy_of(src)
         context.scene.surfcore_shader = "=" + m.name
-        self.report({'INFO'}, f"{m.name}: a copy" + (f" on {len(obs)} object(s)" if obs else ", now the current shader"))
+        self.report({'INFO'}, f"{m.name}: a copy, now the current shader")
         redraw(context)
         return {'FINISHED'}
+
+
+class SURFCORE_OT_shader_new(bpy.types.Operator):
+    """A new, plain shader: it becomes the current one, no object gets it (assign it with Assign to Picked)"""
+    bl_idname = "surfcore.shader_new"
+    bl_label = "New Shader"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        m = bpy.data.materials.new("Shader" if "Shader" not in bpy.data.materials else numbered("Shader"))
+        if m.node_tree is None:
+            m.use_nodes = True
+        keep(m)
+        context.scene.surfcore_shader = "=" + m.name
+        self.report({'INFO'}, f"{m.name}: a new shader, now the current one")
+        redraw(context)
+        return {'FINISHED'}
+
+
+class SURFCORE_OT_shader_delete(bpy.types.Operator):
+    """Delete the current shader: the objects that have it get the default shader, which becomes the current one"""
+    bl_idname = "surfcore.shader_delete"
+    bl_label = "Delete Shader"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def invoke(self, context, event):
+        key = current(context.scene)
+        if material_of(key, make=False) is None:
+            return self.execute(context)
+        return context.window_manager.invoke_confirm(self, event, title="Delete Shader", message=f"OK to delete the shader {name_of(key)}?",
+                                                     confirm_text="Delete")
+
+    def execute(self, context):
+        from . import is_surface
+        key = current(context.scene)
+        m = material_of(key, make=False)
+        if m is None or m.library is not None:
+            self.report({'INFO'}, "Delete Shader: " + ("the default shader stays" if key == NONE else f"{name_of(key)} is not in the file"))
+            return {'CANCELLED'}
+        name = m.name
+        with objects_by_name():
+            obs = [o for o in bpy.data.objects if is_surface(o) and shader_on(o) == m]
+        to_default(obs)
+        bpy.data.materials.remove(m)                    # (takes it off the meshes too)
+        context.scene.surfcore_shader = NONE
+        self.report({'INFO'}, f"{name} is deleted" + (f"; {len(obs)} surface{'s have' if len(obs) != 1 else ' has'} the default shader" if obs else ""))
+        redraw(context)
+        return {'FINISHED'}
+
+
+class SURFCORE_OT_shader_pick_objects(bpy.types.Operator):
+    """Pick the objects that have the current shader, instead of what is picked"""
+    bl_idname = "surfcore.shader_pick_objects"
+    bl_label = "Pick Objects"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        from .picking import is_templated
+        key = current(context.scene)
+        m = material_of(key, make=False)
+        obs = [o for o in context.visible_objects if takes(o) and not is_templated(o) and shader_on(o) == m] if m is not None or key == NONE else []
+        pick_only(context, obs)
+        self.report({'INFO'}, f"{name_of(key)}: {len(obs)} object{'s' if len(obs) != 1 else ''}")
+        return {'FINISHED'}
+
+
+def pick_only(context, obs):
+    """Pick these objects and nothing else."""
+    from . import remember_selection
+    for o in context.selected_objects:
+        o.select_set(False)
+    for o in obs:
+        o.select_set(True)
+    context.view_layer.objects.active = obs[0] if obs else None
+    remember_selection(context.view_layer)
 
 
 class SURFCORE_OT_shader_reset(bpy.types.Operator):
@@ -376,9 +559,11 @@ class SURFCORE_OT_shader_editor(bpy.types.Operator):
     bl_label = "Shader Editor"
     bl_options = {'INTERNAL'}
 
+    material: StringProperty(options={'HIDDEN', 'SKIP_SAVE'}, description="The material to show, instead of the picked object's")
+
     def execute(self, context):
-        obs = picked(context)
-        m = shader_on(obs[0]) if obs else None
+        obs = [] if self.material else picked(context)
+        m = bpy.data.materials.get(self.material) if self.material else shader_on(obs[0]) if obs else None
         if m is None:
             m = material_of(current(context.scene), make=not obs)
         if m is None or m.node_tree is None:
@@ -488,6 +673,8 @@ def _all_entries(self, _context):
 
 def _all_get(_self):
     key = current(bpy.context.scene)
+    if key == NONE:
+        return 0
     if key.startswith("="):
         m = bpy.data.materials.get(key[1:])
         key = (m.get("sc_shader_from") if m is not None else None) or DEFAULT
@@ -609,7 +796,11 @@ def draw_control(layout, context):
         col.label(text=name_of(key))
     col.operator("surfcore.shader_assign", text="Assign to Picked", icon='CHECKMARK').shader = key
     col.operator("surfcore.shader_pick_up", text="Pick Up", icon='EYEDROPPER')
-    col.operator("surfcore.shader_duplicate", text="Duplicate", icon='DUPLICATE')
+    col.operator("surfcore.shader_pick_objects", text="Pick Objects", icon='RESTRICT_SELECT_OFF')
+    pair = col.row(align=True)
+    pair.operator("surfcore.shader_new", text="New", icon='ADD')
+    pair.operator("surfcore.shader_duplicate", text="Duplicate", icon='DUPLICATE')
+    pair.operator("surfcore.shader_delete", text="", icon='TRASH')
     col.operator("surfcore.shader_default", text="Default Shader", icon='X')
     if mat is not None and mat.library is None:
         vals = cur.column(align=True)
@@ -662,7 +853,8 @@ def _on_import(got, *_args):
         print(f"surfcore: unit of the appended shaders: {e!r}")
 
 
-CLASSES = (SURFCORE_OT_shader_assign, SURFCORE_OT_shader_default, SURFCORE_OT_shader_pick_up, SURFCORE_OT_shader_duplicate, SURFCORE_OT_shader_reset,
+CLASSES = (SURFCORE_OT_shader_assign, SURFCORE_OT_shader_default, SURFCORE_OT_shader_pick_up, SURFCORE_OT_shader_duplicate, SURFCORE_OT_shader_new,
+           SURFCORE_OT_shader_delete, SURFCORE_OT_shader_pick_objects, SURFCORE_OT_shader_reset,
            SURFCORE_OT_shader_preview, SURFCORE_OT_shader_library, SURFCORE_OT_shader_editor, SURFCORE_MT_visualization)
 
 
@@ -698,6 +890,7 @@ def unregister():
     if hasattr(bpy.types.Scene, "surfcore_shader"):
         del bpy.types.Scene.surfcore_shader
     _swatch.clear()
+    _makers.clear()
     _items["all"] = []
     for c in reversed(CLASSES):
         bpy.utils.unregister_class(c)

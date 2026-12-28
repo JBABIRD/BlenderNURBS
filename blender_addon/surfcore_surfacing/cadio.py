@@ -24,6 +24,7 @@ import bpy
 from bpy.app.handlers import persistent
 
 from . import iges_write  # noqa: F401 - used by others
+from .nametable import objects_by_name
 from .stepfile import ExportSTEP
 from .cadshare import (DEFAULT_COLLECTIONS, FILE_KEY, FOREIGN_CURVE, FOREIGN_CV, FOREIGN_SURF, FOREIGN_TRIM, LEVEL_KEY, ExportIGES,  # noqa: F401
                        _ensure_principled, _foreign_curve, _foreign_surface, _group_of, _level_of, _M, _native_curves, _native_surfaces,
@@ -231,6 +232,10 @@ class SURFCORE_OT_export_iges(ExportIGES, bpy.types.Operator):
     def _collect(self, objects, scene):
         return collect(objects, scene, self.structure)
 
+    def execute(self, context):
+        with objects_by_name(changes=True):     # each surface's display is looked up: one table, not a search each (3 s at 5000 surfaces)
+            return super().execute(context)
+
 
 class SURFCORE_OT_export_step(ExportSTEP, bpy.types.Operator):
     """Export STEP: NURBS surfaces (trimmed included), solids and curves, with groups in groups, layers, names and colours"""
@@ -239,6 +244,10 @@ class SURFCORE_OT_export_step(ExportSTEP, bpy.types.Operator):
 
     def _sources(self, objects, scene):
         return _stored_entries, object_color, _collections_of(len(objects))
+
+    def execute(self, context):
+        with objects_by_name(changes=True):
+            return super().execute(context)
 
 
 # --------------------------------------------------------------------------- objects of the Surfcore IGES add-on

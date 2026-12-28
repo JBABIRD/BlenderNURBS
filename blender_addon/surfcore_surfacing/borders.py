@@ -571,6 +571,8 @@ def scene_ray_cast(context, depsgraph, origin, direction):
     """ray_cast, which also meets the surfaces drawn as their border (their evaluated mesh has no faces)."""
     res = ray_cast(context.scene, depsgraph, origin, direction)
     best = (res[1] - Vector(origin)).length if res[0] else None
+    if not any(g.users for g in bpy.data.node_groups if g.name.startswith(GROUP) or "sc_version" in g):
+        return res                                       # nothing is drawn as its border (the loop asks every object: 0.1 s at 44 000)
     for disp in context.visible_objects:
         if not disp.get("sc_display") or not has_border_modifier(disp):
             continue
@@ -600,11 +602,15 @@ def _later():
 
 
 def register():
+    from .nametable import hook
+    hook()
     bpy.app.handlers.load_post.append(_on_load)
     bpy.app.timers.register(_later, first_interval=0.5)
 
 
 def unregister():
+    from .nametable import unhook
+    unhook()
     if bpy.app.timers.is_registered(_warm_step):
         bpy.app.timers.unregister(_warm_step)
     _warm["scheduled"] = False

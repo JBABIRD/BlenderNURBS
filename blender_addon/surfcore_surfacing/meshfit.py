@@ -1867,11 +1867,11 @@ def edge_labels(S, flipped=False):
 
 
 def _labels_live(context):
-    ob = bpy.data.objects.get(_labels["ob"] or "")
-    if ob is None:
-        return None
     ops = context.window_manager.operators
-    if not ops or ops[-1].bl_idname != "SURFCORE_OT_combine_surfaces":
+    if not _labels["ob"] or not ops or ops[-1].bl_idname != "SURFCORE_OT_combine_surfaces":
+        return None
+    ob = bpy.data.objects.get(_labels["ob"])    # (a search through the whole file: only when it is needed; this is asked at every redraw)
+    if ob is None:
         return None
     act = context.view_layer.objects.active
     if act is not ob and not (act is not None and act.parent is ob):

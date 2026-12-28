@@ -165,3 +165,17 @@ Open:
 ## Several picked curves (2026-12-25)
 Alias' help (Fit Curve): "You can also select additional curves to fit"; each picked curve gets its own fit, edited on its own. Surfcore joined several picked curves into one until v0.469.0; since v0.470.0 it makes a fit for
 each, and joining is an option of its own (Join Curves, off; not in Alias). Histories with several curves stay joined. In Alias 2027.1 itself two curves picked before the start over the API gave no fit, so this is from the help, not recorded.
+
+## The three curves that are left, described exactly (2026-12-28)
+
+No new round of searching; nothing in the fitter was changed. By the measure used so far (largest difference of a CV) 38 of the 41 recorded curves are within 0.42 mm, as before. For the other three the same fits were also compared as curves
+(4001 points each way, distance to the other curve's chords):
+
+| Source (number in `smooth`, from 1) | Length | Largest CV difference | Curves apart, largest | mean | Farthest from the source, Surfcore / Alias | Why |
+|---|---|---|---|---|---|---|
+| 5: CVs (0, -21.1) (99.9, -7.9) (173.3, -3.9) (259.7, -2.1) (362.9, 3.9) (479, 21.1) | 481 mm | 5.96 mm | 0.055 mm | 0.027 | 0.162 / 0.143 | another start, near tie (1.141 against 1.106) |
+| 8: (0, -29.7) (80.1, 10.3) (177.9, 29.9) (243.7, 35.5) (358.4, 33.3) (395.2, 29.7) | 406 | 1.97 | 0.020 | 0.011 | 0.310 / 0.322 | another start, near tie (0.646 against 0.608) |
+| 25: (0, 17.1) (101.2, -18.6) (256.9, -26.9) (378.8, -20.8) (406.7, -13.2) (561.9, -17.1) | 567 | 2.49 | 0.047 | 0.016 | 1.053 / 1.055 | one block of passes too many |
+
+So the CVs slide along nearly the same curve: a user sees the inner CVs of the fit up to 6 mm from where Alias puts them, the curve itself does not visibly change. Compared as curves, 28 of the 41 are within 0.001 mm of Alias', 38 within 0.01 and all
+within 0.055. This says nothing about sources unlike these (planar, one or two bends, degree 3, one span): the projections above differ by more.

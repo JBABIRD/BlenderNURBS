@@ -9,9 +9,10 @@ decorated with `@objects_by_name()`) the lookups use a table made once.
 `objects_by_name()` is for code that creates, removes and renames no objects inside it. `objects_by_name(changes=True)` is for
 code that may (a tool's run, the depsgraph handler, history): what the table gives is looked at again (is it still there, has it
 still this name?), and what it does not have is searched in the file, so that the answer is always that of
-bpy.data.objects.get. No object references outlive the block, and an undo or a file opened inside one empties it (`forget`)."""
+bpy.data.objects.get. No object references outlive the block (drawn_in_scene apart), and an undo or a file opened inside one empties it (`forget`)."""
 
 import contextlib
+import time
 
 import bpy
 import numpy as np
@@ -119,10 +120,99 @@ def with_ids(ids):
     return {int(here[i]): obs[i] for i in at}
 
 
+_kept = {}              # {scene's session id: {"ids": the ids of its objects, "keys": {key: ([objects that have it], {their ids})}, "at": when, "took": seconds}}, see
+                        # drawn_in_scene
+MANY = 200              # from so many updated objects on they are not looked at one by one
+OLDEST = 1.0            # seconds after which a kept list is made again in any case (a key written by a script tells nobody), or 100 times
+                        # as long as making it took: at 44 000 objects one step of a drag takes a second
+
+
 def in_scene(scene, key):
-    """The scene's objects that have this key, in their order (for what is asked at every redraw: values() and the test in place take a quarter of
-    the time of a loop with a function call per object)."""
+    """The scene's objects that have this key, in their order (values() and the test in place take a quarter of the time of a loop with a function
+    call per object). What is asked at every redraw takes drawn_in_scene."""
     return [o for o in scene.objects.values() if key in o]
+
+
+def drawn_in_scene(scene, key):
+    """in_scene for the drawing: four overlays ask at every redraw, 45 ms each at 44 000 objects, and a view is drawn eight times after each
+    change. The answer is kept until an update shows another one (_look), an undo, another file, or for OLDEST seconds. Tools ask in_scene."""
+    if _look not in bpy.app.handlers.depsgraph_update_post:
+        return in_scene(scene, key)
+    now = time.monotonic()
+    kept = _kept.get(scene.session_uid)
+    if kept is not None and now - kept["at"] > max(OLDEST, 100.0 * kept["took"]):
+        kept = None
+    if kept is not None and key in kept["keys"]:
+        obs = kept["keys"][key][0]
+        try:
+            if all([key in o for o in obs]):
+                return list(obs)
+        except ReferenceError:                          # deleted since
+            pass
+        kept = None
+    obs = scene.objects.values()
+    if kept is None:
+        kept = _kept[scene.session_uid] = {"ids": np.array([o.session_uid for o in obs], np.int32), "keys": {}, "at": now, "took": 0.0}
+    found = [o for o in obs if key in o]
+    kept["keys"][key] = found, {o.session_uid for o in found}
+    kept["took"] = max(kept["took"], time.monotonic() - now)
+    return list(found)
+
+
+def _forget_kept(*_args):
+    _kept.clear()
+
+
+@bpy.app.handlers.persistent
+def _look(scene, depsgraph):
+    """After an update: are the kept lists still right? Not when one of the updated objects has a key and is not in its list (or the other way
+    round), nor when an object came into the scene or left it."""
+    if not _kept:
+        return
+    try:
+        kept = _kept.get(scene.session_uid)
+        if kept is None or len(_kept) > 1 or bpy.context.scene != scene:
+            return _forget_kept()
+        for n, u in enumerate(depsgraph.updates):
+            if n >= MANY:
+                return _forget_kept()
+            ob = u.id.original
+            if isinstance(ob, bpy.types.Object):
+                uid = ob.session_uid
+                if any([(key in ob) != (uid in ids) for key, (_obs, ids) in kept["keys"].items()]):
+                    return _forget_kept()
+        if depsgraph.id_type_updated('SCENE') or depsgraph.id_type_updated('COLLECTION'):
+            ids = np.zeros(len(scene.objects), np.int32)
+            if len(ids):
+                scene.objects.foreach_get("session_uid", ids)
+            if not np.array_equal(ids, kept["ids"]):
+                _forget_kept()
+    except (AttributeError, ReferenceError, RuntimeError):
+        _forget_kept()
+
+
+@bpy.app.handlers.persistent
+def _before_other(*_args):
+    _forget_kept()                                      # (an undo frees objects without telling Python)
+
+
+def _hooks():
+    h = bpy.app.handlers
+    return ((h.depsgraph_update_post, _look), *((hs, _before_other) for hs in (h.undo_pre, h.redo_pre, h.undo_post, h.redo_post, h.load_pre, h.load_post)))
+
+
+def hook():
+    """The handlers that keep drawn_in_scene's lists right (borders.register)."""
+    unhook()
+    for hs, f in _hooks():
+        hs.append(f)
+
+
+def unhook():
+    _forget_kept()
+    for hs, f in _hooks():
+        while f in hs:
+            hs.remove(f)
 
 
 def with_keys(keys):

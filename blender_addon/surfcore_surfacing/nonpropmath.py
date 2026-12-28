@@ -119,6 +119,24 @@ def beziers(curves):
     return out
 
 
+def beziers_of(sets):
+    """[beziers(curves) for curves in sets], worked out in one go; the same tables."""
+    n = [len(c) for c in sets]
+    first = np.cumsum([0] + n)
+    out, seen = [{} for _ in sets], [[] for _ in sets]
+    of = np.repeat(np.arange(len(sets)), n)
+    for key, (N, own) in beziers([c for s in sets for c in s]).items():
+        mine = of[own]                                      # (rising: `own` is)
+        cut = np.nonzero(np.diff(mine))[0] + 1
+        a = np.concatenate([[0], cut])
+        for i, x, y in zip(mine[a].tolist(), a.tolist(), [*cut.tolist(), len(mine)]):
+            seen[i].append((int(own[x]), key, N[x:y].copy(), own[x:y] - first[i]))
+    for t, s in zip(out, seen):
+        for _at, key, N, own in sorted(s, key=lambda x: x[0]):
+            t[key] = N, own
+    return out
+
+
 def straight(A, B, own):
     """Straight pieces A[i] .. B[i] as spans of degree 1."""
     A, B = (np.asarray(x, dtype=np.float64).reshape(-1, 3) for x in (A, B))

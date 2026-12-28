@@ -407,7 +407,7 @@ def t_mouse():
                 f = NS(start=(0.0, 0.0), kind=kind, button=button, mods=(False, False), report=lambda *a: None)
                 f._world_per_pixel = lambda p, f=f: pk.SURFCORE_OT_mouse._world_per_pixel(f, p)
                 f._set = lambda A, f=f: pk.SURFCORE_OT_mouse._set(f, A)
-                f._screen_dir = lambda a, f=f: pk.SURFCORE_OT_mouse._screen_dir(f, a)
+                f._ray = lambda q, f=f: pk.SURFCORE_OT_mouse._ray(f, q)
                 f._drag_along = lambda a, dd, f=f: pk.SURFCORE_OT_mouse._drag_along(f, a, dd)
                 if not pk.SURFCORE_OT_mouse._begin(f, c):
                     case(tag + ": begins", False)

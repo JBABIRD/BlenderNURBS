@@ -170,11 +170,14 @@ rows.insert(len([r for r in rows if r["group"] == "Foundations"]), {
     "group": "Foundations", "tool": "Floating Tool Options", "status": "tested", "version": "0.122.0", "alias_ref": "",
     "detail": "The options of the last Surfcore tool float in a compact window of their own; changing one re-runs the "
               "tool; Trim Control shows there while Trim Surface runs. UI-tested on Surface Offset, Align, Rebuild "
-              "Surface and Trim Surface."})
+              "Surface and Trim Surface. v0.490.0: compared with Alias 2027.1 (alias_check/TOOL_WINDOWS_2027.md): opens at the start of the tools "
+              "with a control window, options count while a tool waits. Different: Move and Pick Object keep the last tool's options, Esc ends "
+              "the tool, no Update / Undo All / Next."})
 rows.insert(len([r for r in rows if r["group"] == "Foundations"]), {
-    "group": "Foundations", "tool": "Palette icons and groups", "status": "tested", "version": "0.121.0", "alias_ref": "",
+    "group": "Foundations", "tool": "Palette icons and groups", "status": "checked", "version": "0.121.0", "alias_ref": "",
     "detail": "A line icon for every palette tool and tab, each of Alias' sub-groups in a box, Palette columns setting. "
-              "Smoke test: every entry has its icon."})
+              "Smoke test: every entry has its icon. v0.490.0: compared with Alias 2027.1 (alias_check/PALETTE_2027.md): order and sub-groups as "
+              "Alias; Surfcore shows all members of a sub-group, its icons are its own."})
 keys = [(r["group"], r["tool"]) for r in rows]
 assert len(keys) == len(set(keys)), [k for k in keys if keys.count(k) > 1]
 json.dump(rows, open(OUT, "w", encoding="utf-8"), ensure_ascii=False)

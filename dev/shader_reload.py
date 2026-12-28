@@ -53,6 +53,7 @@ go.shader_assign(shader="leather_tan")
 pick(c)
 go.shader_assign(shader="chrome")
 go.shader_duplicate()
+go.shader_assign()
 sn.color_socket(sl.shader_on(a)).default_value = (0.1, 0.2, 0.3, 1.0)
 sl.shader_on(a).name = "Seat"
 pick(b)
@@ -64,14 +65,14 @@ bpy.data.objects["B"].name = "Beta"
 bpy.context.view_layer.update()
 ok("renamed surface", on("Beta") == "Seat")
 go.clean_up()
-ok("after Clean Up", on("A") == "Seat" and on("C") == "Chrome Copy", on("A"), on("C"))
+ok("after Clean Up", on("A") == "Seat" and on("C") == "Chrome#2", on("A"), on("C"))
 bpy.context.scene.surfcore_zebra = True
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     f = os.path.join(tmp, "t.blend")
     bpy.ops.wm.save_as_mainfile(filepath=f)
     bpy.ops.wm.open_mainfile(filepath=f)
     root.remember_selection(bpy.context.view_layer)
-    ok("opened again, under Zebra", on("A") == on("Beta") == "Seat" and on("C") == "Chrome Copy", on("A"), on("Beta"), on("C"))
+    ok("opened again, under Zebra", on("A") == on("Beta") == "Seat" and on("C") == "Chrome#2", on("A"), on("Beta"), on("C"))
     bpy.context.scene.surfcore_zebra = False
     bpy.context.view_layer.update()
     shown = root.display_child(bpy.data.objects["A"]).material_slots[0].material.name
@@ -87,7 +88,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
        and all(abs(x.outputs[0].default_value * k - 1) < 1e-5 for x in sn.unit_nodes(bpy.data)), m.name)
     ok("Zebra Stripes is a shader, the shade Zebra leaves it alone", on("Z") == "Zebra Stripes"
        and root.display_child(bpy.data.objects["Z"]).material_slots[0].material.name == "Zebra Stripes", on("Z"))
-    ok("current shader kept", sl.current(bpy.context.scene) == "=Chrome Copy", bpy.context.scene.surfcore_shader)
+    ok("current shader kept", sl.current(bpy.context.scene) == "=Chrome#2", bpy.context.scene.surfcore_shader)
     col, name = cad.object_color(bpy.data.objects["A"])
     ok("export: colour and name", name == "Seat" and abs(col[0] - cad.linear_to_srgb(0.1)) < 1e-4, col, name)
     # what Blender's Asset Browser runs at a drop: the material onto the object (its display) under the mouse

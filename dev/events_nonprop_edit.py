@@ -204,7 +204,7 @@ def steps():
     yield 0.4
     made = [o.name for o in bpy.data.objects if o.name not in had and root.is_surface(o)]
     ok(from_tool == "surfcore.skin" and len(made) == 1 and pane() is not None, "Skin waits and takes its curves from the stretched view", from_tool, made)
-    if from_tool and not made:
+    if sys.modules[M + ".prompts"].waiting["tool"]:        # (it waits for the next curves, as Alias' tools)
         yield from key('ESC')
     # --- combs, a trimmed surface, the picture of a stretched trim
     pick()

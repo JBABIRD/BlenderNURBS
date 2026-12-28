@@ -3,9 +3,9 @@
 
 The stroke is drawn on the construction plane (the ground in perspective views, the view plane
 through the origin in orthographic views), as the other curve tools. On release it is fitted with
-a curve of the set degree (Alias: 3). As Alias 2027.1 (alias_check/SKETCH_2027.md): the tolerance (3 mm) thins the stroke, every
-three points left give a span (its own count, span_points), up to Maximum Spans (2), and a fit of one span is Alias' (not on every zigzag).
-The fit of two and more spans is open: here least squares with uniform knots, mostly nearer to the stroke than Alias'.
+a curve of the set degree (Alias: 3), as Alias 2027.1 does it (sketchfit.py; alias_check/SKETCH_2027.md): the tolerance counts in pixels of the
+screen, so it thins a stroke by what the hand did, whatever the zoom; every three points left give a span, up to Maximum Spans (2).
+Where that rule gives nothing (strokes nearly straight) the fit is Surfcore's own: least squares with uniform knots.
 Pivot Position as Alias (default First CV). Alias' option defaults are from its option window.
 """
 import bpy
@@ -19,6 +19,7 @@ from .units import real_length_property
 
 _stroke = {"pts": []}           # screen points of the stroke being drawn (for the overlay)
 _handle = None
+RECORDED_PIXEL = 2.4150943      # mm: the view the strokes of alias_check/sketch_2027.json were drawn in
 
 
 def _sc():
@@ -78,24 +79,42 @@ def _off(crv, points):
     return max(float(np.linalg.norm(np.array(sc.curve_closest(crv, tuple(p))[1]) - p)) for p in points)
 
 
-def fit_stroke(points, degree, tol, max_spans):
-    """(curve, spans, deviation). As Alias 2027.1: a third as many spans as points count (span_points, rounded down), max_spans at most;
-    one span as Alias from the thinned stroke, more by least squares with uniform knots (Alias' own fit is open, alias_check/SKETCH_2027.md).
-    A finely drawn stroke (steps shorter than the tolerance) loses nearly all its points when it is thinned: where fewer than a third stay
-    and one span is farther off than the tolerance, the fewest spans within the tolerance count.
+def fit_stroke(points, degree, tol, max_spans, pixel=RECORDED_PIXEL, screen=None):
+    """(curve, spans, deviation), as Alias 2027.1 (sketchfit.py). pixel: the size of a screen pixel on the stroke in mm; Alias' tolerance counts
+    in pixels. Where its rule leaves too few points: `_own_fit` (nearly straight strokes: Alias makes no curve of some of them, Surfcore does).
+    screen: the stroke's points on the screen, for a perspective view.
     Alias gives no curve with a tolerance half as large as the stroke; here from a third."""
+    from . import sketchfit
     P = np.asarray(points, dtype=np.float64)
     keep = [0]                                    # drop repeated points (a pause while dragging)
     scale = max(float(np.ptp(P, axis=0).max()), 1e-12)
     for i in range(1, len(P)):
         if np.linalg.norm(P[i] - P[keep[-1]]) > 1e-6 * scale:
             keep.append(i)
-    P = P[keep]
+    P, screen = P[keep], None if screen is None else np.asarray(screen, dtype=np.float64)[keep]
     if len(P) < 4:                                # as Alias 2027.1: no curve from a stroke of 2 or 3 points
         raise ValueError("the stroke is too short (at least 4 points)")
+    u = tol * pixel
+    tol = u / RECORDED_PIXEL
     if 3.0 * tol >= scale:
         raise ValueError("the tolerance is too large for a stroke of this size")
     check = P[np.linspace(0, len(P) - 1, min(len(P), 200)).astype(int)]
+    mid = P.mean(axis=0)                          # (far from the origin the digits go into the shape)
+    got = sketchfit.fit(P - mid, degree, u, max_spans, screen)
+    if got is not None and np.isfinite(got[1]).all():
+        k, C = got[0].tolist(), got[1] + mid
+        C[0], C[-1] = P[0], P[-1]
+        crv = degree, [0.0] * degree + k + [1.0] * degree, [tuple(map(float, c)) for c in C], None
+        off = _off(crv, check)
+        if off < 0.5 * scale:
+            return crv, len(k) - 1, off
+    return _own_fit(P, degree, tol, max_spans, check)
+
+
+def _own_fit(P, degree, tol, max_spans, check):
+    """(curve, spans, deviation) of the strokes Alias' rule is not used for: one span as Alias from the thinned stroke, more by least squares with
+    uniform knots. A stroke drawn in steps shorter than the tolerance loses nearly all its points when it is thinned: where fewer than a third
+    stay and one span is farther off than the tolerance, the fewest spans within the tolerance count."""
     T = P[thin(P, tol)]
     best, spans = None, max(1, min(max_spans, span_points(P, tol) // 3, len(P) - degree))
     if len(T) >= 4 or spans > 1:
@@ -156,6 +175,12 @@ class SURFCORE_OT_sketch_curve(bpy.types.Operator):
         context.area.tag_redraw()
         return result
 
+    def _pixel(self, context):
+        """The size of a screen pixel in mm where the stroke was drawn (its length there over its length on the screen)."""
+        from .units import mm_per_unit
+        long, short = (float(np.linalg.norm(np.diff(np.array(p, dtype=float), axis=0), axis=1).sum()) for p in (self.world, _stroke["pts"]))
+        return long * mm_per_unit(context.scene) / short if short > 0.0 else RECORDED_PIXEL
+
     def _make(self, context):
         s = context.scene.surfcore_sketch
         _stroke["last"] = list(self.world)            # kept for checks
@@ -163,7 +188,8 @@ class SURFCORE_OT_sketch_curve(bpy.types.Operator):
             self.report({'INFO'}, "New Sketch Curve: drag to draw")
             return {'CANCELLED'}
         try:
-            crv, spans, dev = fit_stroke(self.world, int(s.degree), s.tolerance, s.max_spans)
+            crv, spans, dev = fit_stroke(self.world, int(s.degree), s.tolerance, s.max_spans, self._pixel(context),
+                                         _stroke["pts"] if context.region_data.is_perspective else None)
         except ValueError as e:
             self.report({'WARNING'}, f"New Sketch Curve: {e}")
             return {'CANCELLED'}
@@ -181,7 +207,8 @@ class SurfcoreSketchSettings(bpy.types.PropertyGroup):
     degree: EnumProperty(name="Curve Degree", items=[("1", "1", ""), ("2", "2", ""), ("3", "3", ""), ("5", "5", ""),
                                                      ("7", "7", "")], default="3")
     tolerance: real_length_property("tolerance_m", 0.003, name="Tolerance", min=1e-7,
-                                    description="Largest distance of the curve from the stroke (Alias: 3 mm)")
+                                    description="How much of the hand's unevenness goes (Alias: 3). Counts in pixels of the screen, as in Alias: "
+                                                "zoomed in, the curve follows finer turns of the stroke")
     max_spans: IntProperty(name="Maximum Spans", default=2, min=1, max=100,
                            description="Most spans the fitted curve may have (Alias: 2)")
     pivot: EnumProperty(name="Pivot Position", items=PIVOT_ITEMS, default="FIRST",

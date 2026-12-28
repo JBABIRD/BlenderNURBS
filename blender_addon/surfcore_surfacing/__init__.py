@@ -149,17 +149,17 @@ def set_controls(ob, show):
         return was != bool(show)
     if not is_surface(ob) or ob.mode == 'EDIT':
         return False
-    pts = cage_points(ob)
-    d = surf_def(ob)
+    P = cage_array(ob)
     me = ob.data
     has = len(me.vertices) > 0
-    ob[CV_KEY] = [c for p in pts for c in p]
+    ob[CV_KEY] = P.reshape(-1).tolist()
     ob[CONTROLS_KEY] = bool(show)
     if bool(show) == has:
         return False
     me.clear_geometry()
     if show:
-        me.from_pydata(pts, hull_edges(d["nu"], d["nv"]), [])
+        d = surf_def(ob)
+        me.from_pydata(P.tolist(), hull_edges(d["nu"], d["nv"]), [])
     me.update()
     return True
 
@@ -1503,6 +1503,7 @@ def sync_display_selection(view_layer):
         selsync.sync(view_layer)
 
 
+@objects_by_name()
 def box_picked(view_layer, mode, how, old):
     """After a box pick (Blender's, its mode `how`; `old`: the session ids picked before): drop what pick mode `mode` does not pick, and
     take what belongs to the rest (whole groups with Pick Object, Pick Reference's levels). Returns the objects the box had added."""

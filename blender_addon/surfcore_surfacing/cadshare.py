@@ -368,15 +368,20 @@ class LevelNames(dict):
         self.levels = levels
 
 
-def _group_of(ob):
-    """The group of an object: its nearest parent empty that is not an imported file's node."""
+def _groups_around():
+    """The objects that have a group (an empty with GROUP_KEY) as a child. Read once for an export: an object's `children` walks through the whole
+    file, and that for every object took 10 s of an IGES export at 5000 surfaces, two minutes at 20 000."""
+    return {o.parent for o in bpy.data.objects.values() if o.type == 'EMPTY' and o.parent is not None and o.get(GROUP_KEY)}
+
+
+def _group_of(ob, around=None):
+    """The group of an object: its nearest parent empty that is not an imported file's node; around: _groups_around(), for many objects."""
     p = ob.parent
     while p is not None:
         if p.type == 'EMPTY':
             if p.get(FILE_KEY):
                 return None
-            is_top_file = (p.parent is None and p.get(GROUP_KEY)
-                           and any(c.type == 'EMPTY' and c.get(GROUP_KEY) for c in p.children))
+            is_top_file = p.parent is None and p.get(GROUP_KEY) and p in (_groups_around() if around is None else around)
             return None if is_top_file else p
         p = p.parent
     return None
@@ -399,9 +404,9 @@ def foreign_entries(ob):
 def collect_items(objects, scene, structure, entries_of, colour_of, collections_of):
     """(items for iges_write.write_iges(objects=...), skipped names, level names). entries_of(ob): its
     [(kind, geometry in world space, trim loops or None)], None for an object that is not data (a display, a group)."""
-    items, skipped, levels = [], [], {}
+    items, skipped, levels, around = [], [], {}, _groups_around() if structure else ()
     for ob, entries, level, color, hidden in each_object(objects, scene, structure, entries_of, colour_of, collections_of, skipped, levels):
-        grp = _group_of(ob) if structure else None
+        grp = _group_of(ob, around) if structure else None
         for kind, geom, loops in entries:
             regions = trim_regions(loops) if loops else []
             for reg in (regions or [None]):
@@ -458,11 +463,11 @@ def every_object(context):
 
 
 def groups_of(objects):
-    seen = []
+    seen, around = {}, _groups_around()
     for ob in objects:
-        g = _group_of(ob)
-        if g is not None and g.name not in seen:
-            seen.append(g.name)
+        g = _group_of(ob, around)
+        if g is not None:
+            seen[g.name] = None
     return [(n, [n]) for n in seen]
 
 

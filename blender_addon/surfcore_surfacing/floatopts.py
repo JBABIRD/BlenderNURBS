@@ -6,11 +6,14 @@ Blender's main window (a child window: it stays in front of it and can be moved 
 another screen). Changing an option re-runs the tool, exactly like Blender's "Adjust Last Operation"
 panel (undo, then the tool again with the new options); that panel is hidden in the 3D views while
 the floating window shows a Surfcore tool. While Trim Surface runs, the window shows its Trim
-Control. While a Surfcore tool with settings of its own (Transform CV, the curve tools ...) is
-active, the window shows these settings; Transform CV opens it, as Alias' control window.
+Control. While a tool waits for its picks, the window shows the options it will run with; it opens
+with the tool when Alias has a control window for it (alias_check/TOOL_WINDOWS_2027.md). While a
+Surfcore tool with settings of its own (Transform CV, the curve tools ...) is active, the window
+shows these settings; Transform CV opens it, as Alias' control window.
 
 The window is a Text Editor area in a child window (screen.area_dupli) with only its sidebar shown;
-the panel below draws there. Closing the window hides it until the next tool; the palette's
+the panel below draws there. Closing the window hides it until the next tool, and for the
+tool it was closed on until that tool's option box is opened; the palette's
 Settings tab (Floating Tool Options) switches it off. On Windows the window is titled, sized and
 placed with the Win32 API; the last place is remembered.
 """
@@ -40,11 +43,23 @@ SKIP = {"SURFCORE_OT_pick_click", "SURFCORE_OT_mouse", "SURFCORE_OT_pick_mode", 
 NO_SETTINGS = {"surfcore.pick_tool", "surfcore.move_tool", "surfcore.rotate_tool", "surfcore.scale_np_tool", "surfcore.scale_tool"}
 #                                                       their settings stay in the header: the window keeps the last tool's options
 CONTROL_WINDOWS = {"surfcore.transform_cv_tool"}      # tools whose settings open the window
+# tools (surfcore.*) with a control window in Alias (Menus.json: optionFunc): it opens when the tool starts; the others only have an option box
+CONTROL_TOOLS = set("""accelerated_surface align angular_deviation array_tool ball_corner bend_rig blend_surface bridge_fillet check_model
+                    combine_surfaces conform_rig contact_analysis contour corner_blend curvature_curves curve_curvature curve_duplicate
+                    curve_fillet curve_fit curve_offset curve_project_tangent curve_rebuild curve_smooth curve_trim dev_curve_curve
+                    deviation_map draft dynamic_section feature_modifier fillet_flange fit_scan gap_check highlights horizon lattice_rig
+                    mesh_collar mesh_edge_reconstruct mesh_hole_fill mesh_offset mesh_patch mesh_positioning mesh_reduce mesh_repair
+                    mesh_smooth mesh_stitch mesh_subset mesh_theoretical multi_blend nurbs_to_subdiv object_offset object_to_plane panel_gap
+                    path_array planarize_hull profile profile_blend project prop_mod rail refit_surfaces revolve round shell_stitch skin
+                    smooth_hull soft_mod square stitch_seam subdiv_align_curve subdiv_align_surface surface_array surface_fillet
+                    surface_from_mesh surface_offset surface_rebuild symmetric_fillet_line symmetric_modeling text to_bezier transform_cv
+                    transformer_rig trim trim_convert tube tube_flange twist_rig unify_normals variable_offset visual_clip""".split())
 HIDE_PROPS = {"rna_type", "sc_options_only", "sc_inputs", "sc_input_edges", "sc_reopen", "sc_repick", "sc_again", "sc_next"}
 
 _st = {"win": None,          # as_pointer() of the floating window
        "shown": None,        # key of the tool shown
        "closed": None,       # key of the tool whose window the user closed
+       "off": set(),         # tools (operator class names) the window was closed on: it does not open with them
        "snap": None,         # (key, values) of the options as last run
        "hud": {},            # space pointer -> show_region_hud before we hid it
        "hwnd": None,
@@ -86,6 +101,36 @@ def current(wm):
         if o.bl_idname.startswith("SURFCORE_OT_") and o.bl_idname not in SKIP and _redoable(o) and _visible(o):
             return o, o == last
     return None, False
+
+
+class _Waiting:
+    """Stands in for a tool that waits for its picks: the options it will run with (`last`: Blender's stored options of the tool, where the
+    window writes them; prompts._take_options gives them to the tool)."""
+
+    def __init__(self, idname, last):
+        self.idname, self.bl_idname, self.properties = idname, _idname(idname), last
+        self.cls = bpy.types.Operator.bl_rna_get_subclass_py(self.bl_idname)
+        self.bl_label = self.cls.bl_label
+
+    def __getattr__(self, name):
+        v = getattr(object.__getattribute__(self, "cls"), name)
+        return v.__get__(self) if hasattr(v, "__get__") and callable(v) else v
+
+
+def waiting_tool(wm, live):
+    """The tool that waits for its picks (_Waiting) when its options are the ones to show; None: the last operation's (`live`: a tool that goes
+    on after a result shows that result's options, which can still be changed)."""
+    from .prompts import waiting
+    idn = waiting["tool"]
+    if idn is None or not waiting.get("lent") or (waiting.get("again") and live):
+        return None
+    last = wm.operator_properties_last(idn)
+    return _Waiting(idn, last) if last is not None else None
+
+
+def reopen(idname):
+    """The option box of a tool was opened (Alias: its control window opens with the tool again)."""
+    _st["off"].discard(_idname(idname))
 
 
 def _key(op):
@@ -403,6 +448,9 @@ def _label_of(idname):
     return None
 
 
+_plain = set()           # waiting tools whose own draw() needs a run: their options one below the other
+
+
 def draw_options(layout, context):
     """The window's contents; the tool's name is the window's title. Remembers the rows drawn."""
     cnt = _Count()
@@ -439,6 +487,23 @@ def _draw_options(layout, context, cnt):
         meshselect.draw_control(_Layout(layout, None, cnt), context)
         return
     op, live = current(context.window_manager)
+    wait = waiting_tool(context.window_manager, live)
+    if wait is not None:
+        _st["title"] = wait.bl_label
+        col = layout.column()
+        if callable(getattr(wait.cls, "draw", None)) and wait.bl_idname not in _plain:
+            try:
+                wait.cls.draw(_Op(wait, _Layout(col, wait.properties, cnt)), context)
+                return
+            except Exception:                   # (an option box drawn from what only a tool that has run knows)
+                _plain.add(wait.bl_idname)
+                col = layout.column()
+        col.use_property_split = False
+        col.use_property_decorate = False
+        lay = _Layout(col, wait.properties, cnt)
+        for name in _visible(wait):
+            lay.prop(wait.properties, name)
+        return
     tool = tool_settings(context, live)
     if tool is not None:
         _st["title"] = tool.bl_label
@@ -512,6 +577,7 @@ class SURFCORE_OT_float_options(bpy.types.Operator):
         if p is not None:
             p.float_options = True
         _st["closed"] = None
+        _st["off"].clear()
         if find_window(context.window_manager) is None:
             open_window(context.window_manager)
         return {'FINISHED'}
@@ -843,8 +909,12 @@ def _update():
     op, live = current(wm)
     trim = _trim_active()
     key = _key(op)
-    tool = None if trim else tool_settings(bpy.context, live)
-    if tool is not None:
+    wait = None if trim else waiting_tool(wm, live)
+    tool = None if trim or wait is not None else tool_settings(bpy.context, live)
+    name = op.bl_idname if op is not None else None
+    if wait is not None:
+        key, live, name = ("WAIT", wait.idname), False, wait.bl_idname
+    elif tool is not None:
         key, live = ("TOOL", tool.bl_idname), False
     elif isinstance(_st["closed"], tuple) and _st["closed"][0] == "TOOL":
         _st["closed"] = key                   # the control window was closed and the tool left: nothing new to show
@@ -852,8 +922,11 @@ def _update():
         if _st["win"] is not None:            # the user closed it: hidden until the next tool
             _st["win"] = None
             _st["closed"] = _st["shown"]
-        if (op is not None or trim or tool is not None) and (key != _st["closed"] or trim) \
-                and (tool is None or tool.bl_idname in CONTROL_WINDOWS):
+            if _st.get("name"):
+                _st["off"].add(_st["name"])
+        if (op is not None or trim or tool is not None or wait is not None) and (key != _st["closed"] or trim) \
+                and (tool is None or tool.bl_idname in CONTROL_WINDOWS) and (trim or tool is not None or name not in _st["off"]) \
+                and (wait is None or wait.idname[9:] in CONTROL_TOOLS):
             if open_window(wm) is not None:
                 _st["closed"] = None
                 return                          # the rest in the next tick, once the window is set up
@@ -867,7 +940,7 @@ def _update():
     if _st.get("drawn_rows") != _st.get("rows"):
         _st["drawn_rows"] = _st.get("rows")
         a.tag_redraw()
-    _st["shown"] = key
+    _st["shown"], _st["name"] = key, None if trim or tool is not None else name
     _st["trim"] = trim
     _place(wm, w)
     ops = list(wm.operators)

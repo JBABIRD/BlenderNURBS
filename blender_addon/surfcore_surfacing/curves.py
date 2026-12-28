@@ -39,7 +39,7 @@ import json
 import math
 
 import bmesh
-from .nametable import in_scene, object_named, objects_by_name
+from .nametable import drawn_in_scene, object_named, objects_by_name
 import bpy
 import gpu
 import numpy as np
@@ -103,11 +103,12 @@ def _display_child(ob):
     return display_child(ob)
 
 
-def rebuild_display(ob):
-    """Polyline of the curve as a child mesh of the cage."""
+def rebuild_display(ob, new_in=None):
+    """Polyline of the curve as a child mesh of the cage. new_in: the collection of a curve just made, which has no display yet (nothing is
+    looked for then: three searches through the whole file for every curve of an import)."""
     sc, _, _, DISPLAY_KEY, REPORT_KEY = _core()
     d = curve_def(ob)
-    disp = _display_child(ob)
+    disp = _display_child(ob) if new_in is None else None
     pts = []
     try:
         if len(d["knots"]) >= 2:
@@ -117,9 +118,10 @@ def rebuild_display(ob):
     if disp is None:
         me = bpy.data.meshes.new(ob.name + " curve")
         disp = bpy.data.objects.new(ob.name + " curve", me)
-        from . import collections_of
-        for coll in collections_of(ob):
+        from . import collections_of, remember_display
+        for coll in collections_of(ob) if new_in is None else [new_in]:
             coll.objects.link(disp)
+        remember_display(ob, disp)
         disp.parent = ob
         from mathutils import Matrix
         disp.matrix_parent_inverse = Matrix.Identity(4)
@@ -226,10 +228,10 @@ def put_pivot(ob, where):
         pivot_to(ob, pivot_point(curve_tuple(ob, world=True), where))
 
 
-def new_curve_object(context, name, kind, first_point):
+def new_curve_object(context, name, kind, first_point, coll=None):
     me = bpy.data.meshes.new(name)
     ob = bpy.data.objects.new(name, me)
-    context.collection.objects.link(ob)
+    (coll or context.collection).objects.link(ob)
     from mathutils import Matrix
     ob.matrix_world = Matrix.Translation(first_point)   # pivot at the first CV, as Alias does by default
     ob[CURVE_KEY] = json.dumps({"degree": 1, "knots": [], "kind": kind})
@@ -1553,7 +1555,7 @@ def draw_cv_overlay():
         pass
     from . import cage_points, controls_on, to_world
     hull, marks = [], []
-    for ob in in_scene(ctx.scene, CURVE_KEY):
+    for ob in drawn_in_scene(ctx.scene, CURVE_KEY):
         if not is_sc_curve(ob) or not controls_on(ob) or not ob.visible_get():
             continue
         try:

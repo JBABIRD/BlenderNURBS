@@ -245,27 +245,89 @@ def steps():
         with bpy.context.temp_override(window=win, area=area, region=region):
             bpy.ops.object.mode_set(mode='OBJECT')
         yield 0.4
-    # ---- Apply Shaders
+    # ---- Apply Shaders (alias_check/SHADERS_2027.md)
+    def radial(m, button, to):
+        """Hold a button at m, go to one side of the radial menu, let go."""
+        send('MOUSEMOVE', 'NOTHING', m)
+        yield 0.15
+        send(button, 'PRESS', m)
+        yield 0.5
+        for i in range(1, 6):
+            send('MOUSEMOVE', 'NOTHING', (m[0] + to[0] * i / 5, m[1] + to[1] * i / 5))
+            yield 0.06
+        shot(f"4_radial_{button}_{to[0]}_{to[1]}")
+        send(button, 'RELEASE', here["mouse"])
+        yield 0.5
+
+    def now():
+        return bpy.context.scene.surfcore_shader
+    UP, RIGHT, DOWN, LEFT = (0, 120), (160, 0), (0, -120), (-160, 0)
     bpy.context.scene.surfcore_shader = "chrome"
     pick("P0")
     with bpy.context.temp_override(window=win, area=area, region=region):
         bpy.ops.surfcore.apply_shaders('INVOKE_DEFAULT')
     yield 0.3
+    first = on()
+    ok("Apply Shaders: begins with nothing picked", picks() == set() and sd._state["handles"], picks())
     yield from click(spot(230))
-    ok("Apply Shaders: a click", on().get("P2") == "Chrome" and picks() == {"P0"}, on(), picks())
+    ok("Apply Shaders: a click", on().get("P2") == "Chrome" and picks() == set() and on()["P0"] == first["P0"], on(), picks())
     yield from drag(spot(-20, 80), spot(170, -15))
-    ok("Apply Shaders: a box", on()["P0"] == on()["P1"] == "Chrome" and on()["Hole"] == "Metallic Silver" and picks() == {"P0"}, on(), picks())
-    yield from click(spot(5, -70), 'RIGHTMOUSE')
-    ok("Apply Shaders: right click takes the shader", bpy.context.scene.surfcore_shader == "metallic_silver", bpy.context.scene.surfcore_shader)
+    ok("Apply Shaders: a box", on()["P0"] == on()["P1"] == "Chrome" and on()["Hole"] == "Metallic Silver" and picks() == set(), on(), picks())
+    yield from radial(spot(5, -70), 'RIGHTMOUSE', UP)
+    ok("Apply Shaders: right button, up: Make Material Active", sd._apply["step"] == "ACTIVE" and now() == "chrome", sd._apply, now())
+    yield from click(spot(5, -70))
+    ok("Apply Shaders: the clicked shader is the current one", now() == "metallic_silver" and sd._apply["step"] == "ASSIGN" and picks() == set(), now())
     yield from click(spot(30))
-    ok("Apply Shaders: and gives it on", on()["P0"] == "Metallic Silver" and on()["P1"] == "Chrome", on())
-    wm.surfcore_shader_by = "MATERIAL"
+    ok("Apply Shaders: and is given on", on()["P0"] == "Metallic Silver" and on()["P1"] == "Chrome", on())
+    # picked while the tool runs: the click picks or un-picks, then all that is picked gets it
+    for o in ("P0", "P1"):
+        bpy.data.objects[o].select_set(True)
+    root.remember_selection(bpy.context.view_layer)
+    bpy.context.scene.surfcore_shader = "copper"
+    yield from click(spot(30))
+    ok("Apply Shaders: a click on one of two picked ones: the other one", on()["P0"] == "Metallic Silver" and on()["P1"] == "Copper" and picks() == set(), on(), picks())
+    bpy.data.objects["P1"].select_set(True)
+    root.remember_selection(bpy.context.view_layer)
+    bpy.context.scene.surfcore_shader = "chrome"
+    yield from click(spot(80))
+    ok("Apply Shaders: a click on nothing: what is picked", on()["P1"] == "Chrome" and picks() == set(), on(), picks())
+    yield from radial(spot(130), 'MIDDLEMOUSE', RIGHT)
+    ok("Apply Shaders: middle button, right: by Material", wm.surfcore_shader_by == "MATERIAL" and sd._apply["step"] == "ASSIGN", wm.surfcore_shader_by)
     bpy.context.scene.surfcore_shader = "copper"
     yield from click(spot(130))
     ok("Apply Shaders: by Material", on()["P1"] == on()["P2"] == "Copper" and on()["P0"] == "Metallic Silver", on())
-    wm.surfcore_shader_by = "COMPONENT"
     yield from step(bpy.ops.ed.undo)
-    ok("Apply Shaders: one undo each", on()["P1"] == on()["P2"] == "Chrome", on())
+    ok("Apply Shaders: one undo each, the tool goes on", on()["P1"] == on()["P2"] == "Chrome" and sd._state["handles"], on())
+    yield from radial(spot(130), 'MIDDLEMOUSE', DOWN)
+    ok("Apply Shaders: middle button, down: by Object", wm.surfcore_shader_by == "OBJECT", wm.surfcore_shader_by)
+    yield from radial(spot(130), 'MIDDLEMOUSE', LEFT)
+    ok("Apply Shaders: middle button, left: by Layer", wm.surfcore_shader_by == "LAYER", wm.surfcore_shader_by)
+    yield from radial(spot(130), 'MIDDLEMOUSE', UP)
+    ok("Apply Shaders: middle button, up: by Component", wm.surfcore_shader_by == "COMPONENT", wm.surfcore_shader_by)
+    # the default shader made active
+    yield from step(lambda: (sl.to_default([bpy.data.objects["P1"]]), bpy.ops.ed.undo_push(message="default")))
+    yield from radial(spot(130), 'RIGHTMOUSE', UP)
+    yield from click(spot(130))
+    yield from click(spot(230))
+    ok("Apply Shaders: the default shader is made active and assigned", now() == sl.NONE and "P1" not in on() and "P2" not in on(), now(), on())
+    # Shader Edit Tool, New From Current
+    b4, windows = on(), len(wm.windows)
+    yield from radial(spot(130), 'RIGHTMOUSE', DOWN)
+    yield from click(spot(30))
+    yield 1.0
+    ok("Apply Shaders: New From Current: a copy, current, on nothing, in the Shader Editor", now() == "=Metallic Silver#2" and on() == b4
+       and sd._apply["step"] == "COPY" and len(wm.windows) == windows + 1, now(), on(), sd._apply, len(wm.windows))
+    ed = next((w.screen.areas[0].spaces.active for w in wm.windows if w.parent is not None), None)
+    ok("... the editor shows the copy", ed is not None and ed.edit_tree == bpy.data.materials["Metallic Silver#2"].node_tree)
+    yield from radial(spot(130), 'RIGHTMOUSE', RIGHT)
+    yield from click(spot(30))
+    yield 0.6
+    ok("Apply Shaders: Shader Edit Tool shows the clicked shader, makes it current and stays", sd._apply["step"] == "EDIT" and ed is not None
+       and ed.edit_tree == bpy.data.materials["Metallic Silver"].node_tree and now() == "metallic_silver" and on() == b4, sd._apply, now())
+    for w in [w for w in wm.windows if w.parent is not None]:
+        with bpy.context.temp_override(window=w):
+            bpy.ops.wm.window_close()
+    yield 0.5
     with bpy.context.temp_override(window=win, area=area, region=region):
         bpy.ops.surfcore.pick_nothing('INVOKE_DEFAULT')
     yield 0.4
@@ -288,7 +350,7 @@ def steps():
         shot("4_shelf_drag")
     yield from drag(a, spot(130), look=told2)
     now = on()
-    ok("from the shelf onto a picked one: all picked ones", now["P0"] == now["P1"] not in (before["P0"], before["P1"])
+    ok("from the shelf onto a picked one: all picked ones", now["P0"] == now["P1"] not in (before["P0"], before.get("P1"))
        and {n: m for n, m in now.items() if n not in ("P0", "P1")} == {n: m for n, m in before.items() if n not in ("P0", "P1")}
        and picks() == {"P0", "P1"}, now, picks())
     yield from step(bpy.ops.ed.undo)
@@ -296,7 +358,7 @@ def steps():
     yield from drag(a, spot(230))
     ok("from the shelf onto one that is not picked", on()["P2"] == now["P0"] and on()["P0"] == before["P0"] and picks() == {"P0", "P1"}, on(), picks())
     yield from click((a[0] + 90, a[1]))
-    ok("a click in the shelf: the picked ones", on()["P0"] == on()["P1"] not in (before["P0"], before["P1"]) and picks() == {"P0", "P1"}, on(), picks())
+    ok("a click in the shelf: the picked ones", on()["P0"] == on()["P1"] not in (before["P0"], before.get("P1")) and picks() == {"P0", "P1"}, on(), picks())
     # ---- Four Panes
     with bpy.context.temp_override(window=win, area=area, region=region):
         bpy.ops.screen.region_quadview()

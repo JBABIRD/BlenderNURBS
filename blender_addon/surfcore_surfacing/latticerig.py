@@ -46,7 +46,7 @@ import gpu
 import numpy as np
 from bpy.props import EnumProperty, FloatProperty, IntProperty
 from gpu_extras.batch import batch_for_shader
-from .nametable import in_scene
+from .nametable import drawn_in_scene, in_scene
 from .tips import tip
 
 KEY = "sc_lattice"
@@ -459,7 +459,7 @@ def hide_locked(ob, locked):
 
 def _draw_view():
     try:
-        obs = [o for o in in_scene(bpy.context.scene, KEY) if is_lattice(o) and o.visible_get()]
+        obs = [o for o in drawn_in_scene(bpy.context.scene, KEY) if is_lattice(o) and o.visible_get()]
     except (AttributeError, ReferenceError):
         return
     if not obs:

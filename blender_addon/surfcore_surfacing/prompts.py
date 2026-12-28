@@ -466,6 +466,7 @@ class internal:
 def new_tool(context):
     """A tool was chosen: the running ones end, as in Alias (one active tool)."""
     _session["id"] += 1
+    _keep_options(context)
     waiting["tool"] = None
     ctrl_picked.clear()
     stops, _running[:] = list(_running), []
@@ -827,13 +828,13 @@ def ctrl_click_adds(context, event):
             apply_pick(c, [ob], "REMOVE")
             ctrl_picked.discard(ob.name)
         else:
+            from .surftools import note_pick_point
+            note_pick_point(c, ob, mouse)               # (before the pick, see SURFCORE_OT_pick_click)
             apply_pick(c, [ob], "ADD")
             if event.ctrl:
                 ctrl_picked.add(ob.name)
             else:
                 ctrl_picked.discard(ob.name)
-            from .surftools import note_pick_point
-            note_pick_point(c, ob, mouse)
     return True
 
 
@@ -937,7 +938,9 @@ def _remember_inputs(cls):
             self.sc_inputs = json.dumps([o.name for o in _picked_inputs(context)])
             edges = picked(context.scene)
             self.sc_input_edges = json.dumps({"edges": edges, "order": ordered(_pick_keys(context))}) if edges else ""
-        r = orig(self, context)
+        from .shaderlib import for_new_geometry
+        with for_new_geometry(context, cls.bl_idname):
+            r = orig(self, context)
         if 'FINISHED' in r:                   # edges that stay picked are no input of the next tool beside newly picked curves
             note_new()
         return r
@@ -1034,6 +1037,8 @@ def _options_box(cls):
 
     def invoke(self, context, event):
         if self.sc_options_only:
+            from .floatopts import reopen
+            reopen(idname)
             units.apply_memory(self, context, idname)
             return context.window_manager.invoke_props_dialog(
                 self, width=320, title=f"{self.bl_label} Options", confirm_text="Go")
@@ -1189,6 +1194,50 @@ def _hold_picks(op, context):
     op._sc_held = [n for n in now if n not in bpy.data.objects or not is_surface(bpy.data.objects[n])]
 
 
+def _lend_options(op, context, again):
+    """The options a tool that waits will run with are written where the Tool Options window shows them (as Alias' control window: open from the
+    start of the tool, before the picks)."""
+    waiting["again"], waiting["lent"] = again, {}
+    last = context.window_manager.operator_properties_last(op.bl_idname)
+    if last is None:
+        return
+    for p in op.properties.bl_rna.properties:
+        n = p.identifier
+        if n == "rna_type" or p.is_hidden or p.is_readonly or p.type in {'POINTER', 'COLLECTION'}:
+            continue
+        try:
+            setattr(last, n, _value(op, n))
+            waiting["lent"][n] = _value(last, n)
+        except (AttributeError, TypeError, ValueError):
+            pass
+
+
+def _value(owner, name):
+    v = getattr(owner, name)
+    return tuple(v) if getattr(v, "__len__", None) and not isinstance(v, (str, set)) else set(v) if isinstance(v, set) else v
+
+
+def _keep_options(context):
+    """What was changed in the window while the tool waited, {name: value}; remembered for its next start, with or without a run."""
+    from .floatopts import _idname
+    from .units import remember_length
+    idn, lent = waiting["tool"], waiting.get("lent")
+    waiting["lent"] = None
+    last = context.window_manager.operator_properties_last(idn) if idn and lent else None
+    if last is None:
+        return {}
+    out = {n: v for n, v in ((n, _value(last, n)) for n in lent) if v != lent[n]}
+    for n in set(out) & set(getattr(bpy.types.Operator.bl_rna_get_subclass_py(_idname(idn)), "_sc_length_defaults", {})):
+        remember_length(idn, n, out[n], context.scene)
+    return out
+
+
+def _take_options(op, context):
+    """What was changed in the window while the tool waited, for this run."""
+    for n, v in _keep_options(context).items():
+        setattr(op, n, v)
+
+
 def _newest_options(op, context):
     """A tool that waits again takes the options its last run ended with (they were changed in the options window since)."""
     from .units import apply_memory
@@ -1271,6 +1320,7 @@ def _prepare(cls):
         _session["id"] += 1
         self._sc_sid = _session["id"]
         waiting["tool"] = idn
+        _lend_options(self, context, again)
         if self._sc_first is None:
             set_status(context, prompt_text(self.bl_label, idn, context))
         context.window_manager.modal_handler_add(self)
@@ -1278,7 +1328,8 @@ def _prepare(cls):
 
     def modal(self, context, event):
         r = _modal(self, context, event)
-        if 'RUNNING_MODAL' not in r and 'PASS_THROUGH' not in r and waiting["tool"] == idn:
+        if 'RUNNING_MODAL' not in r and 'PASS_THROUGH' not in r and waiting["tool"] == idn and self._sc_sid == _session["id"]:
+            _keep_options(context)
             waiting["tool"] = None
             if idn.startswith("surfcore.transformer_rig"):
                 from .rigmask import forget
@@ -1305,6 +1356,7 @@ def _prepare(cls):
                     o = (o.parent or o) if o.get("sc_display") else o
                     if o.name not in first and self.sc_second_picked(context, o):
                         set_status(context, None)
+                        _take_options(self, context)
                         return self.execute(context)
             if event.type in {'RET', 'NUMPAD_ENTER', 'SPACE'} and event.value == 'PRESS':
                 if take is not None:
@@ -1315,6 +1367,7 @@ def _prepare(cls):
                             obs.append(o)
                     if take(context, obs):
                         set_status(context, None)
+                        _take_options(self, context)
                         return self.execute(context)
                 self.report({'INFO'}, f"{self.bl_label}: {self._sc_then}")
                 return {'RUNNING_MODAL'}
@@ -1357,6 +1410,7 @@ def _prepare(cls):
             set_status(context, None)
             if getattr(self, "sc_next", False):
                 _newest_options(self, context)
+            _take_options(self, context)
             r = self.execute(context)
             if pairs and 'FINISHED' in r:
                 _wait_again(idn)

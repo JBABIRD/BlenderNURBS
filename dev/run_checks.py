@@ -60,7 +60,7 @@ def drive(it):
             print("RUN FAILED")
         print("RUN ENDED", flush=True)
         bpy.ops.wm.quit_blender()
-    bpy.app.timers.register(tick, first_interval=0.5)
+    bpy.app.timers.register(tick, first_interval=0.5, persistent=True)          # (a script may open a file)
 if bpy.app.background:
     go()
 else:

@@ -282,12 +282,9 @@ class _ImportCAD(ImportOptions):
             for k, (label, c) in enumerate(curves):
                 deg, knots, pts, w = c
                 pts = [tuple(x * scale for x in p) for p in pts]
-                ob = crv_mod.new_curve_object(context, label or f"{name} curve {k + 1}", "IMPORT", pts[0])
-                for col in list(ob.users_collection):
-                    col.objects.unlink(ob)
-                coll.objects.link(ob)
+                ob = crv_mod.new_curve_object(context, label or f"{name} curve {k + 1}", "IMPORT", pts[0], coll)
                 crv_mod.write_curve(ob, (deg, list(knots), to_local(ob, pts), w), controls=False)
-                crv_mod.rebuild_display(ob)
+                crv_mod.rebuild_display(ob, coll)
                 place(ob, cmeta[k] if k < len(cmeta) else None, None)
                 made.append(ob)
                 totals[1] += 1
@@ -315,7 +312,8 @@ class _ImportCAD(ImportOptions):
             return {'CANCELLED'}
         for o in context.selected_objects:
             o.select_set(False)
-        shown = [o for o in made_all if o not in hidden_all]
+        blanked = set(hidden_all)
+        shown = [o for o in made_all if o not in blanked]
         for o in shown:
             o.select_set(True)
         if shown:

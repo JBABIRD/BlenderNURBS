@@ -109,28 +109,44 @@ class Shape:
         self.kind = "SURFACE" if is_surface(ob) else "CURVE" if is_curve(ob) else "LINES"
         self.names, self.table, self.cvs, self.hull, self.trims, self.dots, self.crvs = [], {}, None, None, None, [], []
         self.paths, self.inner, self.loops, self.isos = [], (), [], None
+        self.ob, self.open = ob, False                      # (ob: set again by `shapes`; open: a surface whose lines nobody asked for yet, `fill`)
         self.comb, self.plot = None, None                   # (a Curve Curvature locator; plot: what it shows, with Auto Scale)
         P = {"SURFACE": self._surface, "CURVE": self._curve, "LINES": self._lines}[self.kind](ob)
         self.box = (P.min(axis=0), P.max(axis=0)) if len(P) else None
 
     def _surface(self, ob):
-        from . import controls_on, hull_edges, surface_tuple
+        from . import SURF_KEY, _mat, cage_array, controls_on, hull_edges
+        M = _mat(ob)
+        P = cage_array(ob) @ M[:3, :3].T + M[:3, 3]         # (as to_world)
+        self.made, self._S, self.open = (ob[SURF_KEY], P), None, True
+        if controls_on(ob):
+            self.cvs, self.hull = P, np.array(hull_edges(self.S[4], self.S[5]), dtype=np.int64).reshape(-1, 2)
+        return P
+
+    @property
+    def S(self):
+        """The surface in world space, as surface_tuple gives it; put together when it is asked for first (most never are in a large model)."""
+        if self._S is None:
+            d, P = json.loads(self.made[0]), self.made[1]
+            self._S = (d["du"], d["dv"], d["ku"], d["kv"], d["nu"], d["nv"], [tuple(q) for q in P], d.get("w"))
+        return self._S
+
+    def edges(self):
+        """A surface's edges and which isoparms it shows; returns the curves of the edges when nothing is trimmed (their table: `fill`)."""
         from .edges import EDGES, edge_curve
         from .importing import TRIM_KEY
         from .isoparms import iso_values, precision_of, shown
-        self.S = S = surface_tuple(ob, world=True)
+        S, ob = self.S, self.ob
         self.inner = [("UV"[c], x) for c in range(2) if shown(ob)[c] for x, kind in iso_values(S[2 + c], S[c], precision_of(ob), True) if kind != "edge"]
         if TRIM_KEY in ob:
             from .trimedge import loops_of, stretches
             cut, self.loops = stretches(ob, S), loops_of(ob)
             if cut:
                 self.trims, self.names = [(e, list(uv)) for e, uv in cut], [e for e, _uv in cut]
-        if self.trims is None:
-            self.names, self.table = list(EDGES), nm.beziers([edge_curve(S, e) for e in EDGES])
-        P = np.array(S[6], dtype=np.float64).reshape(-1, 3)
-        if controls_on(ob):
-            self.cvs, self.hull = P, np.array(hull_edges(S[4], S[5]), dtype=np.int64).reshape(-1, 2)
-        return P
+        if self.trims is not None:
+            return []
+        self.names = list(EDGES)
+        return [edge_curve(S, e) for e in EDGES]
 
     def _curve(self, ob):
         from . import controls_on, curve_segments_world
@@ -208,16 +224,9 @@ class Shape:
             self.isos = {key: (N, np.zeros(len(own), dtype=np.int64)) for key, (N, own) in nm.beziers(out).items()}
         return self.isos
 
-    def in_view(self, m, size):
-        """Whether the box of the CVs comes into the view."""
-        if self.box is None:
-            return False
-        C = np.array([[self.box[k >> j & 1][j] for j in range(3)] for k in range(8)])
-        p = m.pixels(C)
-        return bool((p.max(axis=0) >= -nm.EDGE).all() and (p.min(axis=0) <= np.array(size) + nm.EDGE).all())
-
     def lines(self):
-        """The table; trim edges are worked out when they are asked for first."""
+        """The table; edges are worked out when they are asked for first."""
+        fill([self])
         if self.trims is None or self.table:
             return self.table
         from . import sc
@@ -250,6 +259,37 @@ class Shape:
             X = nm._bernstein(d, np.linspace(0.0, 1.0, 17)) @ N
             P.append((X[..., :3] / X[..., 3:]).reshape(-1, 3))
         return np.concatenate(P)
+
+
+BAD = ValueError, IndexError, KeyError, TypeError, AttributeError       # nothing this view can draw
+
+
+def fill(got):
+    """The edges of the surfaces that nobody asked for yet, all in one go (a scaled view of a large model needs only those that stand in it, and
+    numpy takes one long table in a quarter of the time of many short ones)."""
+    todo = []
+    for s in got:
+        if s.open:
+            s.open = False
+            try:
+                todo.append((s, s.edges()))
+            except BAD:
+                s.names, s.table, s.trims, s.cvs, s.inner = [], {}, None, None, ()
+    todo = [(s, crvs) for s, crvs in todo if crvs]
+    if not todo:
+        return
+    try:
+        tables = nm.beziers_of([crvs for _s, crvs in todo])
+    except BAD:                                             # one of them cannot be drawn: each by itself
+        tables = []
+        for s, crvs in todo:
+            try:
+                tables.append(nm.beziers(crvs))
+            except BAD:
+                s.names, s.cvs = [], None
+                tables.append({})
+    for (s, _crvs), table in zip(todo, tables):
+        s.table = table
 
 
 _store = {"shapes": {}, "dirty": set(), "all": True, "tick": 0, "bad": set(), "combs": {}}
@@ -313,11 +353,12 @@ def shapes(space):
                 _store["bad"].discard(uid)
                 try:
                     s = st[uid] = Shape(ob, sig)
-                except (ValueError, IndexError, KeyError, TypeError, AttributeError):       # (nothing this view can draw)
+                except BAD:
                     st.pop(uid, None)
                     s = None
                     _store["bad"].add(uid)
         if s is not None:
+            s.ob = ob                                       # (after an undo it is another one)
             got.append(s)
     for uid in [u for u in st if u not in seen and (look[0] or u in look[1])]:      # (hidden here, perhaps shown elsewhere: made again there)
         del st[uid]
@@ -447,7 +488,10 @@ class Picture:
         self.factors = _comb_factors(pane, shown, got, self.held)
         even = same and old.factors == self.factors
         had = {s: x for s, x in old.each.items() if even or s.plot is None} if same else {}
-        self.each = {s: had[s] if s in had else self._one(s) for s in shown}
+        new = [s for s in shown if s not in had]
+        see = self._in_view(new)
+        fill([s for s in new if s in see])
+        self.each = {s: had[s] if s in had else self._one(s, s in see) for s in shown}
         here = [s for s in shown if self.each[s] is not None]
         drawn = [s for s in here if s.kind != "LINES"]
         self.lines = [(s, e) for s in drawn for e in s.names]
@@ -465,10 +509,21 @@ class Picture:
         D = np.concatenate([np.zeros((0, 2))] + [self.each[s][1] for s in here])
         self.dots = D[((D >= 0) & (D <= size)).all(axis=1)]
 
-    def _one(self, s):
-        """(its own coloured lines, dots, (Shape, CVs, hull)) of one Shape; None when it is not in the view."""
+    def _in_view(self, got):
+        """Those of the Shapes whose box of the CVs comes into the view."""
+        got = [s for s in got if s.box is not None]
+        if not got:
+            return set()
+        B = np.array([s.box for s in got], dtype=np.float64)                    # (n, 2, 3)
+        C = np.stack([np.stack([B[:, k >> j & 1, j] for j in range(3)], axis=1) for k in range(8)], axis=1)
+        p = self.map.pixels(C.reshape(-1, 3)).reshape(len(got), 8, 2)
+        on = (p.max(axis=1) >= -nm.EDGE).all(axis=1) & (p.min(axis=1) <= np.array(self.size) + nm.EDGE).all(axis=1)
+        return {s for s, x in zip(got, on) if x}
+
+    def _one(self, s, see):
+        """(its own coloured lines, dots, (Shape, CVs, hull)) of one Shape; None when it is not in the view (see)."""
         m, size = self.map, self.size
-        if s.comb is None and not s.in_view(m, size):
+        if s.comb is None and not see:
             return None
         if s.kind == "LINES":
             A, B, own = nm.lines_in_view(m, s.lines() if s.comb is None else s.comb.at(self.factors.get(s.plot, 1.0)), size)
@@ -809,7 +864,9 @@ def _depth_point(area, region, a, b):
     from mathutils import Vector
     rv3d, names, best = region.data, _picked()[0], {}
     lo, hi = np.minimum(a, b), np.maximum(a, b)
-    for s in shapes(area.spaces.active):
+    got = shapes(area.spaces.active)
+    fill(got)
+    for s in got:
         if s.kind == "LINES":
             continue
         for p in s.points():

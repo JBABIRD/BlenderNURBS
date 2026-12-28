@@ -285,11 +285,11 @@ def on_reference_layer(ob):
             blocked = memo["unpickable"] = frozenset(
                 o.as_pointer() for c in unselectable_collections() for o in c.all_objects)
         return ob.as_pointer() in blocked
+    if not any(c.hide_select for c in bpy.data.collections) and not any(s.collection.hide_select for s in bpy.data.scenes):
+        return False                            # (asked first: a box over 5000 surfaces spent 5 s in users_collection)
     cols = ob.users_collection
     if any(c.hide_select for c in cols):
         return True
-    if not any(c.hide_select for c in bpy.data.collections):
-        return False
     blocked = unselectable_collections()
     return any(c in blocked for c in cols)
 
@@ -1027,9 +1027,9 @@ class SURFCORE_OT_pick_click(bpy.types.Operator):
                 how = "REMOVE" if g.select_get() else "ADD"
             apply_pick(context, group_members(g), how)
             return {'FINISHED'}
-        apply_pick(context, [ob], self.how)
         from .surftools import note_pick_point
-        note_pick_point(context, ob, mouse)
+        note_pick_point(context, ob, mouse)     # (before the pick: its ray would make Blender evaluate the whole scene once more, 0.2 s at 20 000)
+        apply_pick(context, [ob], self.how)
         return {'FINISHED'}
 
 
@@ -2129,6 +2129,51 @@ def sensitivity(kind):
     return max(float(n), 0.01)
 
 
+def held_point(eye, ray, centre):
+    """Where a Move drag in a perspective view holds the object (Alias 2027.1, alias_check/MOVE_PERSPECTIVE_2027.md): the ray of the press meets the
+    level plane through the middle of the picked CVs' box; not in front of the viewer: the plane x = middle, then y = middle. None: nowhere."""
+    far = 1e4 * max(float(np.linalg.norm(centre - eye)), 1e-9)          # (level with the horizon: no place)
+    for k in (2, 0, 1):
+        if abs(ray[k]) > 1e-12:
+            s = (centre[k] - eye[k]) / ray[k]
+            if 0.0 < s < far:
+                return eye + s * ray
+    return None
+
+
+def along_axis(eye, ray, at, k):
+    """Where the line through `at` along the axis k comes nearest to a ray from the eye, measured from `at`; None when the ray runs along the line
+    (within half a degree) or the place is behind the viewer."""
+    w, b = at - eye, float(ray[k])
+    f = 1.0 - b * b
+    if f < 7.6e-5:
+        return None
+    t = (b * float(w @ ray) - float(w[k])) / f
+    return t if float(w @ ray) + t * b > 0.0 else None
+
+
+def picked_middle(targets):
+    """The middle of the box of all CVs of the objects of a drag (what is inside a group, the corners of other objects)."""
+    from . import cage_array, display_child, is_surface
+    from .curves import is_sc_curve
+    lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
+    many = len(targets) > 300                           # (a large pick: the boxes Blender has are near enough)
+    for ob, _M in targets:
+        for o in (ob, *(ob.children_recursive if ob.type == 'EMPTY' else ())):
+            ours = is_surface(o) or is_sc_curve(o)
+            if not ours and (o.get("sc_display") or o.type not in {'MESH', 'CURVE', 'SURFACE', 'FONT'}):
+                continue
+            M = _np(o.matrix_world)
+            if ours and not many:
+                P = cage_array(o)
+            else:
+                P = np.array([tuple(c) for c in ((display_child(o) if ours else o) or o).bound_box])
+            if len(P):
+                P = P @ M[:3, :3].T + M[:3, 3]
+                lo, hi = np.minimum(lo, P.min(axis=0)), np.maximum(hi, P.max(axis=0))
+    return 0.5 * (lo + hi) if np.isfinite(lo).all() else np.mean([_np(o.matrix_world.translation) for o, _M in targets], axis=0)
+
+
 class DragWay:
     """The way of a drag that counts (pixels): each mouse step divided by the sensitivity at that moment, so that pressing or letting go of
     Shift during the drag changes the rate from there on and nothing jumps."""
@@ -2248,6 +2293,7 @@ class SURFCORE_OT_mouse(bpy.types.Operator):
             else:
                 allp = np.vstack([t[3] for t in self.targets])
             self.pivot = allp.mean(axis=0)
+            self.middle = 0.5 * (allp.min(axis=0) + allp.max(axis=0))
         else:
             self.edit = False
             obs = to_transform(context)
@@ -2266,8 +2312,13 @@ class SURFCORE_OT_mouse(bpy.types.Operator):
                     R = _np(M0.to_3x3().normalized())
                     self.np_axes.append((int(np.argmax(np.abs(self.view_x @ R))),
                                          int(np.argmax(np.abs(self.view_y @ R)))))
-        self.region, self.rv3d = context.region, rv3d
-        self.pix = self._world_per_pixel(self.pivot)
+        self.region, self.rv3d, self.held = context.region, rv3d, None
+        if not self.edit:
+            self.middle = picked_middle(self.targets) if not self.ortho else self.pivot
+        at = self.pivot
+        if not self.ortho and view3d_utils.location_3d_to_region_2d(self.region, rv3d, Vector(at)) is None:
+            at = self.middle                            # (an imported part's origin may lie behind the viewer)
+        self.pix = self._world_per_pixel(at)
         self.pixs = (self.pix, self.pix) if self.map is None else (self.map.sx, self.map.sy)
         if self.kind in ("SCALE", "SCALE_NP"):
             size = lambda o: box_diagonal(o) * float(np.median(np.abs(_np(o.matrix_world.to_scale()))))
@@ -2284,21 +2335,25 @@ class SURFCORE_OT_mouse(bpy.types.Operator):
         b = view3d_utils.region_2d_to_location_3d(self.region, self.rv3d, (1, 0), Vector(p))
         return (b - a).length or 1e-3
 
-    def _screen_dir(self, axis_vec):
-        """Screen direction (pixels per world unit) of a world direction at the pivot."""
-        p = Vector(self.pivot)
-        a = view3d_utils.location_3d_to_region_2d(self.region, self.rv3d, p)
-        b = view3d_utils.location_3d_to_region_2d(self.region, self.rv3d, p + Vector(axis_vec))
-        if a is None or b is None:
-            return None
-        return np.array([b.x - a.x, b.y - a.y])
+    def _ray(self, pos):
+        return _np(view3d_utils.region_2d_to_vector_3d(self.region, self.rv3d, pos))
 
-    def _drag_along(self, axis_vec, d):
-        """World distance along axis_vec that follows the mouse drag d (pixels)."""
-        s = self._screen_dir(axis_vec)
-        if s is None or s @ s < 1.0:          # axis points at the viewer: use vertical mouse motion
-            return d[1] * self.pix
-        return float(d @ s) / float(s @ s)
+    def _drag_along(self, k, d):
+        """World distance along the axis k that follows the mouse drag d (pixels) in a perspective view, as Alias."""
+        if getattr(self, "held", None) is None:
+            eye = _np(view3d_utils.region_2d_to_origin_3d(self.region, self.rv3d, self.start))
+            ray = self._ray(self.start)
+            at = held_point(eye, ray, self.middle)
+            if at is None:
+                at = eye + ray * (abs(float((self.middle - eye) @ ray)) or 1.0)
+            self.held, self.way_there = (eye, at, along_axis(eye, ray, at, k)), 0.0
+        eye, at, t0 = self.held
+        if t0 is None:                                  # the axis points at the viewer: vertical mouse motion
+            return d[1] * self._world_per_pixel(at)
+        t = along_axis(eye, self._ray((self.start[0] + d[0], self.start[1] + d[1])), at, k)
+        if t is not None:                               # (past the axis' vanishing point: it stays where it was)
+            self.way_there = t - t0
+        return self.way_there
 
     def _apply(self, context, pos):
         way, rate = getattr(self, "way", None), getattr(self, "rate", 1.0)
@@ -2318,8 +2373,7 @@ class SURFCORE_OT_mouse(bpy.types.Operator):
                 else:
                     t = d[1] * high * self.view_y
             else:
-                e = np.eye(3)[k]
-                t = self._drag_along(e, d) * e
+                t = self._drag_along(k, d) * np.eye(3)[k]
             alt, ctrl = getattr(self, "mods", (False, False))
             if alt or ctrl:         # Alias snapping while moving: Alt grid, Ctrl point, Ctrl+Alt curve
                 from .curves import snap

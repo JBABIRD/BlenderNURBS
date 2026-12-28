@@ -463,3 +463,49 @@ Surfcore was not changed for this.
 Compared afterwards (2026-12-27, the same two meshes): Surfcore's Mesh Boundaries gives the same curves, 25 and 9 CVs for A and 29 for B.
 
 **User decision 2026-12-27 (from v0.485.0, a departure from Alias on purpose):** Mesh Boundaries makes one closed curve for each hole there (A: 25, 5 and 5 CVs; B: 25 and 5).
+
+## Mesh Patch: Max edge length and 27 more patches (2026-12-28, `mesh_patch_cases_2027.json`)
+
+**Max edge length is a limit for the EDGES, not for the diagonal, and the value shown when the tool starts is not used.** Flat plate, cells 5 mm, patch 31.8 x 33.7 mm:
+
+| Max edge length | Vertices | Steps along x, y | Cell |
+|---|---|---|---|
+| 40 typed | 4 | 1, 1 | 31.8 x 33.7 |
+| 10 typed | 25 | 4, 4 | 7.9 x 8.4 |
+| 8.2 typed | 45 | 4, 8 | 7.9 x 4.2 |
+| 5 typed | 81 | 8, 8 | 4.0 x 4.2 |
+| 4.1 typed | 153 | 8, 16 | 4.0 x 2.1 |
+| 10 or 40 shown, nothing typed | 81 | 8, 8 | 4.0 x 4.2 |
+
+- So each direction is halved by itself until its cells are at most Max edge length long.
+- Until a value is typed in after the mesh was clicked, Alias takes a limit of its own that goes with the mesh. Cells 5 x 5 mm: patches of 39.5 x 40.8 get 8 x 8 steps, 45.3 x 44.2, 47 x 47 and 60 x 54 get 16 x 16, so the limit
+  lies between 5.10 and 5.52 mm (if it is one for both directions; not the mean of all edges, 5.66). Cells 2.5 mm: 16 x 16 for 31.8 x 33.7. Cells 10 x 5 mm: 4 x 4, so at least 8.4. The rule is not found.
+- The "8 x 8 with 10" of 2026-12-17, read there as "the diagonal included", was such a start value. The patch A and C recordings of that day have it too.
+- A value typed in before the mesh is clicked has no effect. The value typed in is shown at the next start, but not used there either.
+- Added vertices: with 40 typed, what is left over 1 x 1 comes from the shape alone: S along the flow 14 vertices, bow across 61, ridge 153, kink of 6 mm 202.
+
+Cases: a single raised row of vertices of 3, 6 and 12 mm across the profile (what the curve through the section makes of a kink, and whether its tolerance is absolute), the same shape on half the cells, a step, a ridge, a bow, the same along
+the flow (the sides' curves), both together, a twisted plate, a ridge that grows, profiles of unequal length. They are recorded only; their rule was not looked for here.
+
+
+### Read from the 27 patches and built (2026-12-28, offline, branch fit12)
+
+The premise of the notes of 2026-12-17 and 2026-12-25 ("with Max edge length 10", "the diagonal included") is wrong, as said above: those patches were made with Alias' own limit.
+
+- **Alias' own limit: between 5.47 and 5.525 mm on cells of 5 mm** (flat_uneven keeps an edge of 43.77 / 8 = 5.47 whole; 44.2 / 8 is halved), so 1.10 x the cells' side. That also agrees with the cells of 2.5 mm
+  (between 2.15 and 3.97) and of 10 x 5 mm (at least 8.41). Which length of the mesh it is taken from is not known. Built (`own_limit`): 1.1 x the median side of the triangles under the profiles.
+- **The vertices lie on whole sixteenths of the section's length** (its own facets measured) wherever the shape is one smooth arc, but not always at halvings: 0 3 5 8 11 13 16 on the S along the flow, 9 13 15 11 .. on the bow. A cell
+  is cut at one of its samples, by the look of it the one farthest from the chord, and in the middle when it is flat but too long. Vertices come in the order middle, sides' middles, corners, then cell by cell. With 40 typed in, stretches with up to
+  about 0.1 mm of sag stay whole. Near kinks the samples crowd and no longer lie on sixteenths; that part is open.
+- **Every row is a straight blend:** what a profile's curve lies off the smooth shape goes over evenly into what the other one does (bow, side_bow: within 0.002 mm).
+- **The profile's curve: not found.** It follows the section's points and swings between them (bow: up to 0.06 mm where the facets are 0.0625 mm deep). Tried: cubic least squares with 1 to 16 even spans on six choices of data points (at best
+  0.05 mm largest on bow, 0.16 on kink3); interpolation of the section's points, C2 and with local tangents (four kinds), parameters by the distances to the power -1 to 3. The best on one patch is not the best on the next (kink3: power 0.5 or
+  local tangents, 0.006 to 0.016 mm in the mean; bow: none under 0.012), and on the two coarse meshes of 2026-12-25 none is clearly nearer than the bare section (0.12 mm). So Surfcore keeps the section itself.
+
+Built: Max edge length counts for the edges, each direction by itself; until a value is set the mesh's own limit counts; columns also where the sides bend (before, only even steps: with 40 typed in an S along the flow was lost).
+Distance of Alias' vertices from Surfcore's patch, 26 of the patches (twist_uneven was not measured before), old / new: mean 0.094 / 0.031 mm, largest 2.54 / 0.32 mm. No constant was fitted to these: 1.1 comes from the flat plates, the
+0.3 % for a bend was there already for the sides. The other way round (Surfcore's vertices from Alias' patch) 0.021 / 0.022 mm.
+Steps of the flat patch: all six rows of the table above as Alias.
+
+What a user still sees different: other triangles where the mesh bends (Alias refines cell by cell, Surfcore whole rows and columns): bow 126 vertices, Alias 120; ridge 144 / 265; kink of 12 mm 180 / 502; with 40 typed in 18 / 61 on the bow. And Alias
+forgets a typed value at the next start; Surfcore keeps it.
