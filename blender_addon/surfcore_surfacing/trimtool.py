@@ -25,6 +25,7 @@ from . import viewmath as view3d_utils
 from gpu_extras.batch import batch_for_shader
 from mathutils import Vector
 
+from . import dots
 from . import trimregions as tr
 
 USED_KEY = "sc_cos_used"          # a curve on surface that became a trim edge (Alias: no longer a free COS)
@@ -1352,19 +1353,9 @@ def _draw_view():
             sh.uniform_float("lineWidth", width)
             sh.uniform_float("color", color)
             b.draw(sh)
-    ps = gpu.shader.from_builtin('UNIFORM_COLOR')
-    gpu.state.point_size_set(9.0)
-    for pts, color in ((g["ok"], (0.2, 0.95, 0.2, 1.0)), (g["bad"], (1.0, 0.9, 0.1, 1.0))):
-        if pts:
-            b = batch_for_shader(ps, 'POINTS', {"pos": pts})
-            ps.uniform_float("color", color)
-            b.draw(ps)
-    if g.get("gaps"):                            # where the trimming curves leave a gap
-        gpu.state.point_size_set(15.0)
-        b = batch_for_shader(ps, 'POINTS', {"pos": g["gaps"]})
-        ps.uniform_float("color", (1.0, 0.15, 0.1, 1.0))
-        b.draw(ps)
-    gpu.state.point_size_set(1.0)
+    dots.draw(g["ok"], 9.0, (0.2, 0.95, 0.2, 1.0))
+    dots.draw(g["bad"], 9.0, (1.0, 0.9, 0.1, 1.0))
+    dots.draw(g.get("gaps") or (), 15.0, (1.0, 0.15, 0.1, 1.0))          # where the trimming curves leave a gap
     gpu.state.blend_set('NONE')
 
 
@@ -1386,7 +1377,7 @@ def _draw_pixel():
         frames = s.selector_frames()
     except ReferenceError:
         return
-    lines, dots = {}, []
+    lines, middles = {}, []
     for sel, fr in zip(s.selectors, frames):
         if fr is None:
             continue
@@ -1406,19 +1397,15 @@ def _draw_pixel():
                 continue
             d = d.normalized() * L
             lines.setdefault(kind, []).extend([(p.x - d.x, p.y - d.y), (p.x + d.x, p.y + d.y)])
-        dots.append((p.x, p.y))
+        middles.append((p.x, p.y))
     gpu.state.line_width_set(max(2.0, 3.0 * scale))
     for kind, coords in lines.items():
         b = batch_for_shader(sh, 'LINES', {"pos": coords})
         sh.uniform_float("color", CV_COLOR[kind[3:]] if kind.startswith("CV_") else TYPE_COLOR[kind])
         b.draw(sh)
     gpu.state.line_width_set(1.0)
-    if dots:
-        gpu.state.point_size_set(10.0 * scale)
-        b = batch_for_shader(sh, 'POINTS', {"pos": dots})
-        sh.uniform_float("color", (0.95, 0.05, 0.05, 1.0))
-        b.draw(sh)
-        gpu.state.point_size_set(1.0)
+    dots.draw(middles, 10.0 * scale, (0.95, 0.05, 0.05, 1.0))
+    sh.bind()
     if op.box is not None:
         (x0, y0), (x1, y1) = op.box
         b = batch_for_shader(sh, 'LINES', {"pos": [(x0, y0), (x1, y0), (x1, y0), (x1, y1), (x1, y1), (x0, y1),

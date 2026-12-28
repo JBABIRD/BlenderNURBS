@@ -438,7 +438,7 @@ def t_patch():
             q = r + 6.0
             V, T = sheet(ed, 90, 100, rng, keep=disc(.5, .5, r, 2 * ed.arm + 0.5 * math.pi * ed.R, ed.long))
             run(f"rounded edge, hole {2 * r} mm, noise {noise}", ed, noisy(ed, V, noise, rng), T,
-                [(-q, -q, 0), (ed.R, -q, -ed.R - q), (-q, q, 0), (ed.R, q, -ed.R - q)], (-1, 0, -1), 0.1 + 5 * noise, 6 + 200 * noise)
+                [(-q, -q, 0), (ed.R, -q, -ed.R - q), (-q, q, 0), (ed.R, q, -ed.R - q)], (-1, 0, -1), 0.15 + 5 * noise, 6 + 200 * noise)      # (Alias divides the patch to a sag of 0.1 mm)
 
 
 def t_change():

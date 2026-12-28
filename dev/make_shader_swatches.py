@@ -317,7 +317,7 @@ def main(args):
     sn = catalogue()
     ids = ids or [s[0] for s in sn.SHADERS]
     out.mkdir(parents=True, exist_ok=True)
-    exe = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Blender Foundation" / "Blender 5.2" / "blender.exe"
+    exe = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Blender Foundation" / ("Blender " + os.environ.get("SC_BLENDER", "5.3")) / "blender.exe"
     with tempfile.TemporaryDirectory(prefix="surfcore_swatches_", ignore_cleanup_errors=True) as tmp:
         env = dict(os.environ, SWATCHES=json.dumps({"ids": ids, "size": size, "engine": engine, "samples": samples, "tmp": tmp, "mm": mm, "form": shape, "far": far}),
                    BLENDER_USER_CONFIG=os.path.join(tmp, "cfg"), PYTHONUNBUFFERED="1")

@@ -48,6 +48,7 @@ def steps():
         r = bpy.ops.surfcore.skin()
     skin = next((o for o in bpy.context.view_layer.objects if o.name not in ("wave", "other", "plate") and root.is_surface(o)), None)
     ok(r == {'FINISHED'} and skin is not None, "a skin of the two curves")
+    skin_name = skin.name                                # (an undo in Blender 5.3 makes the objects anew)
     pick()
     rv.view_perspective, rv.view_rotation = 'ORTHO', Quaternion((0.7071068, 0.7071068, 0.0, 0.0))        # front
     rv.view_location, rv.view_distance = (500 * k, 0, 0), 1500 * k
@@ -168,7 +169,7 @@ def steps():
     sc_.surfcore_pick_mode = "EDGE"
     yield from click((W / 2, w[0][1] + 2))
     e = edges.picked(sc_)
-    ok(len(e) == 1 and e[0][0] in ("plate", skin.name), "Pick > Edge", e)
+    ok(len(e) == 1 and e[0][0] in ("plate", skin_name), "Pick > Edge", e)
     edges.set_picked(sc_, [])
     sc_.surfcore_pick_mode = "OBJECT"
     # --- Toggle
@@ -230,7 +231,7 @@ def steps():
     with bpy.context.temp_override(**ov):
         bpy.ops.wm.tool_set_by_id(name="surfcore.move_tool")
     yield 0.2
-    S0 = P(skin.name)
+    S0 = P(skin_name)
     P0 = P()
     a, i = at(P0[2]), lambda q: (int(round(q[0])), int(round(q[1])))
     yield from drag(a, (a[0] + 37, a[1] + 64), 'LEFTMOUSE')
@@ -241,7 +242,7 @@ def steps():
        (P1[2] - P0[2]) / k, want / k, "mm")
     ok(np.abs(np.delete(P1 - P0, 2, axis=0)).max() == 0, "the other CVs stay")
     yield 0.3
-    S1 = P(skin.name)
+    S1 = P(skin_name)
     ok(np.abs(S1 - S0).max() > 0.9 * abs(want).max(), "what is built from the curve follows", np.abs(S1 - S0).max() / k)
     # a drag held: live
     b = at(P()[2])
@@ -296,8 +297,9 @@ def steps():
     yield 0.3
     ok(np.abs(P() - P1).max() == 0, "Ctrl+Shift+Z again", np.abs(P() - P1).max() / k)
     yield 0.2
-    ok(np.abs(P(skin.name) - S1).max() < 1e-9 * k, "the follower too", np.abs(P(skin.name) - S1).max() / k)
+    ok(np.abs(P(skin_name) - S1).max() < 1e-9 * k, "the follower too", np.abs(P(skin_name) - S1).max() / k)
     # snapping: Ctrl onto the end of the curve's own neighbour CV is excluded; the plate's corner is far: the grid with Alt
+    sc_ = bpy.context.scene                             # (the scene, too)
     sc_.surfcore_curve.grid_spacing = 0.5 * k
     b = at(P()[2])
     send('MOUSEMOVE', 'NOTHING', b, alt=True)
@@ -321,6 +323,7 @@ def steps():
     # --- perspective
     rv.view_perspective = 'PERSP'
     rv.view_rotation = Quaternion((0.8, 0.5, 0.2, 0.25)).normalized()
+    cv = bpy.data.objects["wave"]
     pick(cv)
     yield 0.3
     e = seen([curve_at(0.0), curve_at(0.5), curve_at(1.0)])

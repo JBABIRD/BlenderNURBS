@@ -11,6 +11,7 @@ import bpy
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 
+from . import dots
 from . import meshcore as mc
 from .renames import here
 
@@ -1230,9 +1231,7 @@ class SURFCORE_OT_mesh_collar_click(_Step, bpy.types.Operator):
         if self.first:
             i, j, t = self.first
             P = self.lines[i]
-            gpu.state.point_size_set(9)
-            sh.uniform_float("color", (1.0, 0.85, 0.1, 1.0))
-            batch_for_shader(sh, 'POINTS', {"pos": [(P[j] + t * (P[j + 1] - P[j])).astype(np.float32).tolist()]}).draw(sh)
+            dots.draw([P[j] + t * (P[j + 1] - P[j])], 9.0, (1.0, 0.85, 0.1, 1.0))
 
 
 class SURFCORE_OT_mesh_bridge_click(_Step, bpy.types.Operator):
@@ -1346,8 +1345,7 @@ class SURFCORE_OT_mesh_bridge_click(_Step, bpy.types.Operator):
             E = np.concatenate([self.lines[i][j:j + 2] for i, j, _t in self.ends])
             batch_for_shader(sh, 'LINES', {"pos": E.astype(np.float32)}).draw(sh)
             gpu.state.line_width_set(1.0)
-            gpu.state.point_size_set(9)
-            batch_for_shader(sh, 'POINTS', {"pos": np.array([self.place(e) for e in self.ends], np.float32)}).draw(sh)
+            dots.draw([self.place(e) for e in self.ends], 9.0, (1.0, 0.85, 0.1, 1.0))
 
 
 class SURFCORE_OT_mesh_feature_click(_Step, bpy.types.Operator):
@@ -1459,9 +1457,7 @@ class SURFCORE_OT_mesh_feature_click(_Step, bpy.types.Operator):
             batch_for_shader(sh, 'LINE_STRIP', {"pos": (p + ring).astype(np.float32)}).draw(sh)
         if len(P) > 1:
             batch_for_shader(sh, 'LINE_STRIP', {"pos": P}).draw(sh)
-        gpu.state.point_size_set(8)
-        sh.uniform_float("color", (1.0, 0.85, 0.1, 1.0))
-        batch_for_shader(sh, 'POINTS', {"pos": P}).draw(sh)
+        dots.draw(P, 8.0, (1.0, 0.85, 0.1, 1.0))
 
 
 def draw_control(layout, context):

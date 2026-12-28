@@ -265,7 +265,7 @@ Alias' points: S 0 87 175 247 269, bow 0 55 87 137 180, three bends 0 95 192 280
 
 *The limit of the picking.* With u in mm (tolerance x size of a pixel) these ranges give Alias' points: S from 10.9, bow 11.55 to 19.15, three bends from 5.15. In pixels in place of 3: S from 3.76, bow 5.14 to 7.86, three bends from 1.3. The sizes tried for 3 pixels, in mm (S, bow, three bends):
 way on the plane over way on the screen 7.6, 6.3, 9.6; chord over chord 6.5, 6.1, 7.5; middle 7.4, 5.8, 9.1; mean 7.5, 6.4, 9.4; largest step 10.6, 9.4, 14.1; the largest size of a pixel in any direction 12.7, 9.8, 17.2; a pixel at the point looked at
-6.2 (width) or 10.8 (as if the angle of view were the height's). None is large enough for the bow. So Surfcore took twice the first one (1.83 to 3.05 times would do; 2.5 times since the fourth set, below): **a description, not Alias' rule.** In orthographic views the factor is 1 (12 u is sharp there).
+6.2 (width) or 10.8 (as if the angle of view were the height's). None is large enough for the bow. So Surfcore took twice the first one (1.83 to 3.05 times would do; 2.5 times since the fourth set, below): **a description, not Alias' rule** (the rule: "The size of a pixel in perspective", at the end). In orthographic views the factor is 1 (12 u is sharp there).
 Another reading: with the plain size the bow gives Alias' points when the sweeps start again from T (step 3, second branch), as on "gentle sweep"; the S does not.
 
 Drawn with a simulated mouse in Blender with Alias' camera the bow's CVs lie 3.4 mm from Alias' (a pixel is 2 to 3 mm there, the ends lie 2.2 mm off).
@@ -273,7 +273,7 @@ Drawn with a simulated mouse in Blender with Alias' camera the bow's CVs lie 3.4
 **No curve.** Four strokes nearly straight (55 to 126 points, 100 to 400 pixels; three points left in T) give no curve in Alias. Surfcore makes one with its own fit: a difference on purpose (a curve is more use than none).
 
 **Open:**
-- The size of a pixel Alias uses for the picking in perspective (above; two more views in the fourth set, not found).
+- The size of a pixel Alias uses for the picking in perspective (above; two more views in the fourth set; found since, see the end of this file).
 - Perspective three bends 11.2 mm (3 to 5 mm per pixel): points and knot right; closest at the fourth refit, where the rule stops as well. As with S wide the rest arises before the refits.
 - Small hook 1.46 and the check's half circle 0.38 mm (0.6 and 0.16 pixels): a halved span; where Alias puts the new CV there is not found.
 
@@ -314,6 +314,220 @@ Heights measured on the screen in pixels do not give the points of B S and B alm
 
 **Built:** only the factor of the mean pixel, 2 to 2.5: it gives Alias' points on nine strokes from 2.19 to 2.97 (A half circle needs 2.19). A S would need 3.56, B S 1.06 at most; A bow is least squares at 3.46 times the mean pixel's u, which Surfcore does not take (one stroke; a limit for it would be fitted to that stroke).
 
-**Which leg gets the new CV (proposal, not built, it changes orthographic results).** Step 7 puts it in the middle of the span's longest leg. The leg nearest to the point of the stroke that lies farthest from the curve in that span fits better: of 21 recorded cases with one halving (3 in perspective, one stroke recorded at three settings)
+**Which leg gets the new CV (proposal; decided in the fifth blind set, below).** Step 7 puts it in the middle of the span's longest leg. The leg nearest to the point of the stroke that lies farthest from the curve in that span fits better: of 21 recorded cases with one halving (3 in perspective, one stroke recorded at three settings)
 it is the right leg in 18, the longest leg in 15. Three other forms were tried (nearest by parameter 18, between the CVs' places on the curve 18, by the knots' means 16). It is wrong on B S, S 4 spans (3.10 for 2.74 mm) and nearly straight 3 (not used there).
 Over the 117 orthographic curves: 13 nearer (stroke 44: 99.5 to 8.3 mm, degree 5: 46.6 to 3.1, stroke 14: 16.2 to 1.7), 6 farther (stroke 42: 55 to 69, stroke 9: 16.5 to 19.0, stroke 46: 4.6 to 7.5, stroke 37: 1.8 to 3.1, S 4 spans, stroke 41 by 0.003), mean of the largest distances 7.65 to 5.45 mm.
+
+## The size of a pixel in perspective, found (2026-12-28, `sketch_size_2027.json`)
+
+**Alias takes for one pixel: distance from the eye to the point looked at x tan(angle of view) / height of the window in pixels**, wherever the stroke lies on the plane. (The true size at the point looked at is
+2 x distance x tan(angle / 2) / width.) u = tolerance x this size; every limit in mm of the steps above (picks, least squares within u, halving) uses it. Only the thinning is done on the screen, at half the tolerance in pixels.
+
+*The experiment.* One zigzag of 8 points, drawn in 16 to 44 sizes in steps of 1 to 10 % (angle 100: 16 %). Alias' knot is near 0.53 only while the size s (mm a unit) lies in a window of 0.533 to 0.645 x tolerance x pixel, measured in the orthographic view at tolerance 6 and 10.52.
+Then one thing changed at a time, the camera straight above the plane, 3000 mm away (there every place of the window has the same true size, 0.46 to 2.08 mm):
+
+| view | true size of a pixel | formula | s / (3 x formula) with the knot near 0.53 |
+|---|---|---|---|
+| angle 20 | 0.461 | 0.826 | 0.534 to 0.621 |
+| angle 44 | 1.055 | 2.191 | 0.563 to 0.618 |
+| angle 75 | 2.004 | 8.469 | 0.531 to 0.640 |
+| angle 44, looks at a point half as far away (the same picture) | 1.055 | 1.096 | 0.548 to 0.638 |
+| angle 44, looks at a point twice as far away (the same picture) | 1.055 | 4.383 | 0.535 to 0.635 |
+| angle 44, window 1597 x 1322 in place of 2297 x 1322 | 1.307 | 2.191 | 0.542 to 0.642 |
+| angle 44, window 2297 x 992 | 1.055 | 2.920 | 0.540 to 0.644 |
+| angle 100 (tangent below zero) | 2.075 | - | no curve from any of 16 strokes |
+
+Two rows show the same picture on the screen and get limits four times apart, so the point looked at counts, not the stroke's place. Angle 75 against the orthographic view with the same u (tolerance 10.52): of five changes of the knot along 30 sizes three came at the same size, two one step of 1.3 % apart. The formula was read off the angles 20, 44 and 75 and then met the distances and windows without a change. In a window narrower than 1.4035 x its height (Alias' film, 0.4 x 0.285 inch) the angle of view goes over that width, not over the window's.
+
+*The twelve older strokes* (elevations 8 to 43 degrees), nothing fitted to them: Alias' knot on 11 of 12 (the factor of the fourth set: 9). The size is 4.29 mm for the third set (allowed 3.85 to 6.40), 2.25 for view B (1.98 to 2.70) and 5.56 for view A, where the bow at tolerance 1 allows 5.08 at most:
+the one stroke that is still wrong. Of the two formulas that fitted by chance in the fourth set the one with the elevation is refuted (a view from above would have no limit).
+
+**Built:** `sketchfit.perspective_size`; Blender's view distance is the distance to the point looked at, the angle of view comes from the view's own projection. Differences on purpose: from 90 degrees on (Alias: no curve) plain least squares of the thinned stroke; through a camera, which has no
+point it looks at, the depth of the stroke's middle; in a view stretched by Set Non Proportional View (not in Alias) twice the mean pixel.
+**What this means for the user:** as in Alias the same stroke gives another curve when the view turns about a nearer or farther point, or when the window has another height.
+
+## Fifth blind set (2026-12-28, `sketch_blind5_2027.json`)
+
+*Perspective:* three new views (30, 60 and 50 degrees; looking at a point 400 mm above, 300 mm below and on the plane), 15 strokes through random points, the first five of each view that lie on the plane; the rule was committed before. Largest distance of the curves in mm. "Blind" is that rule;
+"now" has the leg chosen as below (that choice was not blind for these strokes).
+
+| stroke | least squares | blind | now | | stroke | least squares | blind | now |
+|---|---|---|---|---|---|---|---|---|
+| C 1 | 63.3 | 0.000 | same | | D 4 | 18.3 | 17.41 | 0.000 |
+| C 2 | 86.7 | 77.85 | same | | D 5 | 36.4 | 4.20 | same |
+| C 3 | 29.8 | 0.000 | same | | E 1 | 92.1 | 0.000 | same |
+| C 4 | 34.1 | 0.23 | same | | E 2 | 53.3 | 29.53 | 0.91 |
+| C 5 | 23.2 | 1.43 | same | | E 3 | 144.5 | 0.28 | same |
+| D 1 | 49.3 | 0.10 | same | | E 4 | 15.9 | 0.000 | same |
+| D 2 | 24.7 | 15.42 | 0.44 | | E 5 | 19.2 | 0.14 | same |
+| D 3 | 10.8 | 0.000 | same | | | | | |
+
+Alias' knot on 14 of 15 (not D 5). Within 1 mm: blind 9, now 12, least squares none.
+
+*Which leg gets the new CV* (orthographic, tolerance 3, 2 spans, strokes that need one halving by our rule):
+- First 24. The longest leg against the leg nearest to the farthest point of the thinned stroke: on the 16 strokes where they differ the second is nearer to Alias on 14; within 1.2 mm 11 against none. On the 8 where they agree 3 are within 1 mm.
+- Looked at afterwards: taking the farthest point of the **whole** stroke, not of the thinned one, gives the right leg on 27 of 29 (these and the perspective ones; 310 forms tried, two alike best). As with the thinning, the points gone before count.
+- So 16 more strokes were recorded for it, blind: whole stroke within 1.6 mm on 12, thinned stroke on 7, longest leg on none. On the 10 where whole and thinned differ: 6 whole, 1 thinned, 3 neither. **Built: the whole stroke's farthest point** (`sketchfit._leg`).
+
+Over the 117 older orthographic curves (not blind) the largest distance goes from 12.30 to 8.71 mm in the mean of the first 72; 12 strokes nearer by more than 0.1 mm, 5 farther (stroke 42 55 to 69, stroke 9 16.5 to 19.0, stroke 46 4.6 to 7.5, stroke 37 1.8 to 3.1, S 4 spans 2.74 to 3.10, all with other options than the default).
+
+**Open:**
+- C 2 (a hairpin, 78 mm), perspective three bends (11.2), view B three bends (8.3): Alias' points and knot, but other CVs after the moves. View B S (50 mm), ortho 38, late 269 and late 502 (50 to 108 mm): none of the three legs. In all 7 of the 55 strokes of this set are more than 10 mm off.
+- D 5: other points picked.
+- Few, far apart points (the zigzag): Alias goes to and fro between two sets of points as the size grows by some percent (the ladder at tolerance 6), our rule does not. So the sweeps are not quite Alias' there. Not followed up: it would change orthographic results.
+- The span that is halved with 3 and more spans: the whole stroke in place of the thinned one gives 41 against 40 of 51 strokes; no reason to change it.
+- Tolerances other than 3 in perspective: one stroke only (wrong). Angles between 75 and 90 degrees, near and far clipping: not recorded.
+
+## One measure for all that follows a halving (2026-12-28, offline from the recordings above; built: `sketchfit.py`)
+
+The user wanted the remaining differences improved. Three lines of this section were corrected by later recordings: see "Worse after a halving". Each step was given Alias' value in turn until the curve came out to the last digit. 16 of the 184 strokes were put aside before that. "Same CVs" below: every CV within 0.02 u, u = tolerance x size of a pixel.
+
+**The measure:** the distances of the curve's places (12 a CV) from the **thinned** stroke. Until now the stroke's points were measured from the curve. All of this goes by it:
+
+| step | rule | evidence |
+|---|---|---|
+| which span is halved, which hull leg gets the new CV | the span of the farthest place, and its leg nearest to that place | 51 of 51 strokes whose leg is certain (before: 48) |
+| the hull is smoothed first: every inner CV 1 / 26 of the way to the middle of its neighbours, once | when the largest distance is over 4 u | plain up to 3.99, smoothed from 4.04 |
+| a CV is not moved in a round | when its place lies farther from the stroke than 10 x the root mean square before the halving (**corrected later:** 9.63 x the largest distance) | moved up to 9.55, refused from 10.22 |
+| no least squares at the end | when a CV was refused in the last round (**corrected later:** not a rule of its own) | ortho 38, late 269 |
+
+Four more steps:
+- The foot of a move is taken on the line of the nearest leg, also beyond the leg's ends; of two equally near legs the first (76 to 91 of the 168 strokes not put aside, none lost).
+- After a halving the least-squares curve is kept only if its largest distance is smaller than before (kept up to 0.966 of it, refused from 1.003; **corrected later:** the largest distance of the first fit counts). Without a halving it is always kept.
+- If fewer points are picked than wanted but the tolerance holds, three more moves follow (two strokes only, half circle 150 px and quarter circle: both have Alias' CVs with it, neither without).
+- Equal costs in the thinning are told on whole screen pixels, so the tool passes the screen points in orthographic views too.
+
+**Result** (largest distance of the curves):
+
+| strokes | same CVs before | now | over 1.1 mm before | now | over 10 mm before | now |
+|---|---|---|---|---|---|---|
+| all 184 | 76 | 149 | 43 | 16 | 19 | 9 |
+| 40 orthographic with a halved span | 3 | 34 | 12 | 2 | 6 | 1 |
+| 27 in perspective | 10 | 21 | 7 | 4 | 4 | 2 |
+| the 16 put aside | 2 | 11 | 4 | 2 | 2 | 1 |
+
+None of the 76 is lost. The 16 are not a clean blind test: they come from sets the older rule was built on, and two of them (ortho 5, late 118) were looked at while the foot and the smoothing were sought. Some 160 forms were tried, 112 of them for the order of equal points; what is built was taken for exact agreement, not for a better mean.
+
+Farther off than before are seven strokes, none with default options: with Maximum Spans 4 to 30 stroke 14 (1.7 to 4.1 mm), 25 (118 to 265), 28 (59 to 76), 37 (3.1 to 3.5), 38 (1.05 to 1.14) and four bends (2.2 to 19.8), and the bow in view A at tolerance 1 (10.2 to 10.8).
+
+**Open:**
+- *Equally cheap points in the thinning.* On whole pixels many points cost exactly the same, and which goes first can change the curve: ortho 19 by 13.7 mm, view B three bends 8.3, four bends 19.8. In 42 of the strokes not put aside this decides. "The first" is right in 31; the best of 112 ways to round (formula, single or double precision, first or last, origin) in 34; a true rule would give 42. With another order 15 more of all strokes have Alias' CVs. It may be nothing but rounding in Alias (it is: see "Equally cheap points").
+- *Not explained:* view B S (49 mm; the new CV on the next leg gives 3 u), ortho 2 (5.5 mm, the same), view C 5 (1.4 mm), sweep back (0.1 mm).
+- *Other points picked:* B tol 30, bow at tolerance 1, gentle sweep (0.5 mm), strokes 16, 25, 28, 37, 42 with many spans. The strokes of few, far apart points belong here and were not followed up.
+
+**To record next** (done, sections below; `notes/sketch13_phase2.json`, with the rule's curves written down before): 20 orthographic strokes with a halved span, 8 in two new perspective views, 8 more there at tolerances 1, 6 and 10, 8 halved twice and more (Maximum Spans 5), 3 with a largest distance of 3.85 to 4.15 u and 2 with a refused move. Then, to isolate a step:
+1. Ortho 19 and four bends, drawn at five places of the window (moved by 0 / 0, 1 / 0, 0 / 1, 37 / 0, -53 / 29 pixels). If Alias' own curve changes, the order of equal points is rounding and cannot be matched; if not, it is a rule.
+2. View B S, ortho 2 and view C 5, drawn again with only the points our thinning leaves. The same curve as before: the thinning is right and the fault comes later.
+3. Ortho 2 with the tolerance in steps of 5 % around the size where the halving starts, to see the curve just before and just after it.
+
+## Sixth blind set (2026-12-28, `sketch_blind6_2027.json`)
+
+49 strokes, recorded after the rule (commit ba21d2b) and its curves (commit dd3a878) were committed. As they came:
+
+| strokes | same CVs | largest distance of the curves |
+|---|---|---|
+| orthographic, one halving | 17 of 20 | 7.2 mm |
+| perspective, two new views, tolerance 3 | 5 of 8 | 223 mm |
+| perspective, tolerance 1, 6, 10 | 6 of 8 | 312 mm |
+| Maximum Spans 5 | 3 of 8 | 1.6 mm |
+| largest distance near 4 u | 2 of 3 | 2.4 mm |
+| a refused move | 1 of 2 | 135 mm |
+| all | **34 of 49** | |
+
+Alias' knots in all but one (perspective, tolerance 10: persp tol 7510). The large ones have one cause: the halving left the curve worse than it was.
+
+## Equally cheap points: rounding inside Alias (2026-12-28, `sketch_rules_2027.json`, groups "place" and "nudged")
+
+Six strokes were drawn at up to five places of the window, mirrored, with x and y swapped, and backwards. The place, the mirror and the swap change nothing. Backwards, four of them (ortho 19, 7047, 7071, small bow) keep the other one of two equally cheap points, although both cost exactly the same on whole pixels.
+
+One formula says which: cost = |v - (v . w') w'| with w' = w x (1 / |w|), in 64 bit, compared exactly, the first of equal ones. w = the line of the two neighbours, v = the point from the earlier neighbour. The order comes from the last digit of the division, not from the geometry.
+- 50 of 52 deciding pairs (the next best of about 140 forms: 38 of 52; 386 forms of queues and heaps: no better than chance).
+- Test: 97 strokes with one point moved by a pixel, its answers written down before the recording was read: **97 of 97** right; "the first of equal ones" 2 of 97.
+
+**Built** (`sketchfit.cost`, commit b0af370). It is Alias' rounding, not geometry, and it decides nothing but which of equally cheap points goes first. No free number.
+- *The same on every computer:* every product, sum, quotient and root is rounded on its own, in Python's own arithmetic and one plain numpy step at a time. No matrix product, einsum, norm, hypot or `sum()`: those may join two steps into one rounding (fused multiply-add, usual on Apple's arm64) or correct it. `dev/test_sketchfit.py` compares 4000 made-up points with exact fractions rounded step by step: 0 differ; joined steps would change 1144. (Not run on a Mac: run that test there to be sure.)
+- *Scale and place:* it works on the stroke's whole screen pixels, as Alias does, so the scene's unit scale and the place in space or in the window play no part. All recorded strokes in metres and 12 m away: the same curve to 1e-9 of the tolerance. The smoke test draws five of them elsewhere in the window and 48 m away.
+- A stroke given in space only (from a script, or in a view set with Set Non Proportional View) has no whole pixels: there costs within 0.1 % count as equal and the first goes, as before.
+- Strokes with Alias' CVs: 230 -> 256 of the 281 of all sets up to the seventh blind one, 8 -> 46 of the 46 drawn at several places. One is lost: check S, 2 mm steps (0.1 mm off).
+
+## Worse after a halving (2026-12-28, `sketch_rules_2027.json`; built: `sketchfit.py`, commit 468ea7f)
+
+Everything after a halving goes by one number: `before`, the largest distance of the curve's places from the thinned stroke just before that halving.
+
+| step | rule | the recordings leave open | evidence |
+|---|---|---|---|
+| a CV is not moved in a round | when its whole move (the step divided by the CV's share) is over 9.63 x `before` | 9.600 to 9.656 | 166 of 166 decisions; next best of 264 measures 164 |
+| moves after the next halving | 6 instead of 3 when this one left the curve over 1.2 x as far off | 1.183 to 1.21 | |
+| no further halving | when this one left it over 1.5 x as far off | 1.49 to 1.52 | needed by 15 strokes, wrong for none |
+| least squares at the end | kept only when the first fit's largest distance is below `before` | - | 121 of 121 strokes; next best of 178 measures 115 |
+
+Refuted by strokes drawn for it, and not built: least squares dropped by how much the halving made worse (9209, 9249, 9079 against 9095, 9472, 9598); an own rule for more than five CVs (10 of 14 wrong); a refused CV that stays refused; 9.65 x the root mean square; no least squares after a refused move.
+
+**Result**, strokes with Alias' CVs (within 0.02 u), older code (ba21d2b) -> this one:
+
+| strokes | number | before | now |
+|---|---|---|---|
+| all sets before the sixth | 184 | 149 | 152 |
+| sixth blind set (used to find the rule) | 49 | 34 | 41 |
+| strokes drawn to find the rule | 72 | - | 63 |
+| **seventh blind set (after the code was frozen)** | 48 | 36 | **37** |
+
+No stroke lost its CVs. Farther off than before are four, all with other options than the default: view A bow at tolerance 1 (10.2 mm in the older rule, 10.8, now 23.3) and, with Maximum Spans 3, 9095 (0.3 -> 0.5 mm), 11009 (3.0 -> 44.4) and 10256 (1.9 -> 30.9).
+
+## Seventh blind set (2026-12-28, `sketch_blind7_2027.json`)
+
+Recorded after the code (468ea7f) and its curves (45b7293) were committed. The first strokes by number of a list of made-up ones, none picked by its result. As they came:
+
+| strokes | same CVs | within 0.1 / 1.1 / 10 mm | largest distance | without those the rounding decides |
+|---|---|---|---|---|
+| default options, orthographic | 14 of 20 | 14 / 17 / 19 | 12.5 mm | 14 of 15 |
+| Maximum Spans 4 | 9 of 10 | 9 / 9 / 10 | 4.0 mm | 8 of 8 |
+| a halved span, default options | 8 of 10 | 8 / 9 / 10 | 3.3 mm | 8 of 10 |
+| perspective | 6 of 8 | 6 / 6 / 7 | 10.8 mm | 6 of 7 |
+| all | **37 of 48** | 37 / 41 / 46 | 12.5 mm | 36 of 40 |
+
+Alias' number of spans in all 48. The code before gives 36 of 48 with the same mean distance (0.9 mm): the new rule changes one stroke of this set. It matters for rare strokes, there by much (sixth set: mean 14.5 -> 0.5 mm, up to 312 mm before). In everyday strokes the order of equally cheap points was what was left: with it built, 44 of the 48.
+
+Missed without equal points: 20001 (1.6 mm, no halving), 23006 (3.3), 23025 (0.9), perspective 22005 (10.8).
+
+## Drawn again with only the points that stay (`sketch_rules_2027.json`, "thinned")
+
+Ortho 2, view B S and view C 5 were drawn with only the points our thinning leaves.
+- Ortho 2: Alias makes the same curve as from the whole stroke. The thinning is right, the fault comes later.
+- View B S: another curve (knot 0.669, not 0.5), and that one we have to 0.0001 u. View C 5: another curve too (knot 0.664, not 0.693), ours 0.46 u off. So here points that are gone still count, or Alias keeps others than we do. When points are left out, those that stay are thinned once more (23 -> 22, 14 -> 12), so this does not tell the two apart. Not solved. (Both perspective: in the file under "thinned_perspective".)
+
+Not done: ortho 2 with the tolerance in small steps.
+
+## Zigzags (`sketch_rules_2027.json`, "zigzag"; predicted in `notes/sketch13_zigzag.json`)
+
+The new rule lets a zigzag run through the middle of its corners, and `dev/stress_curves.py` called that too far off. Alias does the same:
+
+| zigzag, pixels (Maximum Spans 25) | off the stroke: Alias | before | now | spans Alias / ours | distance from Alias' curve before / now |
+|---|---|---|---|---|---|
+| 12 x 12 | 29.0 mm | 17.6 | 29.0 | 6 / 6 | 20.0 / 0.00 |
+| 20 x 20 | 47.6 | 37.6 | 46.6 | 5 / 6 | 43.5 / 18.4 |
+| 40 x 40 | 95.2 | 61.0 | 96.5 | 5 / 6 | 57.4 / 35.2 |
+| 12 x 24 | 58.0 | 40.1 | 58.0 | 5 / 6 | 60.9 / 0.12 |
+| 30 x 10 | 19.4 | 19.4 | 19.4 | 6 / 6 | 0.00 / 0.00 |
+
+Three have a span more than Alias: why Alias stops there is not known. The stress check now allows a zigzag its own height.
+
+## Eighth blind set: the final code (2026-12-28, `sketch_blind8_2027.json`)
+
+Recorded after the code (b0af370) and its curves (eb995e4) were committed. Strokes as drawn by a hand, default options, the first ones by number; the perspective ones under a camera no recording had before. As they came:
+
+| strokes | same CVs | within 0.1 / 1 / 5 mm | median | largest distance |
+|---|---|---|---|---|
+| orthographic | 19 of 20 | 19 / 19 / 20 | 0.0 mm | 2.1 mm |
+| perspective | 7 of 8 | 7 / 7 / 7 | 0.0 mm | 59.3 mm |
+| all | **26 of 28** | 26 / 26 / 27 | 0.0 mm | 59.3 mm |
+
+The same strokes with the code before the equal points were built, and with that before the rule for worse halvings: 23 of 28 each, largest 79 and 349 mm. The two missed (30012, view H 31008) have a halved span each. No rule was sought after this set.
+
+## What is left (with the final code; largest distance of the curves in mm)
+
+- Default options: view H 31008 (59), view B S (49), persp 7501 (12.6), view F 22005 (10.8), ortho 2 (5.5), 23006 (3.3), 30012 (2.1), 20001 (1.6), view C 5 (1.2), 23025 (0.9), gentle sweep (0.5), nearly straight (0.4), sweep back, ortho 25 and check S in 2 mm steps (0.1 each).
+- Three spans: 9095 (0.5), 9361 (1.2), 10124 (0.8), 11876 (0.2), 11009 (44), 10256 (31), 11114 (11), 12078 (2.6). Four and more: strokes 13 (0.02), 16 (107), 21 (0.7), 25 (133), 28 (76), 35 (0.1), 38 (0.03), 42 (68), 8019 (2.1), 7002 (1.4); zigzags 20 x 20 (18), 40 x 40 (35), 12 x 24 (0.1).
+- Other tolerances: B tol 30 (75), view A bow at tolerance 1 (23), persp tol 7510 (5.2).
+
+Most of those with default options have a halved span: what Alias does right after a halving is still not known in every case. Four bends, and stroke 14 and 37, farther off after the section "One measure", are exact now.

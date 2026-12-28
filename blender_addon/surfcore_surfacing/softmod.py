@@ -26,6 +26,7 @@ import bpy
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, PointerProperty, StringProperty
 
+from . import dots
 from . import softweights
 from .meshman import to_px
 from .transformcv import ARROW_HIT_PX, ARROW_PX, BUTTONS, MODES, Motion, guide_at
@@ -980,7 +981,7 @@ def render(picture, rects, size, scale=1.0):
     import gpu
     from gpu_extras.batch import batch_for_shader
     gpu.state.blend_set('ALPHA')
-    flat, smooth = gpu.shader.from_builtin('UNIFORM_COLOR'), gpu.shader.from_builtin('SMOOTH_COLOR')
+    flat = gpu.shader.from_builtin('UNIFORM_COLOR')
     wide = gpu.shader.from_builtin('POLYLINE_SMOOTH_COLOR')
 
     def lines(P, C, width):
@@ -999,10 +1000,7 @@ def render(picture, rects, size, scale=1.0):
     lines(*picture["lines"], 1.5)
     P, C = picture["cvs"]
     if len(P):
-        gpu.state.point_size_set(8.0 * scale)
-        smooth.bind()
-        batch_for_shader(smooth, 'POINTS', {"pos": [(float(x), float(y), 0.0) for x, y in P], "color": [tuple(map(float, c)) for c in C]}).draw(smooth)
-        gpu.state.point_size_set(1.0)
+        dots.draw([(x, y, 0.0) for x, y in P], 8.0 * scale, colors=C)
     for a, b in picture["arrows"]:
         s = (b - a) / (np.linalg.norm(b - a) or 1.0)
         n = np.array((-s[1], s[0]))

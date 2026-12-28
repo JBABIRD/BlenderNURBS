@@ -1503,7 +1503,7 @@ SURFCORE_TL_arc3 = _keypoint_tool("surfcore.arc3_tool", "Arc (3 Point)", "ARC3",
 SURFCORE_TL_kcirc = _keypoint_tool("surfcore.kcircle_tool", "Circular Arc", "KCIRC", "ops.gpencil.primitive_circle",
                                    "Click the centre, then a point on the circle (Alias: degree 6, 1 span)",
                                    ("kcirc_degree", "kcirc_spans"))
-SURFCORE_TL_circle = _keypoint_tool("surfcore.circle_tool", "Circle", "CIRCLE", "mesh.primitive_circle_add",
+SURFCORE_TL_circle = _keypoint_tool("surfcore.circle_tool", "Circle", "CIRCLE", "ops.gpencil.primitive_circle",
                                     "Click the centre, then a point on the circle (Alias: periodic, degree 5, 12 spans)",
                                     ("circle_degree", "circle_spans"))
 SURFCORE_TL_ellipse = _keypoint_tool("surfcore.ellipse_tool", "Ellipse", "ELLIPSE", "ops.gpencil.primitive_circle",

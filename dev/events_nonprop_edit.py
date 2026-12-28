@@ -136,9 +136,11 @@ def steps():
     # (a drag that stayed within the step is a step of undo, too)
     yield from key('Z', ctrl=True)
     yield from key('Z', ctrl=True)
+    far = bpy.data.objects["far"]                        # (an undo in Blender 5.3 makes the objects anew)
     d = (P(far)[n] - P0[n]) / k
     ok(np.abs(d - (0.001, 0, 0)).max() < 1e-9, "undo gives back the exact place", d)
     yield from key('Z', ctrl=True, shift=True)
+    far = bpy.data.objects["far"]
     ok((P(far) == P1).all(), "redo too", np.abs(P(far) - P1).max() / k)
     yield from leave()
     ok((P(far) == P1).all(), "still so after Edit Mode", np.abs(P(far) - P1).max() / k)

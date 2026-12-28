@@ -20,7 +20,7 @@ artifact (CLAUDE.md step 9); the script prints that reminder.
 
 Machine-specific settings live in dev/release_local.json (never published), all optional:
     {"drive": "<folder for package copies>", "clone": "<git clone of the surfcore branch>",
-     "private": ["<extra strings that must never be published>"], "blender": "5.2"}
+     "private": ["<extra strings that must never be published>"], "blender": "5.3"}
 The Windows user name, the home folder, the computer name, the Drive folder and git's user.email are
 always treated as private: the github stage refuses to commit a file containing any of them, and the
 package stage refuses a zip whose files contain the user name or the home folder.
@@ -231,6 +231,29 @@ else:
 """ % MODULE
 
 
+# Which Blender answers at the MCP port ("5.2")
+WHICH = """
+import bpy
+print("%d.%d" % bpy.app.version[:2])
+"""
+
+
+# Run in the background by a version of Blender that is not open: the add-on switched on in the user's settings (saved only when it was off)
+SWITCH_ON = """
+import bpy, sys, traceback
+M = %r
+try:
+    prefs = bpy.context.preferences
+    if M not in prefs.addons:
+        bpy.ops.preferences.addon_enable(module=M)
+        bpy.ops.wm.save_userpref()
+    m = sys.modules.get(M)
+    print("SWITCHED ON" if M in prefs.addons and m and m.sc else "NOT ENABLED")
+except Exception:
+    traceback.print_exc()
+""" % MODULE
+
+
 # Run by a Blender of its own (own window, settings and copy of the add-on): the user's Blender stays free, and a
 # closed connection cannot lose the results.
 WINDOW_RUNNER = """
@@ -252,14 +275,19 @@ bpy.app.timers.register(go, first_interval=4.0)
 """
 
 
-def smoke_in_window(script, local, timeout=5400, edition="surfcore_surfacing", wire=False, own_temp=False, only=()):
-    """Run a smoke test in a new Blender window with one of the add-ons (wire: with the .wire files in it;
-    own_temp: a temp folder of its own, for runs side by side; only: the names of the checks to run); return what it printed."""
-    ver = local.get("blender", "5.2")
+def blender_exe(local):
+    ver = local.get("blender", "5.3")
     exe = Path(local.get("blender_exe") or Path(os.environ.get("ProgramFiles", "C:/Program Files"))
                / "Blender Foundation" / f"Blender {ver}" / "blender.exe")
     if not exe.is_file():
         raise Failed(f"Blender not found: {exe} (set blender_exe in dev/release_local.json, or use --live-smoke)")
+    return exe
+
+
+def smoke_in_window(script, local, timeout=5400, edition="surfcore_surfacing", wire=False, own_temp=False, only=()):
+    """Run a smoke test in a new Blender window with one of the add-ons (wire: with the .wire files in it;
+    own_temp: a temp folder of its own, for runs side by side; only: the names of the checks to run); return what it printed."""
+    exe = blender_exe(local)
     with tempfile.TemporaryDirectory(prefix="surfcore_smoke_", ignore_cleanup_errors=True) as tmp:
         tmp = Path(tmp)
         parked = {n: WIRE / n for n in WIRE_FILES[edition]} if wire else {}
@@ -437,10 +465,15 @@ def package_files(edition, system="windows-x64"):
 
 
 def st_deploy(a, local):
-    dest = (Path(os.environ["APPDATA"]) / "Blender Foundation" / "Blender" / local.get("blender", "5.2")
-            / "extensions" / "user_default" / "surfcore_surfacing")
-    if not dest.is_dir():
-        raise Failed(f"extension folder not found: {dest}")
+    ver = local.get("blender", "5.3")
+    home = Path(os.environ["APPDATA"]) / "Blender Foundation" / "Blender" / ver
+    dest = home / "extensions" / "user_default" / "surfcore_surfacing"
+    if not home.is_dir():
+        raise Failed(f"no settings of Blender {ver}: {home} (start it once)")
+    try:
+        running = blender(WHICH, 60).strip().splitlines()[-1:] == [ver]
+    except Failed:
+        running = False
     n = 0
     for f in addon_files():
         target = dest / f.relative_to(ADDON)
@@ -455,6 +488,13 @@ def st_deploy(a, local):
     for name in WIRE_FILES["surfcore_surfacing"]:       # (v0.436.0 to v0.441.0 had them)
         (dest / name).unlink(missing_ok=True)
     say(f"  {n} files copied to the extension folder")
+    if not running:                    # (another version is open, or none)
+        run = subprocess.run([str(blender_exe(local)), "--background", "--python-expr", SWITCH_ON], capture_output=True, text=True,
+                             encoding="utf-8", errors="replace", timeout=300)
+        if "SWITCHED ON" not in run.stdout:
+            raise Failed(f"add-on not switched on in Blender {ver}:\n{(run.stdout + run.stderr)[-1500:]}")
+        say(f"  switched on in Blender {ver} (it is not open)")
+        return
     out = blender(RELOAD).strip()
     say("  " + out)
     if not (out.splitlines() or [""])[-1].startswith("ENABLED"):     # a notice may come first
@@ -462,6 +502,8 @@ def st_deploy(a, local):
 
 
 def st_smoke(a, local):
+    if a.blender:
+        local = {**local, "blender": a.blender}
     if not a.live_smoke:
         say("  side by side, each in a Blender window of its own (they close by themselves)")
         from concurrent.futures import ThreadPoolExecutor
@@ -679,6 +721,7 @@ def main():
     ap.add_argument("-m", "--message", help="commit message for the github stage")
     ap.add_argument("--live-smoke", action="store_true", help="run the smoke tests in the running Blender")
     ap.add_argument("--smoke-at-once", type=int, default=0, help="no more Blenders than this at a time (short of memory: --smoke-parts 5 --smoke-at-once 3)")
+    ap.add_argument("--blender", help="the version for the smoke stage (5.2: the oldest one supported, before every release too)")
     ap.add_argument("--smoke-parts", type=int, default=3, help="Blenders for each smoke test (metres, millimetres)")
     ap.add_argument("--scene", help="refuse the smoke test (--live-smoke) unless this scene is active")
     a = ap.parse_args()

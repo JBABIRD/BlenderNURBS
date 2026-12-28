@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """New Sketch Curve with a simulated mouse: stroke B recorded in Alias 2027.1 (alias_check/sketch_2027.json) drawn pixel by pixel in the same zoom
-gives Alias' CVs; the same way of the mouse zoomed in ten times gives the same curve ten times smaller:
+gives Alias' CVs; the same way of the mouse zoomed in ten times gives the same curve ten times smaller; a stroke in Alias' perspective view:
 SURFCORE_ALIAS_CHECK=<folder alias_check> python dev/run_checks.py --events dev/events_sketch_curve.py"""
 import json
 import os
@@ -84,6 +84,14 @@ def steps():
         yield 0.3
         a, b = (vm.region_2d_to_vector_3d(region, rv, (middle[0] + x, middle[1])) for x in (0, 100))
         space.lens *= np.tan(a.angle(b)) / 100 / want
+    # Alias' limits hang on the height of the window and the distance of the point looked at (SKETCH_2027.md, "The size of a pixel in perspective"):
+    # here the window is another one, so the point looked at goes along the line of sight until the size is that of Alias' window
+    def size(distance, width, height):
+        half = want * max(width, height * 0.4 / 0.285) / 2
+        return distance * 2 * half / (1 - half ** 2) / height
+    far = (eye - target).length
+    far *= size(far, *v["window_px"]) / size(far, region.width, region.height)
+    rv.view_location, rv.view_distance = (eye + (target - eye).normalized() * far) * mm, far * mm
     area.tag_redraw()
     yield 0.3
     S = np.array(r["points_px"], float)
@@ -103,3 +111,24 @@ def steps():
     X = np.array(sys.modules[root.__name__ + ".curves"].curve_tuple(ob, world=True)[2])[:, :2] / mm
     off = float(np.linalg.norm(X - C, axis=1).max()) if len(X) == len(C) else None
     print("ok  " if off is not None and off < 6 else "FAIL", f"perspective: {len(X)} CVs, off Alias' by", off, "mm")
+    # not in Alias: a view of 90 degrees and more (Alias makes no curve there), and the view through a camera
+    P = np.array(r["points_px"], float)
+    small = np.rint((P - P.mean(axis=0)) * (1, -1) * 0.4 + (region.width / 2, region.height * 0.35)).astype(int)
+    small = small[np.r_[True, np.any(np.diff(small, axis=0) != 0, axis=1)]]
+    cam = bpy.data.objects.new("events_camera", bpy.data.cameras.new("events_camera"))
+    bpy.context.scene.collection.objects.link(cam)
+    cam.matrix_world = Matrix.Translation(eye * mm) @ rv.view_rotation.to_matrix().to_4x4()
+    cam.data.clip_start, cam.data.clip_end = 10 * mm, 100000 * mm
+    for name, lens in (("wide angle", 20.0), ("camera", 50.0)):
+        space.lens = lens
+        if name == "camera":
+            bpy.context.scene.camera, rv.view_perspective = cam, 'CAMERA'
+        area.tag_redraw()
+        yield 0.5
+        ob = yield from draw(win, area, region, sk, small)
+        if ob is None:
+            return
+        crv, L = sys.modules[root.__name__ + ".curves"].curve_tuple(ob, world=True), np.array(sk._stroke["last"])
+        off = sk._off(crv, L) / float(np.ptp(L, axis=0).max())
+        print("ok  " if rv.view_perspective == ('CAMERA' if name == "camera" else 'PERSP') and off < 0.1 else "FAIL", f"{name}: {len(crv[2])} CVs, off the stroke by",
+              round(100 * off, 2), "% of its size")

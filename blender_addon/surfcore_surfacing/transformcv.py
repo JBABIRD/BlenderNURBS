@@ -780,7 +780,7 @@ class SURFCORE_TL_transform_cv(bpy.types.WorkSpaceTool):
     bl_label = "Transform CV"
     bl_description = ("Click control points to pick them (Shift adds), drag to transform them as the settings say: Transform, "
                       "Mode (XYZ, NUV, Slide, Project, Parallel, View), Pick Type, Mouse Sensitivity, Step Size")
-    bl_icon = "ops.transform.vertex_slide"
+    bl_icon = "ops.transform.vert_slide"
     bl_widget = None
     bl_keymap = tuple(
         [("surfcore.transform_cv_drag", {"type": b, "value": 'PRESS', **m}, {"properties": [("button", b)]})

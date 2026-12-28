@@ -1,6 +1,6 @@
 # Surfcore Exchange
 
-Import and export of NURBS files for Blender 5.2, without the modelling tools of Surfcore Surfacing.
+Import and export of NURBS files for Blender 5.3 and 5.2, without the modelling tools of Surfcore Surfacing.
 
 | Format | Import | Export |
 |---|---|---|

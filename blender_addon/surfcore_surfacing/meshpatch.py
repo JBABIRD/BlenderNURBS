@@ -3,23 +3,22 @@
 carries the mesh's own section under the first one over to the second; Stitch cuts the mesh along the patch's border, drops everything
 inside and puts the patch in.
 
-The patch: both sections get the same number of points, matched by their share of the length. Its two sides run between the profiles' end
-points on the mesh, beside the hole, as smooth curves. The sections are carried along these sides, turned with them and blended evenly into
-one another; every row is the cubic of that motion. (Found 2026-12-25 on a plate bent in one direction only: Alias' rows follow the mesh
-beside the hole; eight rows recorded in Alias lie within 0.064 mm.) Where the mesh has a gap along a side, one flowline between the middles
-of the profiles takes their place: a cubic with the mesh's slope at the profiles' ends.
+The patch: the sections under the profiles and the mesh's own sections between their end points, beside the hole, are made smooth curves
+(`_Curve`). The profiles are carried along these two sides, turned with them and blended evenly into one another (`_carried`). (Found 2026-12-25 on
+a plate bent in one direction only: Alias' rows follow the mesh beside the hole.) Where the mesh has a gap along a side, one flowline between the
+middles of the profiles takes their place. The surface is divided cell by cell where it bends, cut at the curves' knots (`_cells`, found 2026-12-28).
 
 `section`, `build` and `stitch` work on arrays in world space and need no window; the step in the view is at the end."""
+import bisect
 import math
 
 import bpy
 import numpy as np
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, StringProperty
 
+from . import dots
 from . import meshcore as mc
 from .meshselect import _Step, project, start_in_view
-
-MOST_ROWS = 4000
 
 
 def _unit(v):
@@ -128,32 +127,6 @@ def _shares(S):
     return d / d[-1]
 
 
-def _at(S, share, t):
-    return np.column_stack([np.interp(t, share, S[:, i]) for i in range(3)])
-
-
-def _halved(length, most):
-    """2, 4, 8 .. parts so that none is longer than `most`."""
-    return 2 ** max(0, int(math.ceil(math.log2(max(length / most, 1e-9)) - 1e-9)))
-
-
-def _needed(X, tol):
-    """The points of the polyline X (n, d) that keep it within tol, as sorted indices."""
-    keep, todo = {0, len(X) - 1}, [(0, len(X) - 1)]
-    while todo:
-        a, b = todo.pop()
-        if b - a < 2:
-            continue
-        d = X[b] - X[a]
-        w = X[a + 1:b] - X[a]
-        r = np.linalg.norm(w - np.clip(w @ d / max(d @ d, 1e-300), 0.0, 1.0)[:, None] * d, axis=1)
-        i = int(np.argmax(r))
-        if r[i] > tol:
-            keep.add(a + 1 + i)
-            todo += [(a, a + 1 + i), (a + 1 + i, b)]
-    return sorted(keep)
-
-
 class SidesOff(ValueError):
     """The patch's sides lie farther off the mesh than Stitch tolerance."""
 
@@ -162,61 +135,284 @@ class SidesOff(ValueError):
         self.off = off
 
 
-def _rails(lines, share=0.003):
-    """Two sections of the mesh as smooth curves over the same knots: cubic splines with their ends held, spans halved until they keep within
-    `share` of their length (16 spans at most): the mesh's course, not its facets. (the knots 0 .. 1, a function: parameter -> the two points and the two derivatives)"""
-    from .curvefit import Basis
-    knots, data = [0.0, 1.0], []
-    tol = share * max(float(np.linalg.norm(np.diff(S, axis=0), axis=1).sum()) for S in lines)
-    for S in lines:
-        at = _shares(S)
-        t = np.unique(np.concatenate([at, np.linspace(0.0, 1.0, 201)]))
-        data.append((t, _at(S, at, t)))
-    while True:
-        basis, cvs, more = Basis(3, [0.0] * 3 + knots + [1.0] * 3), [], set()
-        for t, X in data:
-            M = basis(t)
-            C = np.zeros((M.shape[1], 3))
-            C[0], C[-1] = X[0], X[-1]
-            C[1:-1] = np.linalg.lstsq(M[:, 1:-1], X - M[:, [0]] * X[0] - M[:, [-1]] * X[-1], rcond=None)[0]
-            cvs.append(C)
-            off = np.linalg.norm(M @ C - X, axis=1)
-            more |= {0.5 * (a + b) for a, b in zip(knots, knots[1:]) if b - a > 0.07 and off[(t >= a) & (t <= b)].max() > tol}
-        if not more:
-            break
-        knots = sorted(knots + list(more))
-
-    def at(u):
-        m, d = basis([u])[0], basis([u], 1)[0]
-        return m @ cvs[0], m @ cvs[1], d @ cvs[0], d @ cvs[1]
-    return knots, at
+FIT = 0.97             # a side's curve keeps within this share of the scene's position tolerance (0.01 mm, as Alias' Curve Fit Distance) at the section's
+                       # own points (Alias' knots come out with 0.0096 to 0.0098 mm)
+HOLD = 3e-4            # how strongly a curve is held where its spans have too few points
+PULL = 2e-6 / 9.0      # how strongly a section's curve is pulled short, for each of its points and one more (Alias': it grows with their number)
+OVER, STRAY = 1.2, 0.025   # see `_Profile` (Surfcore's own numbers, chosen on ten curves recorded in Alias)
+SAG, TURN = 0.1, 0.3   # mm, radians: a side of a cell bulging or turning by more is cut
+ADVANCE = 0.5          # see `_steady`
+MOST_CELLS = 60000
 
 
-def _carried(knots, at, a, b, u):
-    """The rows (len(a), len(u), 3) of the sections a and b carried along the two sides, turned with them and blended evenly: between two
-    knots of the sides a row is the cubic with the motion's points and speeds there."""
-    def frame(v):
-        r0, r1, d0, d1 = at(v)
-        across = _unit(r1 - r0)
-        on = _unit(d0) + _unit(d1)
-        on = _unit(on - (on @ across) * across)
-        return r0, float(np.linalg.norm(r1 - r0)), np.stack([across, on, np.cross(across, on)])
+class _Curve:
+    """A section of the mesh as Alias' smooth curve: a cubic spline over the share of the length, its ends held, nearest to the points where the
+    section crosses the mesh's edges; every span with an error over `tol` is halved, again and again, down to 1/128. (called with parameters: the
+    points; with 1: the derivatives)"""
 
-    def place(v):
-        o, wide, F = frame(v)
-        return o + wide * (((1.0 - v) * ca + v * cb) @ F)
-    o, wide, F = frame(0.0)
-    ca = (a - o) @ F.T / wide
-    o, wide, F = frame(1.0)
-    cb = (b - o) @ F.T / wide
-    P, h = np.empty((len(a), len(u), 3)), 1e-5
-    for x, y in zip(knots, knots[1:]):
-        X, Y, L = place(x), place(y), y - x
-        dX, dY = (place(x + h) - X) * (L / h), (Y - place(y - h)) * (L / h)
-        for i in np.flatnonzero((u >= x) & (u <= y)).tolist():
-            v = (u[i] - x) / L
-            P[:, i] = ((2 * v ** 3 - 3 * v * v + 1) * X + (v ** 3 - 2 * v * v + v) * dX + (3 * v * v - 2 * v ** 3) * Y + (v ** 3 - v * v) * dY)
-    return P
+    def __init__(self, S, tol):
+        t, knots = _shares(S), [0.0, 1.0]
+        while True:
+            self._fit(t, S, knots)
+            off = np.linalg.norm(self(t) - S, axis=1)
+            more = [0.5 * (a + b) for a, b in zip(knots, knots[1:]) if b - a > 1.5 / 128 and off[(t >= a) & (t <= b)].max(initial=0.0) > tol]
+            if not more:
+                break
+            knots = sorted(knots + more)
+        # Alias' last span is halved once more when it is a sixteenth or less (seen on six recorded curves, the reason is not known)
+        if len(knots) > 4 and knots[-1] - knots[-2] <= 1.0 / 16 and knots[-2] - knots[-3] >= knots[-1] - knots[-2]:
+            self._fit(t, S, [*knots[:-1], 0.5 * (knots[-2] + 1.0), 1.0])
+
+    def _fit(self, t, S, knots):
+        from .curvefit import Basis
+        self.basis = Basis(3, [0.0] * 3 + list(knots) + [1.0] * 3)
+        self.knots = np.array(knots[1:-1])
+        b = np.array(knots)
+        g, w = np.polynomial.legendre.leggauss(3)
+        half = 0.5 * np.diff(b)[:, None]
+        D = self.basis((0.5 * (b[1:] + b[:-1])[:, None] + half * g).ravel(), 1)
+        M = self.basis(t)
+        A, r = M.T @ M + HOLD * (D * (half * w).ravel()[:, None]).T @ D, M.T @ S
+        self.C = np.empty((M.shape[1], 3))
+        self.C[0], self.C[-1] = S[0], S[-1]
+        self.C[1:-1] = np.linalg.solve(A[1:-1, 1:-1], r[1:-1] - A[1:-1, [0]] * S[0] - A[1:-1, [-1]] * S[-1])
+
+    def __call__(self, t, order=0):
+        return self.basis(np.asarray(t, float), order) @ self.C
+
+
+class _Profile(_Curve):
+    """A profile as Alias 2027.1's smooth curve (compared to 0.000005 mm on ten recorded curves, with Alias' knots); the scene's tolerance has no
+    part in it, as in Alias. A cubic spline with its ends held, nearest to the points where the section crosses the mesh's edges and pulled short by
+    PULL. It is fitted with four spans, then with more and more, and after every fit each point's parameter (at first its share of the length)
+    moves one Newton step towards the curve's nearest point. Which spans Alias halves is known for smooth sections only (sixteen spans); beside a
+    bend this is Surfcore's nearest rule: a span is halved while a point in it is farther off than the pull alone explains and the curve strays from
+    the section beside it."""
+
+    def __init__(self, S):
+        t, knots, n = _shares(S), np.linspace(0.0, 1.0, 5), len(S)
+        step = np.diff(S, axis=0)
+        long = np.maximum(np.linalg.norm(step, axis=1), 1e-300)
+        least, w = 1e-10 * long.sum(), np.linspace(0.0, 1.0, 21)
+        while True:
+            self._fit(t, S, knots)
+            e, d = self(t) - S, self(t, 1)
+            gap = np.maximum(np.diff(t), 1e-12)[:, None]
+            hold = PULL * (n + 1) * np.linalg.norm(np.diff(step / gap, axis=0), axis=1)
+            way = self((t[:-1, None] + gap * w).ravel()).reshape(n - 1, 21, 3) - (S[:-1, None] + step[:, None] * w[:, None])
+            stray = np.zeros(n)
+            stray[:-1] = np.linalg.norm(way, axis=2).max(axis=1) / long
+            stray[1:] = np.maximum(stray[1:], stray[:-1])
+            more = np.zeros(n, bool)
+            more[1:-1] = np.linalg.norm(e, axis=1)[1:-1] > np.maximum(OVER * hold, least)
+            at, wide = np.clip(np.searchsorted(knots, t, side="right") - 1, 0, len(knots) - 2), np.diff(knots)
+            # (a straight section with a scan's or rounding noise: none)
+            more &= stray > np.where(wide[at] > 1.5 / 16, 0.2 * STRAY, STRAY)
+            cut = np.unique(at[more & (wide[at] > 1.5 / 512)])
+            if not len(cut):
+                break
+            t = np.maximum.accumulate(np.clip(t - np.einsum("ij,ij->i", e, d) / np.maximum(np.einsum("ij,ij->i", d, d), 1e-300), 0.0, 1.0))
+            t[0], t[-1] = 0.0, 1.0
+            knots = np.sort(np.concatenate([knots, 0.5 * (knots[cut] + knots[cut + 1])]))
+        # the cells are cut as if the last short span was halved once more; the curve itself is not (recorded so with three shapes under the same
+        # clicks, not with a bow clicked elsewhere; the reason is not known)
+        if knots[-1] - knots[-2] <= 1.0 / 16 and knots[-2] - knots[-3] >= knots[-1] - knots[-2]:
+            self.knots = np.append(self.knots, 0.5 * (knots[-2] + 1.0))
+
+    def _fit(self, t, S, knots):
+        from .curvefit import Basis
+        self.basis = Basis(3, [0.0] * 3 + knots.tolist() + [1.0] * 3)
+        self.knots = knots[1:-1]
+        h = np.diff(knots)
+        D = self.basis((knots[:-1, None] + h[:, None] * (np.array([1.0, 3.0, 5.0]) / 6.0)).ravel(), 1)
+        M = self.basis(t)
+        A, r = M.T @ M + PULL * (len(S) + 1) * (D * np.repeat(h / 3.0, 3)[:, None]).T @ D, M.T @ S
+        self.C = np.empty((M.shape[1], 3))
+        self.C[0], self.C[-1] = S[0], S[-1]
+        self.C[1:-1] = np.linalg.solve(A[1:-1, 1:-1], r[1:-1] - A[1:-1, [0]] * S[0] - A[1:-1, [-1]] * S[-1])
+
+
+def _carried(a, b, r0, r1, turn=None):
+    """The surface of the profiles a and b carried along the two sides r0 and r1 (`_Curve`s), turned with them and blended evenly, as a function
+    of the parameters: (n, 2), along the sides and along the profiles, -> (n, 3). turn: two other curves to take the turning from."""
+    s0, s1 = turn or (r0, r1)
+
+    def frame(u):
+        p, q, d, e = r0(u), r1(u), s0(u, 1), s1(u, 1)
+
+        def unit(v):
+            return v / np.maximum(np.linalg.norm(v, axis=1), 1e-300)[:, None]
+        across, on = unit(q - p), unit(d) + unit(e)
+        on = unit(on - np.einsum("ij,ij->i", on, across)[:, None] * across)
+        return p, np.linalg.norm(q - p, axis=1), np.stack([across, on, np.cross(across, on)], axis=1)
+    o, wide, F = frame(np.array([0.0, 1.0]))
+
+    def at(uv):
+        u, v = uv[:, 0], uv[:, 1]
+        p, w, G = frame(u)
+        x = (1.0 - u)[:, None] * ((a(v) - o[0]) @ F[0].T / wide[0]) + u[:, None] * ((b(v) - o[1]) @ F[1].T / wide[1])
+        return p + w[:, None] * np.einsum("ni,nij->nj", x, G)
+    return at
+
+
+def _advance(at):
+    """How fast the surface moves on along its sides at its slowest place, as a share of the sides' own speed: 1 where every line runs with the
+    sides, 0 or less where the surface folds back over itself."""
+    n, m = 129, 17
+    uv = np.stack(np.meshgrid(np.linspace(0.0, 1.0, n), np.linspace(0.0, 1.0, m), indexing="ij"), axis=-1).reshape(-1, 2)
+    d = np.diff(at(uv).reshape(n, m, 3), axis=0)
+    way = 0.5 * (d[:, 0] + d[:, -1])
+    return float((np.einsum("ijk,ik->ij", d, way) / np.maximum(np.einsum("ij,ij->i", way, way), 1e-300)[:, None]).min())
+
+
+def _steady(a, b, sides, lines, tol):
+    """`_carried`; where small waves of the sides (a scan's noise, facets) swing a high profile to and fro so far that the surface moves on at less
+    than ADVANCE of the sides' speed, the turning is taken from smoother and smoother sides (Surfcore's own: Alias' recorded patches stay at
+    0.57 and more; without it a rough mesh gave patches folded over themselves)."""
+    at = _carried(a, b, *sides)
+    best, share = (_advance(at), at), 0.003
+    while best[0] < ADVANCE and share < 0.1:
+        soft = [_Curve(S, max(tol, share * float(np.linalg.norm(np.diff(S, axis=0), axis=1).sum()))) for S in lines]
+        at = _carried(a, b, *sides, soft)
+        best, share = max(best, (_advance(at), at), key=lambda x: x[0]), 2.0 * share
+    return best[1]
+
+
+def _cuts(knots, a, b, upper):
+    """Where the cells from a to b are cut: the middle one of the knots between (of two the upper or the lower), without any the middle; and whether
+    there are any."""
+    e = 1e-9
+    i, j = np.searchsorted(knots, a + e), np.searchsorted(knots, b - e)
+    n = j - i
+    at = i + (n // 2 if upper else np.maximum(n - 1, 0) // 2)
+    return np.where(n > 0, np.append(knots, 0.0)[np.minimum(at, len(knots))], 0.5 * (a + b)), n > 0
+
+
+def _cells(at, ku, kv, size, mm):
+    """The patch's parameter square divided as Alias 2027.1 does: cells (u0, u1, v0, v1), each cut by itself. A cell is cut across a direction
+    when one of its sides that way is longer than `size`, bulges by more than SAG (measured at the middle, with knots inside also at the quarters
+    and on the middle lines) or turns by more than TURN; one that passes, but whose centre lies more than SAG off the triangles on either
+    diagonal, across the direction that bulges more, across both when they bulge alike or one is not enough. ku, kv: the curves' knots, where the
+    cuts are made."""
+    from .meshtess import _centre
+    todo, done, count, tol, g = np.array([[0.0, 1.0, 0.0, 1.0]]), [], 0, SAG * mm, np.linspace(0.0, 1.0, 5)
+    most, least = size * (1.0 + 1e-6), 0.01 * mm
+    while len(todo):
+        n = len(todo)
+        if count + n > MOST_CELLS:
+            raise ValueError("the patch needs tens of thousands of triangles: a longer Max edge length")
+        us, vs = todo[:, :1] + (todo[:, 1:2] - todo[:, :1]) * g, todo[:, 2:3] + (todo[:, 3:] - todo[:, 2:3]) * g
+        uv = np.stack([np.repeat(us[:, :, None], 5, axis=2), np.repeat(vs[:, None, :], 5, axis=1)], axis=3)
+        p = at(uv.reshape(-1, 2)).reshape(n, 5, 5, 3)
+        (mu, inu), (mv, inv) = _cuts(ku, todo[:, 0], todo[:, 1], False), _cuts(kv, todo[:, 2], todo[:, 3], True)
+
+        def look(q, x, y, inner):
+            """Bulge, length and turn of the cells' sides along the first axis of q; x, y: their parameters."""
+            def sag(i, m, k, j):
+                d = q[:, k, j] - q[:, i, j]
+                return np.linalg.norm(np.cross(q[:, m, j] - q[:, i, j], d), axis=1) / np.maximum(np.linalg.norm(d, axis=1), 1e-300)
+            bulge = np.maximum(sag(0, 2, 4, 0), sag(0, 2, 4, 4))
+            more = np.max([sag(i, i + 1, i + 2, j) for i in (0, 2) for j in (0, 2, 4)] + [sag(0, 2, 4, 2)], axis=0)
+            length = np.maximum(np.linalg.norm(q[:, 4, 0] - q[:, 0, 0], axis=1), np.linalg.norm(q[:, 4, 4] - q[:, 0, 4], axis=1))
+            h, turn = 1e-5 * (x[:, 4] - x[:, 0]), np.zeros(n)
+            for j in (0, 4):
+                ends = []
+                for i, s in ((0, 1.0), (4, -1.0)):
+                    z = [x[:, i] + s * h, y[:, j]]
+                    ends.append(s * (at(np.column_stack(z if q is p else z[::-1])) - q[:, i, j]))
+                turn = np.maximum(turn, np.arctan2(np.linalg.norm(np.cross(*ends), axis=1), np.einsum("ij,ij->i", *ends)))
+            return np.where(inner, np.maximum(bulge, more), bulge), length, turn
+        (su, lu, tu), (sv, lv, tv) = look(p, us, vs, inu), look(p.transpose(0, 2, 1, 3), vs, us, inv)
+        du, dv = ((s > tol) | (x > most) | (t > TURN) for s, x, t in ((su, lu, tu), (sv, lv, tv)))
+
+        def centre(i, k, j, m):
+            return _centre(p[:, i, j], p[:, k, j], p[:, k, m], p[:, i, m], p[:, (i + k) // 2, (j + m) // 2], False)
+        bad = ~(du | dv) & (centre(0, 4, 0, 4) > tol)
+        if bad.any():
+            hu, hv = np.maximum(centre(0, 2, 0, 4), centre(2, 4, 0, 4)) <= tol, np.maximum(centre(0, 4, 0, 2), centre(0, 4, 2, 4)) <= tol
+            even = np.minimum(su, sv) > 0.5 * np.maximum(su, sv)
+            du, dv = du | bad & (even | (su > sv) | ~hv), dv | bad & (even | (sv > su) | ~hu)
+        du, dv = du & (lu > least), dv & (lv > least)
+        keep = ~(du | dv)
+        done.append(todo[keep])
+        count += int(keep.sum())
+        nxt = []
+        for i, j, on in ((0, 0, du | dv), (1, 0, du), (0, 1, dv), (1, 1, du & dv)):
+            c = todo.copy()
+            if i:
+                c[:, 0] = mu
+            else:
+                c[:, 1] = np.where(du, mu, c[:, 1])
+            if j:
+                c[:, 2] = mv
+            else:
+                c[:, 3] = np.where(dv, mv, c[:, 3])
+            nxt.append(c[on])
+        todo = np.concatenate(nxt)
+    return np.concatenate(done)
+
+
+class Patch:
+    """A patch: its points X (n, 3), their parameters uv (along the sides, along the profiles), its triangles F and its border `ring` (point
+    numbers in order; it starts with the first side)."""
+
+    def __init__(self, at, cells):
+        key = np.round(cells * 2 ** 40).astype(np.int64)
+        corner = np.stack([key[:, [0, 2]], key[:, [1, 2]], key[:, [1, 3]], key[:, [0, 3]]], axis=1)
+        q, n = np.unique(corner.reshape(-1, 2), axis=0, return_inverse=True)
+        n = n.reshape(-1, 4)
+        self.uv = q / 2.0 ** 40
+        self.X = at(self.uv)
+        # the points on each line of the cells: neighbours of different size share all of them
+        rows, cols = {}, {}
+        for i, (u, v) in enumerate(q.tolist()):                       # (sorted by u, then v)
+            cols.setdefault(u, []).append((v, i))
+            rows.setdefault(v, []).append((u, i))
+
+        def between(line, a, b):
+            return [i for _x, i in line[bisect.bisect_right(line, (a, len(q))):bisect.bisect_left(line, (b, -1))]]
+        F = []
+        for (u0, u1, v0, v1), (a, b, c, d) in zip(key.tolist(), n.tolist()):
+            low, right = between(rows[v0], u0, u1), between(cols[u1], v0, v1)
+            top, left = between(rows[v1], u0, u1)[::-1], between(cols[u0], v0, v1)[::-1]
+            if low or right or top or left:
+                F += _fill([a, *low, b, *right, c, *top, d, *left], self.X, q)
+            else:
+                F += [(a, b, d), (b, c, d)]                           # (Alias' diagonal)
+        self.F = np.array(F, np.int64)
+        lo, hi = 0, 2 ** 40
+        self.ring = np.array([i for _x, i in rows[lo][:-1]] + [i for _x, i in cols[hi][:-1]] + [i for _x, i in rows[hi][:0:-1]] + [i for _x, i in cols[lo][:0:-1]])
+
+    def sides(self):
+        """The points of the two sides that run beside the hole."""
+        return self.X[(self.uv[:, 1] == 0.0) | (self.uv[:, 1] == 1.0)]
+
+
+def _fill(ring, X, q):
+    """A cell with further points on its sides (numbers in order) as triangles, none of them flat: the way with the shortest lines across."""
+    n = len(ring)
+    P, Q = X[ring], q[ring].tolist()
+    far = np.linalg.norm(P[:, None] - P[None], axis=2).tolist()
+    best, way = {(i, i + 1): 0.0 for i in range(n)}, {}
+    for w in range(2, n):
+        for i in range(n - w):
+            j = i + w
+            low, at = math.inf, None
+            for m in range(i + 1, j):
+                if (Q[m][0] - Q[i][0]) * (Q[j][1] - Q[i][1]) == (Q[m][1] - Q[i][1]) * (Q[j][0] - Q[i][0]):
+                    continue
+                x = best[i, m] + best[m, j]
+                if x < low:
+                    low, at = x, m
+            best[i, j], way[i, j] = low + (far[i][j] if w < n - 1 else 0.0), at
+    out, todo = [], [(0, n - 1)]
+    while todo:
+        i, j = todo.pop()
+        if j - i > 1:
+            m = way[i, j]
+            out.append((ring[i], ring[m], ring[j]))
+            todo += [(i, m), (m, j)]
+    return out
 
 
 def own_limit(V, T, tris):
@@ -226,19 +422,15 @@ def own_limit(V, T, tris):
     return 1.1 * float(np.median(np.linalg.norm(q - np.roll(q, -1, axis=1), axis=2)))
 
 
-def _columns(X, most):
-    """Parameters of the columns along the patch's sides, given as points at even parameters (n, 3 per side): the ends, where a side bends (0.3 % of
-    its length; Alias about 0.1 mm on 35), and the rest halved until no step is longer than `most`."""
-    t = np.linspace(0.0, 1.0, len(X))
-    long = np.max([np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(X[:, i:i + 3], axis=0), axis=1))]) for i in range(0, X.shape[1], 3)], axis=0)
-    cut = _needed(X, 0.003 * float(long[-1]))
-    out = [np.linspace(t[i], t[j], _halved(float(long[j] - long[i]), most) + 1)[:-1] for i, j in zip(cut, cut[1:])]
-    return np.concatenate(out + [[1.0]])
-
-
-def build(V, T, points, view, size=None):
-    """The patch between two profiles (their four end points on the mesh, rows of `points`), seen along `view`: (P (rows, columns, 3), the
-    triangles the profiles run over). size: Max edge length, for the edges along and across, each direction by itself; None: `own_limit`."""
+def build(V, T, points, view, size=None, mm=None, fit=None):
+    """The patch between two profiles (their four end points on the mesh, rows of `points`), seen along `view`: (`Patch`, the triangles the
+    profiles run over). size: Max edge length, for the edges along and across, each direction by itself; None: `own_limit`. mm: a millimetre in
+    the units of V, fit: how near the curves keep to the mesh's sections (None: the scene's unit and position tolerance)."""
+    if mm is None:
+        from .units import mm_per_unit
+        mm = 1.0 / mm_per_unit(bpy.context.scene)
+    if fit is None:
+        fit = float(bpy.context.scene.surfcore_tol_position)
     view = _unit(np.asarray(view, float))
     p0, p1, q0, q1 = np.asarray(points, float).reshape(4, 3)
 
@@ -251,15 +443,26 @@ def build(V, T, points, view, size=None):
     B, more = section(V, T, q0, q1, view)
     if size is None:
         size = own_limit(V, T, tris + more)
-    N = np.cross(V[T[:, 1]] - V[T[:, 0]], V[T[:, 2]] - V[T[:, 0]])
-    f0, f1 = 0.5 * (A[0] + A[-1]), 0.5 * (B[0] + B[-1])
-    way = f1 - f0
-    try:
-        sides = _rails([section(V, T, p0, q0, view)[0], section(V, T, p1, q1, view)[0]])
-    except ValueError:                               # a gap beside the hole
-        sides = None
-    if np.linalg.norm(way) < 1e-9 * float(np.ptp(V, axis=0).max()):
+    if np.linalg.norm(0.5 * (B[0] + B[-1]) - 0.5 * (A[0] + A[-1])) < 1e-9 * float(np.ptp(V, axis=0).max()):
         raise ValueError("the two profiles lie on one another")
+    tol = FIT * fit
+    a, b = _Profile(A), _Profile(B)
+    try:
+        lines = [section(V, T, *ends, view)[0] for ends in ((p0, q0), (p1, q1))]
+        sides = [_Curve(S, tol) for S in lines]
+        at, ku = _steady(a, b, sides, lines, tol), np.union1d(sides[0].knots, sides[1].knots)
+    except ValueError:                               # a gap beside the hole
+        at, ku = _flowline(V, T, a, b, size), np.zeros(0)
+    return Patch(at, _cells(at, ku, np.union1d(a.knots, b.knots), size, mm)), sorted(set(tris) | set(more))
+
+
+def _flowline(V, T, a, b, size):
+    """The surface where the mesh has a gap along a side (Surfcore's own): the profiles a and b carried along one flowline between their middles, a
+    cubic with the mesh's slope at the profiles' ends. (a function as `_carried`'s)"""
+    A, B = a(np.array([0.0, 1.0])), b(np.array([0.0, 1.0]))
+    N = np.cross(V[T[:, 1]] - V[T[:, 0]], V[T[:, 2]] - V[T[:, 0]])
+    f0, f1 = 0.5 * (A[0] + A[1]), 0.5 * (B[0] + B[1])
+    way = f1 - f0
 
     def slope(S):
         n = _unit(_normal_at(V, T, N, S[0], 0.25 * size) + _normal_at(V, T, N, S[-1], 0.25 * size))
@@ -267,7 +470,7 @@ def build(V, T, points, view, size=None):
         if t @ way < 1e-3 * way @ way:
             raise ValueError("the mesh stands across the way from one profile to the other")
         return _unit(t)
-    t0, t1 = (slope(A), slope(B)) if sides is None else (_unit(way), _unit(way))
+    t0, t1 = slope(A), slope(B)
     u = np.linspace(0.0, 1.0, 65)[:, None]
     speed = float(np.linalg.norm(way))
     for _ in range(20):                              # as fast as the flowline is long
@@ -278,44 +481,20 @@ def build(V, T, points, view, size=None):
     w1 = np.cross(d1, 2 * d0 + 4 * d1 - 6 * way) / (d1 @ d1)
     back, on = _turn(t1, t0), _turn(t0, t1)
 
-    def tangents(a, b):
-        a, b = a - f0, b - f1
-        return d0 + np.cross(w0, a) - a + b @ back.T, d1 + np.cross(w1, b) + b - a @ on.T
-    # rows: where either section bends, the rest halved; columns: the same along the sides; no edge longer than size (a diagonal may be, as in Alias)
-    sa, sb = _shares(A), _shares(B)
-    t = np.unique(np.concatenate([sa, sb]))
-    both = np.column_stack([_at(A, sa, t), _at(B, sb, t)])
-    t = t[_needed(both, 1e-3 * size)]
-    n = np.maximum(np.linalg.norm(np.diff(_at(A, sa, t), axis=0), axis=1), np.linalg.norm(np.diff(_at(B, sb, t), axis=0), axis=1))
-    t = np.concatenate([np.linspace(a, b, _halved(x, size) + 1)[:-1] for a, b, x in zip(t[:-1], t[1:], n)] + [[1.0]])
-    if len(t) > MOST_ROWS:
-        raise ValueError("the patch needs thousands of rows: a longer Max edge length")
-    a, b = _at(A, sa, t), _at(B, sb, t)
-    e0, e1 = tangents(a, b)
-    if _halved(float(np.linalg.norm(b - a, axis=1).max()), size) > MOST_ROWS:
-        raise ValueError("the patch needs thousands of columns: a longer Max edge length")
-    if sides is not None:
-        return _carried(*sides, a, b, _columns(np.array([np.concatenate(sides[1](x)[:2]) for x in np.linspace(0.0, 1.0, 129)]), size)), sorted(set(tris) | set(more))
-    far = int(np.argmax(np.linalg.norm(b - a, axis=1)))
-    u = np.linspace(0.0, 1.0, 129)[:, None]
-    u = _columns((2 * u ** 3 - 3 * u ** 2 + 1) * a[far] + (u ** 3 - 2 * u ** 2 + u) * e0[far] + (3 * u ** 2 - 2 * u ** 3) * b[far] + (u ** 3 - u ** 2) * e1[far], size)
-    u = u[None, :, None]
-    P = ((2 * u ** 3 - 3 * u ** 2 + 1) * a[:, None] + (u ** 3 - 2 * u ** 2 + u) * e0[:, None]
-         + (3 * u ** 2 - 2 * u ** 3) * b[:, None] + (u ** 3 - u ** 2) * e1[:, None])
-    return P, sorted(set(tris) | set(more))
+    def at(uv):
+        u, p, q = uv[:, :1], a(uv[:, 1]), b(uv[:, 1])
+        x, y = p - f0, q - f1
+        e0, e1 = d0 + np.cross(w0, x) - x + y @ back.T, d1 + np.cross(w1, y) + y - x @ on.T
+        return (2 * u ** 3 - 3 * u ** 2 + 1) * p + (u ** 3 - 2 * u ** 2 + u) * e0 + (3 * u ** 2 - 2 * u ** 3) * q + (u ** 3 - u ** 2) * e1
+    return at
 
 
 def grid(P, up=None):
-    """A patch's points and triangles, turned so that they face `up`; its border as a ring of point numbers."""
-    r, c, _ = P.shape
-    i = (np.arange(r - 1)[:, None] * c + np.arange(c - 1)).reshape(-1)
-    F = np.concatenate([np.column_stack([i, i + c, i + c + 1]), np.column_stack([i, i + c + 1, i + 1])])
-    X = P.reshape(-1, 3)
+    """A `Patch`'s points and triangles, turned so that they face `up`; its border as a ring of point numbers."""
+    X, F = P.X, P.F
     if up is not None and np.cross(X[F[:, 1]] - X[F[:, 0]], X[F[:, 2]] - X[F[:, 0]]).sum(axis=0) @ up < 0.0:
         F = F[:, [0, 2, 1]]
-    at = np.arange(r * c).reshape(r, c)
-    ring = np.concatenate([at[0, :-1], at[:-1, -1], at[-1, :0:-1], at[:0:-1, 0]])
-    return X, F, ring
+    return X, F, P.ring
 
 
 # ---------------------------------------------------------------------------------------- Stitch
@@ -390,9 +569,7 @@ def stitch(V, T, P, seeds, view, tol):
     u, t = np.unique(T[zone], return_inverse=True)
     t = t.reshape(-1, 3)
     tree = BVHTree.FromPolygons((V[u] - mid).tolist(), t.tolist())
-    c = P.shape[1]
-    sides = np.concatenate([P[0], P[-1]]) - mid
-    off = max(d if d is not None else math.inf for d in (tree.find_nearest(x.tolist())[3] for x in sides[1:-1]))
+    off = max(d if d is not None else math.inf for d in (tree.find_nearest(x)[3] for x in (P.sides() - mid).tolist()))
     if off > tol:
         raise SidesOff(off)
     k = len(u)
@@ -842,9 +1019,7 @@ class SURFCORE_OT_mesh_patch_click(_Step, bpy.types.Operator):
             if len(line) > 1:
                 batch_for_shader(sh, 'LINE_STRIP', {"pos": line.astype(np.float32)}).draw(sh)
         gpu.state.line_width_set(1.0)
-        gpu.state.point_size_set(9)
-        sh.uniform_float("color", (1.0, 0.85, 0.1, 1.0))
-        batch_for_shader(sh, 'POINTS', {"pos": np.array(self.ends, np.float32)}).draw(sh)
+        dots.draw(self.ends, 9.0, (1.0, 0.85, 0.1, 1.0))
         gpu.state.blend_set('NONE')
 
 

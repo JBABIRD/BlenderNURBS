@@ -51,7 +51,7 @@ def wanted(words):
 
 def blender(tmp, label, what, job):
     """One background Blender with its own settings. Its output; `job` is read by the part below."""
-    exe = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Blender Foundation" / "Blender 5.2" / "blender.exe"
+    exe = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Blender Foundation" / ("Blender " + os.environ.get("SC_BLENDER", "5.3")) / "blender.exe"
     own = Path(tmp) / label
     (own / "cfg").mkdir(parents=True)
     (own / "t").mkdir()

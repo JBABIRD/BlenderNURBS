@@ -61,12 +61,12 @@ def material(scene):
     nt = mat.node_tree
     nt.nodes.clear()
     tc = nt.nodes.new("ShaderNodeTexCoord")
-    vt = nt.nodes.new("ShaderNodeVectorTransform")       # the reflection in eye coordinates
+    vt = nt.nodes.new("ShaderNodeVectorTransform")       # the reflection in eye coordinates (Blender 5.3: another input stands first)
     vt.vector_type = 'VECTOR'
     vt.convert_from = 'WORLD'
     # Lock Texture (Alias: off): the texture fixed on the part (object space) instead of reflected from the eye
     vt.convert_to = 'OBJECT' if getattr(scene, "surfcore_usertex_lock", False) else 'CAMERA'
-    nt.links.new(tc.outputs["Reflection"], vt.inputs[0])
+    nt.links.new(tc.outputs["Reflection"], vt.inputs["Vector"])
     sep = nt.nodes.new("ShaderNodeSeparateXYZ")
     nt.links.new(vt.outputs[0], sep.inputs[0])
     rx, ry, rz = sep.outputs[0], sep.outputs[1], sep.outputs[2]

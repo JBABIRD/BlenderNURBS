@@ -587,6 +587,10 @@ def t_sketch_alias():
     base = os.environ.get("SURFCORE_ALIAS_CHECK") or os.path.join(os.path.expanduser("~"), "Documents", "surfcore", "alias_check")
     with open(os.path.join(base, "sketch_2027.json"), encoding="utf-8") as f:
         d = json.load(f)
+
+    def size_in(e):
+        (w, h), half = e["window_px"], np.tan(np.radians(e["angle_of_view"]) / 2.0)
+        return sys.modules[M + ".sketchfit"].perspective_size(np.linalg.norm(np.array(e["eye_mm"]) - e["looks_at_mm"]), 2.0 * half / w, w, h)
     bad, off = [], {}
     for name, v in d.items():
         if name == "about":
@@ -655,7 +659,7 @@ def t_sketch_alias():
         r = d[name]
         P, C, S = (np.c_[np.array(q, dtype=float)[:, :2], np.zeros(len(q))] for q in (r["points_mm"], r["cvs"], r.get("points_px", [(0, 0)])))
         px = r["mm_per_px"] or float(np.linalg.norm(np.diff(P, axis=0), axis=1).sum() / np.linalg.norm(np.diff(S, axis=0), axis=1).sum())
-        crv = sk.fit_stroke([tuple(p) for p in P * k], 3, 3.0 * k, 2, px, None if r["mm_per_px"] else S)[0]
+        crv = sk.fit_stroke([tuple(p) for p in P * k], 3, 3.0 * k, 2, px, None if r["mm_per_px"] else S, size_in(d["perspective_view"]))[0]
         far[name] = round(float(np.linalg.norm(np.array(crv[2]) / k - C, axis=1).max()), 4) if len(crv[2]) == len(C) else None
     check("New Sketch Curve as Alias 2027.1: one span for a quarter and a small half circle (CVs within 0.7 mm), an S and a bow in a perspective "
           "view (within 0.005 mm)", len(far) == 4 and None not in far.values() and max(far.values()) < 0.7
@@ -668,7 +672,7 @@ def t_sketch_alias():
         r = d[name]
         P, C, S = (np.c_[np.array(r[q], dtype=float)[:, :2], np.zeros(len(r[q]))] for q in ("points_mm", "cvs", "points_px"))
         px = float(np.linalg.norm(np.diff(P, axis=0), axis=1).sum() / np.linalg.norm(np.diff(S, axis=0), axis=1).sum())
-        crv = sk.fit_stroke([tuple(p) for p in P * k], 3, 3.0 * k, 2, px, S)[0]
+        crv = sk.fit_stroke([tuple(p) for p in P * k], 3, 3.0 * k, 2, px, S, size_in(d["perspective_views"][r["view"]]))[0]
         inner = crv[1][len(crv[1]) // 2] / crv[1][-1]
         far[name] = (round(float(np.linalg.norm(np.array(crv[2]) / k - C, axis=1).max()), 4) if len(crv[2]) == len(C) else None,
                      round(abs(inner - r["knots"][1]), 6))
@@ -676,6 +680,82 @@ def t_sketch_alias():
           "within 0.2 mm (half circle, 1.1 m wide: 11 mm, 1 mm as a curve)",
           None not in [q[0] for q in far.values()] and max(q[1] for q in far.values()) < 1e-5 and far["view A, half circle"][0] < 11.0
           and max(far["view B, bow"][0], far["view B, almost round"][0]) < 0.2, far)
+    # the size of a pixel Alias takes there: eye to look-at x tan(angle of view) / window height (2026-12-28), three views recorded afterwards; and the
+    # hull leg that gets the new CV when a span is halved: the one nearest to the stroke's farthest point (orthographic view)
+    with open(os.path.join(base, "sketch_blind5_2027.json"), encoding="utf-8") as f:
+        d = json.load(f)
+    far = {}
+    for name in ("view C 1", "view C 3", "view D 1", "view D 2", "view D 3", "view E 1", "view E 3", "view E 4", "ortho 6", "ortho 87", "ortho late 94",
+                 "ortho late 151", "ortho late 161"):
+        r = d[name]
+        P, C = (np.c_[np.array(r[q], dtype=float)[:, :2], np.zeros(len(r[q]))] for q in ("points_mm", "cvs"))
+        px, S, size = r.get("mm_per_px"), None, None
+        if px is None:
+            S = np.array(r["points_px"], dtype=float)
+            px = float(np.linalg.norm(np.diff(P, axis=0), axis=1).sum() / np.linalg.norm(np.diff(S, axis=0), axis=1).sum())
+            size = size_in(d["perspective_views"][r["view"]])
+        crv = sk.fit_stroke([tuple(p) for p in P * k], 3, 3.0 * k, 2, px, S, size)[0]
+        far[name] = round(float(np.linalg.norm(np.array(crv[2]) / k - C, axis=1).max()), 4) if len(crv[2]) == len(C) else None
+    known = {"view D 1": 1.0, "view D 2": 8.0, "view E 3": 8.0, "ortho 6": 3.0, "ortho late 151": 3.0}
+    check("New Sketch Curve as Alias 2027.1: eight strokes in three more perspective views and five with a halved span: the CVs within 0.05 mm, of five "
+          "with a halved span within 8 mm (as curves within 0.5 mm)", None not in far.values() and all(q < known.get(n, 0.05) for n, q in far.items()), far)
+    # one measure for all that follows a halving, the distances of the curve's places from the thinned stroke (SKETCH_2027.md, "One measure"): the span
+    # and leg of the new CV (late 502, late 322: another leg than the stroke's farthest point gives), the hull smoothed first where the largest is
+    # over 4 tolerances (ortho 52, view D 2), long moves refused (late 269, ortho 37); the stroke's leg taken
+    # beyond its ends (view E 5); equal costs as whole pixels (view D 5: the knot)
+    d["S 3 spans 4"] = json.load(open(os.path.join(base, "sketch_blind3_2027.json"), encoding="utf-8"))["S 3 spans 4"]
+    far = {}
+    for name in ("ortho late 502", "ortho late 322", "ortho late 269", "ortho 37", "ortho 52", "ortho 22", "ortho late 413", "S 3 spans 4", "view C 2",
+                 "view D 2", "view D 5", "view E 5"):
+        r = d[name]
+        P, C = (np.c_[np.array(r[q], dtype=float)[:, :2], np.zeros(len(r[q]))] for q in ("points_mm", "cvs"))
+        px = size = r.get("mm_per_px")
+        if px is None:
+            S = np.array(r["points_px"], dtype=float)
+            px = float(np.linalg.norm(np.diff(P, axis=0), axis=1).sum() / np.linalg.norm(np.diff(S, axis=0), axis=1).sum())
+            size = size_in(d["perspective_views"][r["view"]])
+        else:
+            S = np.round((P - P[0]) / px)[:, :2]
+        crv = sk.fit_stroke([tuple(p) for p in P * k], 3, 3.0 * k, r.get("max_spans", 2), px, S, size)[0]
+        far[name] = round(float(np.linalg.norm(np.array(crv[2]) / k - C, axis=1).max()), 4) if len(crv[2]) == len(C) else None
+    check("New Sketch Curve as Alias 2027.1: the CVs of eight strokes with a halved span and four in perspective views, a hairpin among them, within "
+          "0.02 mm (before: up to 610 mm)", None not in far.values() and max(far.values()) < 0.02, far)
+    # a halving that leaves the curve farther off (2026-12-28, SKETCH_2027.md, "Worse after a halving"): 1.2 times: six moves after the next one
+    # (9373, 9685, halved twice 7008); 1.5 times: no next one (9079 refitted, 8098 not); the least squares only where they come below the gap before
+    # it (9472 spans 2, 8064, persp 7507 not; ortho 7019 yes); a whole move over 9.63 x that gap refused (10624, 7126; 11511's just below it not)
+    d = {}
+    for name in ("sketch_blind6_2027.json", "sketch_rules_2027.json"):
+        with open(os.path.join(base, name), encoding="utf-8") as f:
+            d.update(json.load(f))
+    far = {}
+    for name in ("9373 spans 3", "9685 spans 3", "halved twice 7008", "9079 spans 3", "8098 spans 3", "9472 spans 2", "8064 spans 4", "persp 7507",
+                 "ortho 7019", "10624 spans 3", "refused 7126", "11511 spans 3"):
+        r = d[name]
+        S, C = (np.c_[np.array(q, dtype=float)[:, :2], np.zeros(len(q))] for q in (r["points_px"], r["cvs"]))
+        px = size = 2.4150943
+        P = C[0] + (S - S[0]) * (px, -px, 0.0)
+        if "view" in r:
+            P = np.c_[np.array(r["points_mm"], dtype=float), np.zeros(len(S))]
+            px = float(np.linalg.norm(np.diff(P, axis=0), axis=1).sum() / np.linalg.norm(np.diff(S, axis=0), axis=1).sum())
+            size = size_in(d["perspective_views"][r["view"]])
+        crv = sk.fit_stroke([tuple(p) for p in P * k], 3, 3.0 * k, r["max_spans"], px, S, size)[0]
+        far[name] = round(float(np.linalg.norm(np.array(crv[2]) / k - C, axis=1).max()), 4) if len(crv[2]) == len(C) else None
+    check("New Sketch Curve as Alias 2027.1: the CVs of twelve strokes whose curve a halved span makes worse at first, within 0.02 mm (before: up to "
+          "806 mm)", None not in far.values() and max(far.values()) < 0.02, far)
+    # equally cheap points on whole pixels: the last digit of Alias' formula decides which goes first (sketchfit.cost; "Equally cheap points"),
+    # wherever the stroke is drawn in the window and in space. Backwards the other one of the two may go
+    far = {}
+    for name in ("ortho 19 at 0/0", "ortho 19 backwards", "7047 at 0/0", "7047 backwards", "7053 at 0/0", "7053 backwards", "small bow at 0/0",
+                 "small bow backwards", "four bends at 0/0", "four bends backwards"):
+        r = d[name]
+        S, C = (np.c_[np.array(q, dtype=float)[:, :2], np.zeros(len(q))] for q in (r["points_px"], r["cvs"]))
+        far[name] = []
+        for pixels, off in ((0.0, 0.0), (613.0, 48217.3)):            # (another place of the window, 48 m away in space)
+            P = C[0] + (S - S[0]) * (2.4150943, -2.4150943, 0.0) + (off, -off, 0.0)
+            crv = sk.fit_stroke([tuple(p) for p in P * k], 3, 3.0 * k, r["max_spans"], 2.4150943, S[:, :2] + pixels, 2.4150943)[0]
+            far[name].append(round(float(np.linalg.norm(np.array(crv[2]) / k - C - (off, -off, 0.0), axis=1).max()), 4) if len(crv[2]) == len(C) else 9e9)
+    check("New Sketch Curve as Alias 2027.1: the CVs of five strokes with equally cheap points, forwards and backwards, within 0.02 mm, also drawn "
+          "elsewhere (before: up to 448 mm)", len(far) == 10 and max(map(max, far.values())) < 0.02, far)
 
 
 def t_surfaces():
@@ -12444,6 +12524,12 @@ def t_palette_ui():
     tabs = ["tab_" + c.tab for c in pal._ALL_TABS]
     missing = [n for n in labels + tabs if not ico.icon(n)]
     check("Palette: every tool and tab has its icon", not missing and len(labels) > 150, str(missing[:8]))
+    # the toolbar's icons are files of Blender's own (a wrong name leaves the button empty; Circle and Transform CV had one until v0.490.0)
+    folder = os.path.join(bpy.utils.system_resource('DATAFILES'), "icons")
+    tools = {t.bl_idname: t.bl_icon for name, m in list(sys.modules.items()) if name.startswith(M + ".") for t in vars(m).values()
+             if isinstance(t, type) and issubclass(t, bpy.types.WorkSpaceTool) and getattr(t, "bl_icon", None)}
+    gone = {t: i for t, i in tools.items() if not os.path.exists(os.path.join(folder, i + ".dat"))}
+    check("Toolbar: every tool's icon is one that this version of Blender has", len(tools) > 30 and not gone, (len(tools), gone))
     names = (fo._label_of("SURFCORE_OT_object_offset"), fo._label_of("SURFCORE_OT_curve_join_keypoint"),
              fo._label_of("SURFCORE_OT_align"))
     check("Tool Options window: tool names from the palette (first entry that runs the operator: Offset, "
@@ -48794,6 +48880,39 @@ def t_diagnostics_exact():
             bpy.data.objects.remove(o)
 
 
+def t_dots():
+    """Points drawn over the view have their size with Vulkan too (Blender 5.3's default on Windows): only Blender's point shaders give it there."""
+    import glob
+    import re
+    import gpu
+    from mathutils import Matrix
+    wrong, seen = [], 0
+    for f in glob.glob(os.path.join(os.path.dirname(root.__file__), "*.py")):
+        with open(f, encoding="utf-8") as h:
+            s = h.read()
+        for m in re.finditer(r"batch_for_shader\((\w+), 'POINTS'", s):
+            made = re.findall(r"\b%s\b[^=\n]*= *([^\n]*from_builtin[^\n]*)" % m.group(1), s[:m.start()])
+            seen += 1
+            if not made or "'POINT_" not in made[-1]:
+                wrong.append((os.path.basename(f), s.count("\n", 0, m.start()) + 1))
+    check("Points in the view: all drawn with Blender's point shaders", seen > 5 and not wrong, (seen, wrong))
+    if bpy.app.background and hasattr(gpu, "init"):
+        gpu.init()
+    got, dots = [], __import__(root.__name__ + ".dots", fromlist=["x"])
+    for pts, how in (([(0, 0)], {"color": (1, 0, 0, 1)}), ([(0, 0, 0)], {"color": (1, 0, 0, 1)}), ([(0, 0, 0)], {"colors": [(1, 0, 0, 1)]}), ([], {"color": (1, 0, 0, 1)})):
+        off = gpu.types.GPUOffScreen(32, 32)
+        with off.bind():
+            fb = gpu.state.active_framebuffer_get()
+            fb.clear(color=(0, 0, 0, 1))
+            with gpu.matrix.push_pop(), gpu.matrix.push_pop_projection():
+                gpu.matrix.load_matrix(Matrix.Identity(4))
+                gpu.matrix.load_projection_matrix(Matrix.Identity(4))
+                dots.draw(pts, 9.0, **how)
+            got.append(int((np.array(fb.read_color(0, 0, 32, 32, 4, 0, 'FLOAT').to_list())[..., 0] > 0.5).sum()))
+        off.free()
+    check("Points in the view: 9 x 9 pixels, flat, in space and each in its own colour; none without points", got == [81, 81, 81, 0], (gpu.platform.backend_type_get(), got))
+
+
 def t_shade_pictures():
     """User Defined Texture rendered on a dome R 50 from above in an orthographic view: the sphere map lies flat on the disc
     (s = x / 2R + 0.5, t = y / 2R + 0.5: exact for a sphere), lit 0.5 + 0.5 cos(angle to the eye). Box Mode's overlay over
@@ -48852,6 +48971,22 @@ def t_shade_pictures():
         check("User Defined Texture on a dome from above, rendered: upright and not mirrored, flat on the disc, lit by the "
               "light at the eye", len(e) > 1500 and np.percentile(e, 99) < 0.01 and e.max() < 0.05,
               f"{len(e)} pixels, off by {np.percentile(e, 99):.4f} (99 %), {e.max():.4f} at most")
+        # Zebra on the same dome: horizontal stripes of the same sphere map (its reflection reached the material in no way in Blender 5.3 until v0.491.0)
+        zb = sys.modules[M + ".zebra"]
+        for kind, across in (("BW_HORZ", Y), ("BW_VERT", X)):
+            tmp.surfcore_zebra_type, tmp.surfcore_zebra_repeats = kind, 0.5
+            disp.data.materials.clear()
+            disp.data.materials.append(zb.material(tmp))
+            bpy.ops.render.render(write_still=True, scene=tmp.name)
+            bpy.data.images.remove(shot)
+            shot = bpy.data.images.load(path)
+            z = np.array(shot.pixels[:]).reshape(n, n, 4)[..., 0]
+            f, wide = np.mod((across / 2 + 0.5) * 8.0 + 0.25, 1.0), tmp.surfcore_zebra_thickness / 2.0
+            sure = (rr < 0.9) & (np.minimum(abs(f - wide), np.minimum(f, 1.0 - f)) > 0.08)
+            want = np.where(f < wide, tmp.surfcore_zebra_color1[0], tmp.surfcore_zebra_color2[0])
+            e = abs(np.maximum(z, 0.0) ** (1.0 / 2.2) / light - want)[sure]
+            check(f"Zebra on a dome from above, rendered ({kind}): the stripes of Alias' sphere map", len(e) > 900 and np.ptp(want[sure]) > 0.5 and e.max() < 0.02,
+                  f"{len(e)} pixels, off by {np.percentile(e, 99):.4f} (99 %), {e.max():.4f} at most")
         # Box Mode
         import bmesh
         import gpu
@@ -59604,6 +59739,7 @@ def t_mesh_patch_alias():
     check("Mesh Patch as Alias 2027.1: a ridge through the hole is kept, on a mesh bent the other way too: the recorded vertices within 0.32 and 0.25 mm "
           "(Alias' own lie up to 0.31 mm off its mesh's section)", far["ridge"] < 0.32 and far["bent"] < 0.25 and all(v[0] and v[3] for v in out.values()), far)
     _mesh_patch_cases(mesh, made)
+    _mesh_patch_top()
     # the patch's sides follow the mesh beside the hole (recorded 2026-12-25): a trough across the flow; an S along it with a ridge
     D2, mp, off = _alias_data("mesh_patch_sides_2027.json"), __import__(root.__name__ + ".meshpatch", fromlist=["x"]), {}
     for n, cell, x0, x1, f in (("bent", 40, -124.377, 124.377, lambda x, y: 0.0015 * x * x + 0 * y),
@@ -59616,16 +59752,34 @@ def t_mesh_patch_alias():
         tree = BVHTree.FromPolygons(V.tolist(), T.tolist())
         pts = [tree.ray_cast((a, b, 500.0), (0, 0, -1))[0] for a in (x0, x1) for b in (-123.17, 118.34)]
         P, _tris = mp.build(V * k, T, np.array(pts) * k, (0.0, 0.0, -1.0), 10 * k)
-        X, G, _ring = mp.grid(P / k)
+        X, G, _ring = mp.grid(P)
+        X = X / k
         tree = BVHTree.FromPolygons(X.tolist(), G.tolist())
         lo, hi = X.min(axis=0) + 1e-3, X.max(axis=0) - 1e-3
         d = [abs(tree.ray_cast((min(max(a, lo[0]), hi[0]), min(max(b, lo[1]), hi[1]), 500.0), (0, 0, -1))[0].z - c) for a, b, c in D2[n]]
         off[n] = round(float(np.sqrt(np.mean(np.square(d)))), 3), round(max(d), 3)
     check("Mesh Patch as Alias 2027.1: the sides follow the mesh beside the hole; parts of 250 mm, rms and largest height off Alias' vertices: a trough, an S with a ridge",
-          off["bent"][0] < 0.3 and off["bent"][1] < 0.75 and off["wave"][0] < 0.55 and off["wave"][1] < 1.4, off)
+          off["bent"][0] < 0.2 and off["bent"][1] < 0.65 and off["wave"][0] < 0.55 and off["wave"][1] < 1.8, off)
     whole = {"borders": 1, "parts": 1, "open": 96, "many": 0}
     check("Mesh Patch, Stitch as Alias 2027.1: one mesh in one part, only the plate's outline open (96 sides), no hole and no overlap",
           all(v == (True, 2, whole, 7200.0) for v in cut.values()), cut)
+    # a dense mesh as rough as a scan: the patch does not swing with the noise (Surfcore's own rule), measured against the patch of the same mesh without it
+    x, y = (g.ravel() for g in np.meshgrid(400 + np.arange(101.0), 800 + np.arange(81.0)))
+    z = 25 * np.exp(-((y - 840) / 14) ** 2) + 0.01 * (x - 450) ** 2
+    T = np.array([t for j in range(80) for i in range(100) if not (38 <= i < 62 and 28 <= j < 52) for q in [101 * j + i] for t in ((q, q + 1, q + 102), (q, q + 102, q + 101))])
+    rough = []
+    for noise in (0.0, 0.05, 0.1):
+        V = np.column_stack([x, y, z + np.random.default_rng(5).normal(0, 1, len(x)) * noise])
+        ij = [(33, 22), (33, 58), (67, 22), (67, 58)]
+        X, G, _ring = mp.grid(mp.build(V * k, T, np.array([V[101 * j + i] for i, j in ij]) * k, (0.0, 0.0, -1.0), 10 * k)[0], np.array([0.0, 0.0, 1.0]))
+        X = X / k
+        if not noise:
+            tree = BVHTree.FromPolygons(X.tolist(), G.tolist())
+            continue
+        n = np.cross(X[G[:, 1]] - X[G[:, 0]], X[G[:, 2]] - X[G[:, 0]])
+        rough.append((noise, round(max(tree.find_nearest(p)[3] for p in X.tolist()), 3), len(G), int((n[:, 2] <= 0).sum())))
+    check("Mesh Patch on a rough mesh (noise 0.05 and 0.1 mm, points 1 mm apart, a ridge of 25 mm through the hole): within six times the noise of the patch without it, under 1500 "
+          "triangles, none turned over", all(d < 6 * a and n < 1500 and not t for a, d, n, t in rough), rough)
     # a sphere's cap, the object scaled, turned and mirrored; a UV map stays
     import bmesh
     bm = bmesh.new()
@@ -59675,7 +59829,7 @@ def t_mesh_patch_alias():
         v.button("Stitch")
         early = len(o.data.polygons), v.op.patch is None
         v.button("Build")
-        built = v.op.patch is not None and v.op.patch.shape, len(o.data.polygons), v.op.buttons()[1]
+        built = v.op.patch is not None and len(mp.grid(v.op.patch)[0]) > 8, len(o.data.polygons), v.op.buttons()[1]
         ends = np.array(v.op.ends) / k - (0, y0, 0)
         v.button("Stitch")
         after = state(o), v.op.mesh, len(v.op.ends), v.said[-1]
@@ -59730,23 +59884,33 @@ def _mesh_patch_cases(mesh, made):
         return A, V, T, c, view, mp.build(V * k, T, np.array(c) * k, view, size)[0]
     steps = {}
     for size in (40.0, 10.0, 8.2, 5.0, 4.1, None):
-        P = patch("flat", None if size is None else size * k)[-1]
-        steps[size] = P.shape[1] - 1, P.shape[0] - 1
+        X = mp.grid(patch("flat", None if size is None else size * k)[-1])[0] / k
+        steps[size] = tuple(int((np.diff(np.sort(X[:, i])) > 0.5).sum()) for i in (0, 1))
     check("Mesh Patch as Alias 2027.1: steps along and across of a flat patch of 31.8 x 33.7 mm with Max edge length 40, 10, 8.2, 5 and 4.1 typed in and with none (cells of 5 mm)",
           steps == {40.0: (1, 1), 10.0: (4, 4), 8.2: (4, 8), 5.0: (8, 8), 4.1: (8, 16), None: (8, 8)}, steps)
-    off = {}
+    off, same, seams = {}, {}, {}
     for case in D:
         if case in ("about", "z"):
             continue
         A, _V, _T, _c, _view, P = patch(case, 40 * k if case.endswith("_40") else None)
-        X, G, _ring = mp.grid(P / k)
+        X, G, ring = mp.grid(P)
+        X = X / k
         tree = BVHTree.FromPolygons(X.tolist(), G.tolist())
         d = [tree.find_nearest(p)[3] for p in A.tolist()]
         off[case] = round(float(np.mean(d)), 3), round(max(d), 3)
+        near = np.linalg.norm(A[:, None] - X[None], axis=2)
+        same[case] = len(A), len(X), round(float((near.min(axis=1) < 0.1).mean()), 2), round(float((near.min(axis=0) < 0.1).mean()), 2)
+        # one sheet: every side in two triangles, the border's in one, all points used
+        e, n = np.unique(np.sort(np.concatenate([G[:, :2], G[:, 1:], G[:, ::2]]), axis=1), axis=0, return_counts=True)
+        seams[case] = int((n > 2).sum()) == 0 and int((n == 1).sum()) == len(ring) == len(set(ring.tolist())) and len(np.unique(G)) == len(X) and len(X) - len(e) + len(G) == 1
     mean = float(np.mean([v[0] for v in off.values()]))
-    check("Mesh Patch as Alias 2027.1: Alias' vertices of 27 patches (bows, kinks, ridges, steps, twists, also along the sides and with 40 typed in) lie within 0.035 mm of the patch "
-          "in the mean, each patch within 0.11 mm in the mean and 0.33 mm at most", len(off) == 27 and mean < 0.035 and max(v[0] for v in off.values()) < 0.11
-          and max(v[1] for v in off.values()) < 0.33, (round(mean, 4), off))
+    check("Mesh Patch as Alias 2027.1: Alias' vertices of 27 patches (bows, kinks, ridges, steps, twists, also along the sides and with 40 typed in) lie within 0.0172 mm of the patch "
+          "in the mean, each patch within 0.05 mm in the mean and 0.28 mm at most", len(off) == 27 and mean < 0.0172 and max(v[0] for v in off.values()) < 0.05
+          and max(v[1] for v in off.values()) < 0.28, (round(mean, 4), off))
+    whole = [n for n in ("flat", "bowfine", "side_bowfine", "side_s", "side_s_40", "side_sfine") if same[n][0] == same[n][1] and min(same[n][2:]) == 1.0]
+    check("Mesh Patch as Alias 2027.1: divided cell by cell where the mesh bends: six patches with Alias' vertices one for one (within 0.1 mm, 1084 vertices), a bow, a twist and an S with "
+          "a bow with nine in ten", len(whole) == 6 and all(min(same[n][2:]) >= 0.87 for n in ("bow", "twist", "s_and_bow")), same)
+    check("Mesh Patch: cells of different sizes share all their points: every patch is one sheet without a crack or an overlap", len(seams) == 27 and all(seams.values()), seams)
     # the operator: a value given counts, `mesh_limit` takes the mesh's
     A, V, T, c, view, _P = patch("flat", None)
     o = mesh("SMOKE_patch_limit", V * k, T)
@@ -59756,6 +59920,50 @@ def _mesh_patch_cases(mesh, made):
         made.append(ctx.view_layer.objects.active)
         got.append(len(made[-1].data.vertices))
     check("Mesh Patch: 25 vertices with Max edge length 10, 81 with the mesh's own limit", got == [25, 81], got)
+
+
+def _mesh_patch_top():
+    """17 patches recorded in Alias 2027.1 in a Top view (mesh_patch_top_2027.json): the bow's profiles are Alias' curves; all patches."""
+    from mathutils.bvhtree import BVHTree
+    D, mp = _alias_data("mesh_patch_top_2027.json"), __import__(root.__name__ + ".meshpatch", fromlist=["x"])
+
+    def tent(t, h, at=30.0, w=5.0):
+        return h * np.maximum(0.0, 1.0 - abs(t - at) / w)
+
+    def ridge(y):
+        return 12 * np.exp(-((y - 30) / 9) ** 2) - 0.01 * (y - 30) ** 2
+    shapes = {"bow": (5, 5, lambda x, y: 0.01 * (y - 30) ** 2), "kink3": (5, 5, lambda x, y: tent(y, 3)), "kink6": (5, 5, lambda x, y: tent(y, 6)),
+              "ridge": (5, 5, lambda x, y: ridge(y)), "wave_across": (10, 10, lambda x, y: 5 * np.sin(y / 9)), "tent15": (10, 15, lambda x, y: tent(y, 3, 30, 15)),
+              "s75": (5, 5, lambda x, y: 7.5 * np.sin((x - 60) / 15)), "s85": (5, 5, lambda x, y: 8.5 * np.sin((x - 60) / 15)),
+              "C": (3.75, 3.75, lambda x, y: ridge(y) * (1 + 0.01 * (x - 60)) + 0.012 * (x - 60) ** 2),
+              "kink_and_wave": (5, 5, lambda x, y: tent(y, 4, 25, 8) + 3 * np.sin(x / 20)), "narrow_ridge": (5, 5, lambda x, y: 8 * np.exp(-((y - 33) / 6) ** 2)),
+              "ramp": (5, 5, lambda x, y: np.clip((y - 20) * 0.25, 0, 4)), "waves_coarse": (10, 10, lambda x, y: 6 * np.sin(x / 18) + 4 * np.cos(y / 11)),
+              "wave_and_bow": (5, 5, lambda x, y: 6 * np.sin(x / 12) + 0.008 * (y - 30) ** 2), "roof_and_bow": (5, 5, lambda x, y: tent(y, 5, 30, 10) + 0.008 * (x - 60) ** 2),
+              "ridge_coarse": (10, 10, lambda x, y: 9 * np.exp(-((y - 28) / 10) ** 2))}
+    far, bow = {}, []
+    for case in D:
+        if case == "about":
+            continue
+        name, size = case.rsplit("_", 1)
+        hx, hy, f = shapes[name]
+        nx, ny = round(120 / hx), round(60 / hy)
+        x, y = (g.ravel() for g in np.meshgrid(hx * np.arange(nx + 1), hy * np.arange(ny + 1)))
+        T = np.array([t for j in range(ny) for i in range(nx) if not (abs(hx * (i + 0.5) - 60) < 10 and abs(hy * (j + 0.5) - 30) < 10)
+                      for q in [j * (nx + 1) + i] for t in ((q, q + 1, q + nx + 2), (q, q + nx + 2, q + nx + 1))])
+        V, A = np.column_stack([x, y, f(x, y) + 0.0 * x]), np.array(D[case])
+        c = np.array([A[np.argmin(np.linalg.norm(A[:, :2] - w, axis=1))] for w in ((44.2, 13.3), (44.2, 46.9), (76.1, 13.3), (76.1, 46.9))])
+        view = np.array([0.0, 0.0, -1.0])
+        X, G, _ring = mp.grid(mp.build(V * k, T, c * k, view, float(size) * k)[0])
+        tree = BVHTree.FromPolygons((X / k).tolist(), G.tolist())
+        far[case] = round(float(np.mean([tree.find_nearest(p)[3] for p in A.tolist()])), 4)
+        if name == "bow":
+            for p, q in ((c[0], c[1]), (c[2], c[3])):
+                way = np.linspace(0.0, 1.0, 20001)
+                line = getattr(mp, "_Profile", lambda S: mp._Curve(S, 0.0097 * k))(mp.section(V * k, T, p * k, q * k, view)[0])(way) / k
+                bow += [float(np.linalg.norm(line - z, axis=1).min()) for z in A[abs(A[:, 0] - p[0]) < 0.02]]
+    check("Mesh Patch as Alias 2027.1: the profiles of a bow are Alias' curves (its border points within 0.001 mm)", len(bow) >= 10 and max(bow) < 0.001, (len(bow), max(bow)))
+    check("Mesh Patch as Alias 2027.1: 17 patches clicked in a Top view (kinks, ridges, waves, coarse cells): Alias' vertices within 0.045 mm of the patch in the mean",
+          len(far) == 17 and np.mean(list(far.values())) < 0.045, (round(float(np.mean(list(far.values()))), 4), far))
 
 
 def t_mesh_bridge_clicks():
@@ -62555,6 +62763,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Diagnostics", t_diagnostics),
     ("Diagnostics exact", t_diagnostics_exact),
     ("Shade pictures", t_shade_pictures),
+    ("Points in the view", t_dots),
     ("Selection table", t_selection_table),
     ("Picks and shades of large models", t_shades_and_picks_fast),
     ("Displays kept", t_displays_kept),

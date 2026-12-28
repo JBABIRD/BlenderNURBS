@@ -509,3 +509,98 @@ Steps of the flat patch: all six rows of the table above as Alias.
 
 What a user still sees different: other triangles where the mesh bends (Alias refines cell by cell, Surfcore whole rows and columns): bow 126 vertices, Alias 120; ridge 144 / 265; kink of 12 mm 180 / 502; with 40 typed in 18 / 61 on the bow. And Alias
 forgets a typed value at the next start; Surfcore keeps it.
+
+### Divided cell by cell (2026-12-28, offline, branch patch13; replaces "The profile's curve: not found" above)
+
+**What was found from the recordings** (the two profiles' curves: replaced by the rule in the next section)**:**
+
+- **The curves (both profiles, both sides).** Least-squares cubic splines, ends held, through the points where the section crosses the mesh's edges (diagonals too); parameter = share of the section's length; knots only at halves,
+  quarters, .. down to 1/128. Every span with a point farther off than about 0.0097 mm is halved, then all is fitted again. Where a span has too few points a weak pull on the first derivative (3e-4) holds it.
+  0.0097 mm is just under the 0.01 mm of Construction Options > Curve Fit Distance; Surfcore takes 0.97 x the scene's position tolerance.
+- **The cells.** The parameter square is one cell, cut again and again, each cell by itself, at a knot of the curves inside it (the middle one; of two, the lower one along the sides, the upper one along the profiles), without knots in the
+  middle. A cell is cut across a direction where a side that way is longer than Max edge length, lies more than 0.1 mm off its chord (bow: 0.1003 stays, 0.1011 is cut), or turns by more than 0.3 rad (between 17.0 degrees, which stays, and
+  about 16 to 18 from the number of rows: not sharp). Else, when the centre lies more than 0.1 mm off the triangles, across the direction that bulges more, or both.
+- Neighbours of different size share all points on their common side.
+
+**Method.** Eleven patches were chosen and kept aside before the rule was looked for (kept), the rule was written down and frozen, then they were run. One leak: a preview of the file had shown the first four or five vertices of every case.
+Distances: Alias' vertices from Surfcore's patch, mm. Share: Alias' vertices with one of Surfcore's within 0.1 mm. Old / new.
+
+| Kept aside | Alias' vertices | Surfcore's | Mean | Largest | Share |
+|---|---|---|---|---|---|
+| bowfine | 289 | 408 / 289 | 0.006 / 0.003 | 0.04 / 0.04 | 0.26 / 1.00 |
+| kink6 | 360 | 144 / 280 | 0.040 / 0.031 | 0.13 / 0.11 | 0.28 / 0.46 |
+| kink6fine | 802 | 476 / 678 | 0.018 / 0.016 | 0.13 / 0.09 | 0.45 / 0.53 |
+| ridge_40 | 153 | 20 / 61 | 0.031 / 0.028 | 0.32 / 0.25 | 0.08 / 0.13 |
+| ridge_grows | 271 | 243 / 271 | 0.027 / 0.028 | 0.18 / 0.13 | 0.37 / 0.38 |
+| s_and_bow_40 | 129 | 72 / 114 | 0.052 / 0.014 | 0.22 / 0.12 | 0.03 / 0.84 |
+| side_kink4 | 409 | 153 / 274 | 0.093 / 0.034 | 0.21 / 0.14 | 0.10 / 0.33 |
+| step5 | 197 | 117 / 201 | 0.020 / 0.012 | 0.08 / 0.08 | 0.20 / 0.46 |
+| twist_uneven | 148 | 252 / 167 | 0.030 / 0.019 | 0.12 / 0.11 | 0.05 / 0.61 |
+| wave (part of 250 mm) | 1481 | 140 / 1210 | 0.415 / 0.317 | 2.15 / 2.19 | 0.01 / 0.01 |
+| C, the frozen rule | 281 (79 recorded) | 261 / **1710** | 0.034 / **0.135** | 0.24 / **0.64** | 0.23 / 0.27 |
+| C, with the guard below | | 261 / 218 | 0.034 / 0.034 | 0.24 / 0.15 | 0.23 / 0.39 |
+
+So the frozen rule is nearer on 9 of 11, the same on one, clearly worse on C.
+
+Used for finding the rule: the vertices one for one on flat, side_bowfine, side_s, side_s_40 and side_sfine (789 vertices); share 0.97 on bow (120 / 117 vertices), 0.94 on twist (137 / 142), 0.95 on s_and_bow (162 / 168).
+Not matched: kink12 502 / 377, kink3 267 / 217, ridge 265 / 232, ridgefine 571 / 514 (share 0.34 or 0.35); with 40 typed in bow_40 61 / 28, kink6_40 202 / 58, side_kink4_40 157 / 62; bent 344 / 107. In the mean ridge, ridgefine and bow_long
+are up to 0.006 mm farther off than before. All 27 patches of `mesh_patch_cases_2027.json`: mean 0.031 before, 0.018 now.
+
+**Why C was worse, and Surfcore's own guard.** C was recorded on 2026-12-17; its side is one cubic without a knot, 0.052 mm off the mesh's section, so the curves were fitted more loosely that day (the option's value was not noted). With 0.01 mm
+the sides follow the facets, and small waves of a side swing a high profile to and fro. On rough meshes the patch folded over itself: 162 made-up patches with noise of 0.01 to 0.1 mm gave 202 459 turned triangles in 59 of them (the old rule: 1451
+in 8). So where the surface moves on at less than half the sides' own speed anywhere, the turning is taken from smoother sides (`_steady`): no turned triangle in any of the 162. Alias' recorded patches stay at 0.57 or more (C apart) and do not
+change. The half was chosen after C and the rough meshes had been seen. What Alias does there: recorded since, see below (it folds).
+
+**Older files:** a patch is a plain mesh without history, nothing is built again. A patch made anew has other triangles than before.
+
+**Still open, not explained by the rule**
+
+- Extra cuts across the straight direction with a large Max edge length (bow_40, kink6_40, side_kink4_40, ridge_40), and the exact rows at kinks and ridges.
+- The last span of a curve is halved once more when it is a sixteenth or shorter: built because six recorded curves show it, the reason is not known.
+- Why the cut is at the lower knot one way and at the upper one the other way (perhaps the order of the clicks).
+
+### Six open cases recorded (2026-12-28, Alias 2027.1, branch patch13)
+
+Recorded over the API with posted clicks, own window. The later ones in a Top view: there a click is exact to 0.07 mm and the sections run straight along y; in a perspective view picks come out crooked by up to 0.1 mm, part of what was unexplained above.
+`mesh_patch_top_2027.json`: 17 patches, Construction Options > Curve Fit Distance 0.01.
+
+| Question | Answer |
+|---|---|
+| 1. Curve Fit Distance | **No part in the profiles**: kink6 at eight times the size gave the same profile points with 0.08, 0.3, 0.8, 2.5, 6 and 16 mm. It does act on the sides, so on patches with waves or bends along them: C has 1857 vertices with 0.01, 601 with 0.08. |
+| 2. Knots | The profiles' curve is found (below), its knots only in part. |
+| 3., 4. Extra cuts | Not explained. bow_40 clicked in a Top view has 37 vertices, in the perspective view 61. |
+| 5. Turn | s of 7.5 mm: 25 vertices, 8.5 mm: 99 (Surfcore 14 and 16). The profiles are cut in eight there although they are straight: not explained. |
+| 6. Rough mesh | **Alias folds and ripples too.** Ridge of 25 mm, cells of 1 mm, noise 0.05 mm: 37 640 vertices, 37 700 of 75 019 triangles turned over (without noise 2200, none). C without any noise: 822 of 3256 turned over. |
+
+So Surfcore's guard (`_steady`) is a deliberate departure from Alias: with it Surfcore gives a clean patch where Alias gives a folded one, and there the two differ by up to 1.3 mm.
+
+**The profiles' curve** (`_Profile`; ten recorded curves met to 0.000005 mm when Alias' knots are given; the bow without giving any, to 0.0001 mm)
+
+1. Points: where the section crosses the mesh's edges. First parameters: shares of the length.
+2. Cubic splines with 4, 8, 16 .. even spans, then halved span by span, down to 1/512 of the parameter.
+3. Each fit: least squares, ends held, plus 2/9 x 1e-6 x (number of points + 1) times the integral of the squared first derivative, taken at three midpoints of thirds in every span.
+4. After each fit every inner point's parameter moves one Newton step (without the second derivative) towards the curve's nearest point.
+
+**Not found: which spans are halved after sixteen.** It does not depend on size or on Curve Fit Distance. Tried without success, alone and in pairs: the residual (whole, along, across, after the step), the step, the gain, the change between rounds, distance
+from the section, curvature and higher derivatives, their jumps, the neighbours' values, the place in the span. Surfcore takes its own nearest rule: a span is halved while a point in it is off by more than 1.2 times what the pull alone explains and the curve
+strays from the section beside it by more than 0.025 of the chord. The numbers were chosen on recorded curves; **this is not Alias' rule**.
+
+**The sides** keep the tolerance fit of the first round. The new fit was tried on them and was worse on waves (s85: 0.054 against 0.025 mm). They are 0.015 to 0.03 mm off Alias' in the mean, with no number of even spans nearer: open.
+
+**Results** (mean distance of Alias' vertices from the patch, mm; share of Alias' vertices with one of Surfcore's within 0.1 mm)
+
+| | First round | Now |
+|---|---|---|
+| 27 patches of the first round | 0.0175, share 0.63 | 0.0168, share 0.68 |
+| 17 new patches | 0.0496, share 0.28 | 0.0433, share 0.30 |
+| of these: seven shapes made for a blind test after the rule was fixed | 0.0466 | 0.0426 |
+
+- Blind test, first round / now: kink and wave 0.031 / 0.027, narrow ridge 0.033 / 0.030, ramp 0.050 / 0.043, coarse waves 0.055 / **0.063**, wave and bow 0.067 / **0.073**, roof and bow 0.033 / 0.032, coarse ridge 0.058 / 0.030: nearer on five, farther on two.
+  Predictions were written down before the recording for the first two only; for the other five the script failed, they were worked out afterwards with the same, unchanged code. After this test one thing was added again from the first round, the cut at the
+  halved last span: chosen on the 27 old patches and all 17 new ones, so the figures "17 new patches, now" are not blind.
+- Seven patches recorded before these were thrown out: Curve Fit Distance still stood at 0.08.
+- Better: kink3 share 0.35 to 0.55, ridge 0.34 to 0.50, bow 0.97 to 1.00; waves across 0.070 to 0.034 mm. Worse: kink12 0.035 to 0.048 mm in the mean, 0.21 to 0.28 mm at most; bow_40 in the Top view is not nearer (0.032), although its profiles are exact: cut elsewhere.
+- The 162 rough made-up patches of the first round, with the guard and the new profiles: again none with a turned triangle.
+- Alias has more vertices: 1.2 to 6 times Surfcore's where cells are coarse.
+
+**Not recorded:** bow_40 with the second profile clicked first or from the other ends, kink3 with 2 typed in, s of 9 mm, bow_long with 1 typed in, the large part "wave" again (0.32 mm apart in the first round, reason not known, not measured again), C and ridge with Curve Fit Distance 0.06 and 0.1.

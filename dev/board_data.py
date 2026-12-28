@@ -167,12 +167,12 @@ for gname, label in MENUS:
         rows.append(row(gname, label, LEVEL[hit[0]], hit[1]))
 
 rows.insert(len([r for r in rows if r["group"] == "Foundations"]), {
-    "group": "Foundations", "tool": "Floating Tool Options", "status": "tested", "version": "0.122.0", "alias_ref": "",
+    "group": "Foundations", "tool": "Floating Tool Options", "status": "checked", "version": "0.122.0", "alias_ref": "",
     "detail": "The options of the last Surfcore tool float in a compact window of their own; changing one re-runs the "
               "tool; Trim Control shows there while Trim Surface runs. UI-tested on Surface Offset, Align, Rebuild "
               "Surface and Trim Surface. v0.490.0: compared with Alias 2027.1 (alias_check/TOOL_WINDOWS_2027.md): opens at the start of the tools "
               "with a control window, options count while a tool waits. Different: Move and Pick Object keep the last tool's options, Esc ends "
-              "the tool, no Update / Undo All / Next."})
+              "the tool, no Update / Undo All / Next (differences accepted by the user, 2026-12-28)."})
 rows.insert(len([r for r in rows if r["group"] == "Foundations"]), {
     "group": "Foundations", "tool": "Palette icons and groups", "status": "checked", "version": "0.121.0", "alias_ref": "",
     "detail": "A line icon for every palette tool and tab, each of Alias' sub-groups in a box, Palette columns setting. "

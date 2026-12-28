@@ -10,7 +10,7 @@
                                                                    the seconds to wait (the real mouse is not touched)
 
 In the background (no window) unless --window is given: what moves or reads the view needs a window. Every run has its own settings,
-extension and temp folder, so several may run side by side.
+extension and temp folder, so several may run side by side. SC_BLENDER=5.2: in that version of Blender (5.3 otherwise).
 """
 import os
 import re
@@ -91,7 +91,7 @@ def main(args):
             print("no such check:", missing or "(name some, or use --list)")
             return 2
         path = SMOKE
-    exe = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Blender Foundation" / "Blender 5.2" / "blender.exe"
+    exe = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Blender Foundation" / ("Blender " + os.environ.get("SC_BLENDER", "5.3")) / "blender.exe"
     with tempfile.TemporaryDirectory(prefix="surfcore_checks_", ignore_cleanup_errors=True) as tmp:
         tmp = Path(tmp)
         shutil.copytree(ROOT / "blender_addon" / "surfcore_surfacing", tmp / "ext" / "user_default" / "surfcore_surfacing",

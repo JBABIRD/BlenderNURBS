@@ -16,6 +16,8 @@ import numpy as np
 from bpy.props import IntProperty, StringProperty
 from gpu_extras.batch import batch_for_shader
 
+from . import dots
+
 _state = {"points": [], "hover": None, "handle": None}
 
 
@@ -42,12 +44,7 @@ def _draw():
         shader.uniform_float("lineWidth", 2.0)
         shader.uniform_float("color", (1.0, 0.85, 0.1, 1.0))
         batch.draw(shader)
-    pshader = gpu.shader.from_builtin('UNIFORM_COLOR')
-    gpu.state.point_size_set(9.0)
-    batch = batch_for_shader(pshader, 'POINTS', {"pos": list(_state["points"])})
-    pshader.uniform_float("color", (1.0, 1.0, 1.0, 1.0))
-    batch.draw(pshader)
-    gpu.state.point_size_set(1.0)
+    dots.draw(_state["points"], 9.0, (1.0, 1.0, 1.0, 1.0))
 
 
 def _overlay(on):

@@ -13,6 +13,7 @@ import gpu
 import numpy as np
 from bpy.props import EnumProperty, IntProperty
 from gpu_extras.batch import batch_for_shader
+from mathutils import Vector
 
 from .curves import PIVOT_ITEMS, put_pivot
 from .units import real_length_property
@@ -79,10 +80,11 @@ def _off(crv, points):
     return max(float(np.linalg.norm(np.array(sc.curve_closest(crv, tuple(p))[1]) - p)) for p in points)
 
 
-def fit_stroke(points, degree, tol, max_spans, pixel=RECORDED_PIXEL, screen=None):
+def fit_stroke(points, degree, tol, max_spans, pixel=RECORDED_PIXEL, screen=None, size=None):
     """(curve, spans, deviation), as Alias 2027.1 (sketchfit.py). pixel: the size of a screen pixel on the stroke in mm; Alias' tolerance counts
     in pixels. Where its rule leaves too few points: `_own_fit` (nearly straight strokes: Alias makes no curve of some of them, Surfcore does).
-    screen: the stroke's points on the screen, for a perspective view.
+    screen, size: the stroke's points on the screen, whole pixels, and the size Alias takes for a pixel (perspective: sketchfit.perspective_size;
+    not known: twice the pixel, near what it is in usual views; orthographic: pixel itself).
     Alias gives no curve with a tolerance half as large as the stroke; here from a third."""
     from . import sketchfit
     P = np.asarray(points, dtype=np.float64)
@@ -100,7 +102,11 @@ def fit_stroke(points, degree, tol, max_spans, pixel=RECORDED_PIXEL, screen=None
         raise ValueError("the tolerance is too large for a stroke of this size")
     check = P[np.linspace(0, len(P) - 1, min(len(P), 200)).astype(int)]
     mid = P.mean(axis=0)                          # (far from the origin the digits go into the shape)
-    got = sketchfit.fit(P - mid, degree, u, max_spans, screen)
+    if screen is None:
+        got = sketchfit.fit(P - mid, degree, u, max_spans)
+    else:
+        long, short = (float(np.linalg.norm(np.diff(q, axis=0), axis=1).sum()) for q in (P, screen))
+        got = sketchfit.fit(P - mid, degree, u * (size / pixel if size else 2.0), max_spans, screen, u * short / long)
     if got is not None and np.isfinite(got[1]).all():
         k, C = got[0].tolist(), got[1] + mid
         C[0], C[-1] = P[0], P[-1]
@@ -181,15 +187,37 @@ class SURFCORE_OT_sketch_curve(bpy.types.Operator):
         long, short = (float(np.linalg.norm(np.diff(np.array(p, dtype=float), axis=0), axis=1).sum()) for p in (self.world, _stroke["pts"]))
         return long * mm_per_unit(context.scene) / short if short > 0.0 else RECORDED_PIXEL
 
+    def _size(self, context):
+        """The size of a pixel in mm as Alias takes it in a perspective view (sketchfit.perspective_size)."""
+        from . import viewmath
+        from .sketchfit import perspective_size
+        from .units import mm_per_unit
+        region, rv = context.region, context.region_data
+        if viewmath.stretched(region) is not None:        # (Set Non Proportional View: not in Alias)
+            return None
+        if rv.view_perspective == 'CAMERA':               # (a camera has no point it looks at: the stroke's middle)
+            middle = rv.view_matrix @ Vector(np.mean(self.world, axis=0))
+            distance = abs(middle.z)
+        else:
+            distance = rv.view_distance
+        return perspective_size(distance * mm_per_unit(context.scene), 2.0 / (rv.window_matrix[0][0] * region.width), region.width, region.height)
+
     def _make(self, context):
         s = context.scene.surfcore_sketch
         _stroke["last"] = list(self.world)            # kept for checks
         if len(self.world) < 2:
             self.report({'INFO'}, "New Sketch Curve: drag to draw")
             return {'CANCELLED'}
+        from . import viewmath
+        pixel, screen = self._pixel(context), _stroke["pts"]
+        if context.region_data.is_perspective:
+            size = self._size(context)
+        elif viewmath.stretched(context.region) is None:
+            size = pixel
+        else:                                         # (each side of the view has its own scale: thinned in space)
+            screen = size = None
         try:
-            crv, spans, dev = fit_stroke(self.world, int(s.degree), s.tolerance, s.max_spans, self._pixel(context),
-                                         _stroke["pts"] if context.region_data.is_perspective else None)
+            crv, spans, dev = fit_stroke(self.world, int(s.degree), s.tolerance, s.max_spans, pixel, screen, size)
         except ValueError as e:
             self.report({'WARNING'}, f"New Sketch Curve: {e}")
             return {'CANCELLED'}

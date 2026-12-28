@@ -96,11 +96,11 @@ def material(scene=None, rebuild=True):
             nt.links.new(d.outputs["Value"], comb.inputs[i])
         nt.links.new(comb.outputs[0], sep.inputs[0])
     else:
-        vt = nt.nodes.new("ShaderNodeVectorTransform")   # the reflection in eye coordinates
+        vt = nt.nodes.new("ShaderNodeVectorTransform")   # the reflection in eye coordinates (Blender 5.3: another input stands first)
         vt.vector_type = 'VECTOR'
         vt.convert_from = 'WORLD'
         vt.convert_to = 'CAMERA'
-        nt.links.new(tc.outputs["Reflection"], vt.inputs[0])
+        nt.links.new(tc.outputs["Reflection"], vt.inputs["Vector"])
         nt.links.new(vt.outputs[0], sep.inputs[0])
     rx, ry, rz = sep.outputs[0], sep.outputs[1], sep.outputs[2]
     zz = _math(nt, 'SUBTRACT', 1.0, rz)                 # Blender's camera z points into the view: eye z = -z
