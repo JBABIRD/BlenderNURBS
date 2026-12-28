@@ -190,7 +190,7 @@ Two curved plates (cubic with 3 x 2 uneven spans, degree 5 x 2), rails projected
 counts curves from 1, and AlProjectParams.project_normal is on by default), radius 8 and 12, Tube and Groove, all Trim Types. 17 results, 8 of them kept in the file.
 
 - **Tangent Offset and Normal Offset are factors of the radius**, not lengths: 0.3 and 0.2 at radius 8 move the axis by 2.4 and 1.6 mm (9 places along the rail within
-  0.0006); the sliders of the control window run from -1 to 1. (The runs above had a radius of 1 cm, where both are the same.) Surfcore's are lengths.
+  0.0006); the sliders of the control window run from -1 to 1. (The runs above had a radius of 1 cm, where both are the same.) Surfcore's were lengths until v0.488.0; factors since (last section).
 - **How far the surface runs past the rail's ends** (the same with every Trim Type): nothing at an end inside the surface, nothing for a free curve or a closed one. At an
   edge of the surface, or an edge of its trim, as far as both contact lines need to leave the surface there, plus 0.5 % of the length (rail and those stretches):
   4.21 / 2.05 mm, 7.74 / 7.77 mm where 0.5 % is 1.02 and 1.04.
@@ -203,3 +203,14 @@ contact lines (as polylines, which trims follow) 0.036 / 0.015, 0.038 / 0.016, 0
 What is left on grooves (0.1 mm) lies at their long edges, past the surface: Alias' V range is not symmetric on a curved plate (0.04158 .. 0.95752, with offsets
 0.05215 .. 0.95427). Tried without success: the parameters where the arc meets the plate (lowest, highest, mean, first, middle, last section), on 4 grooves. Alias takes 14 to 26 spans along, unevenly halved, Surfcore 9 to 34 even ones.
 History key "ends": "ALIAS2027" ("face": the outline of a trimmed surface's part); without it the old ends. Not changed: Chain Select (ends as before), not recorded.
+
+## Surfcore: the offsets as factors (2026-12-28, user decision)
+
+Tangent Offset and Normal Offset are factors of the radius, -1 to 1, default 0 (options `tangent_factor`, `normal_factor`; history keys `tfac`, `nfac`). A larger
+radius moves the axis further out with it. Tubes made by v0.488.0 and older keep their lengths (`toff`, `noff`), they are not converted: a length can be more than the
+radius, and a converted tube would move when its radius is changed. Query Edit shows them with their two lengths (hidden switch `old_offsets`), also when only the
+history is there; metadata of an older version with an offset starts the tool with lengths, too. A new tube always starts with factors.
+
+With a variable radius the factors take the radius at each place, as Alias (tubular_variable_offset_2027.json, 2026-12-28: Tube and Groove, 10 to 20 mm, 0.3 / 0.2: the axis
+3 / 2, 4.5 / 3, 6 / 4 mm beside the rail at the start, the middle and the end; the constant Radius option does not count). Surfcore's axis and radius within 0.002 mm at five
+places, the contact lines through Alias' joints within 0.0015 mm.

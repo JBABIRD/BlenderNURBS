@@ -29,7 +29,7 @@ def folder(create=False):
 
 
 def catalogue(cid):
-    return SPACE + "%02x" % ([c for c, _n in sn.CATEGORIES].index(cid) + 1)
+    return SPACE + "%02x" % (sn.CATEGORY_NUMBER[cid] + 1)
 
 
 def _entry(context):
@@ -81,7 +81,7 @@ def write(where=None):
             m = sn.make(data, idn, 1000.0)
             m.asset_mark()
             m.asset_data.catalog_id = catalogue(cid)
-            m.asset_data.description = f"{name} (Surfcore Shader Library)"
+            m.asset_data.description = f"{name} (Surfcore Shader Library)" + (f": {sn.NOTES[idn]}" if idn in sn.NOTES else "")
             m.asset_data.license = "GPL-3.0-or-later"
             m.asset_data.tags.new(TAG)
             picture(m, idn)

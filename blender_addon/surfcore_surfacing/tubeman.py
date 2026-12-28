@@ -52,16 +52,16 @@ def _points(spec):
 
 def members(ob):
     """What one run built on the same curve: the tube and the offset curves, alike in curve, surface, offsets and radius."""
-    key = lambda s: json.dumps([s.get(k) for k in ("curves", "surfaces", "toff", "noff", "radius", "radii")])
+    key = lambda s: json.dumps([s.get(k) for k in ("curves", "surfaces", "toff", "noff", "tfac", "nfac", "radius", "radii")])
     want = key(_spec(ob))
     return [o for o in bpy.data.objects if is_tubular(o) and key(_spec(o)) == want]
 
 
 def rail_of(spec, n=129):
-    """The rail of a history: positions 0 .. 1 (by arc length), its points, the section's centres, tangents, sides, normals."""
+    """The rail of a history: positions 0 .. 1 (by arc length), its points, tangents, sides, normals; the section's centre: see `centre`."""
     from . import sc
     from .surftools import curve_world, surface_world
-    from .tuboffset import frames_free, frames_on_surface, on_surface
+    from .tuboffset import frames_free, frames_on_surface, offsets, on_surface
     crv = curve_world(bpy.data.objects[spec["curves"][0]])
     if spec.get("surfaces"):
         S = surface_world(spec["surfaces"][0])
@@ -69,7 +69,7 @@ def rail_of(spec, n=129):
     else:
         fr = frames_free(sc, crv, 0.0, n)
     ss, C, T, Sd, N = fr
-    return {"s": ss / ss[-1], "p": C, "c": C + spec.get("toff", 0.0) * Sd + spec.get("noff", 0.0) * N, "t": T, "side": Sd, "n": N,
+    return {"s": ss / ss[-1], "p": C, "offsets": lambda r: offsets(spec, r), "t": T, "side": Sd, "n": N,
             "groove": spec.get("kind") == "GROOVE", "flip": bool(spec.get("flip"))}
 
 
@@ -77,9 +77,15 @@ def at(rail, s, key):
     return np.array([np.interp(s, rail["s"], rail[key][:, i]) for i in range(3)])
 
 
+def centre(rail, s, r):
+    """The centre of the section of radius r at s (Tangent and Normal Offset are parts of the radius)."""
+    a, b = rail["offsets"](r)
+    return at(rail, s, "p") + a * at(rail, s, "side") + b * at(rail, s, "n")
+
+
 def handle(rail, s, r):
     """The radius handle at s: the tube's circle of radius r, for a groove the half of it that is built."""
-    c, d, n = (at(rail, s, k) for k in ("c", "side", "n"))
+    c, d, n = centre(rail, s, r), at(rail, s, "side"), at(rail, s, "n")
     up = 1.0 if rail["flip"] else -1.0
     a = np.linspace(0.0, math.pi, 33) if rail["groove"] else np.linspace(0.0, 2.0 * math.pi, 49)
     return c + r * (np.cos(a)[:, None] * d + up * np.sin(a)[:, None] * n)
@@ -115,12 +121,12 @@ def rail_s(region, rv3d, mouse):
     return d, float(rail["s"][k] + t * (rail["s"][k + 1] - rail["s"][k]))
 
 
-def section_distance(region, rv3d, mouse, s):
-    """How far from the section's centre at s the mouse is in the section's plane; None when the plane is seen edge-on."""
+def section_distance(region, rv3d, mouse, s, r):
+    """How far from the centre of the section of radius r at s the mouse is in the section's plane; None when the plane is seen edge-on."""
     from . import viewmath
     o = np.array(viewmath.region_2d_to_origin_3d(region, rv3d, mouse), dtype=float)
     v = np.array(viewmath.region_2d_to_vector_3d(region, rv3d, mouse), dtype=float)
-    c, t = at(_state["rail"], s, "c"), at(_state["rail"], s, "t")
+    c, t = centre(_state["rail"], s, r), at(_state["rail"], s, "t")
     t /= np.linalg.norm(t)
     den = float(v @ t) / float(np.linalg.norm(v))
     if abs(den) < 0.1:
@@ -353,7 +359,7 @@ class SURFCORE_OT_tube_radius(bpy.types.Operator):
             i = h[1]
             _state["sel"], _state["typed"] = h, ""
             _state["drag"] = {"kind": h[0], "i": i, "from": mouse, "r": pts[i][1], "moved": False, "pane": region,
-                              "d": section_distance(region, rv3d, mouse, pts[i][0])}
+                              "d": section_distance(region, rv3d, mouse, *pts[i])}
         self._status(context)
         return {'RUNNING_MODAL'}
 
@@ -407,7 +413,7 @@ def dragged(region, rv3d, mouse, d, pts):
     if d["kind"] == "P":
         new = rail_s(region, rv3d, mouse)[1]
         return (s if new is None else _between(pts, d["i"], new), r)
-    now = section_distance(region, rv3d, mouse, s) if d["d"] is not None else None
+    now = section_distance(region, rv3d, mouse, s, d["r"]) if d["d"] is not None else None
     if now is None:
         return s, d["r"] * math.exp((mouse[0] - d["from"][0]) / DRAG_PX)
     return s, max(d["r"] + now - d["d"], 1e-3 * d["r"])

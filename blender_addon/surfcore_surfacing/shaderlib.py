@@ -416,7 +416,7 @@ class SURFCORE_OT_shader_editor(bpy.types.Operator):
 # --------------------------------------------------------------------------- the list of swatches
 
 FILE = "FILE"                   # the category of the materials in the file
-_items = {"list": [], "all": []}
+_items = {"list": [], "all": [], "drawing": False}
 _swatch = {}
 
 
@@ -454,7 +454,10 @@ NUMBER = {s[0]: i + 1 for i, s in enumerate(sn.SHADERS)}
 
 
 def _entries(self, _context):
-    new = [(k, n, f"{n}: click = assign to the picked surfaces, drag = onto a surface in the view", ic, NUMBER.get(k, 1000 + i))
+    if _items["drawing"]:
+        return _items["list"]
+    new = [(k, n, (f"{n}: {sn.NOTES[k]}.\nClick" if k in sn.NOTES else f"{n}: click") + " = assign to the picked surfaces, drag = onto a surface in the view",
+            ic, NUMBER.get(k, 1000 + i))
            for i, (k, n, ic) in enumerate(listed(self))]
     if new != _items["list"]:
         _items["list"] = new                    # (Blender keeps no copy of the texts)
@@ -479,7 +482,7 @@ def _pressed(self, _context):
 
 def _all_entries(self, _context):
     if not _items["all"] or not _items["all"][0][3]:
-        _items["all"] = [(s[0], s[1], s[1], swatch(s[0]), NUMBER[s[0]]) for s in sn.SHADERS]
+        _items["all"] = [(s[0], s[1], f"{s[1]}: {sn.NOTES[s[0]]}" if s[0] in sn.NOTES else s[1], swatch(s[0]), NUMBER[s[0]]) for s in sn.SHADERS]
     return _items["all"]
 
 
@@ -579,11 +582,15 @@ def draw_control(layout, context):
     grid = box.grid_flow(columns=1 if wm.surfcore_shader_category == FILE and not wm.surfcore_shader_search else 2, even_columns=True, align=True,
                          row_major=True)
     grid.scale_y = 1.25
-    for key, name, _tip, pic, _n in entries:
-        if holding():
-            grid.label(text=name, icon_value=pic)                   # (see SURFCORE_OT_shader_drag)
-        else:
-            grid.prop_enum(wm, "surfcore_shader_press", key, text=name)
+    _items["drawing"] = bool(entries)               # (Blender asks for the whole list again at every swatch)
+    try:
+        for key, name, _tip, pic, _n in entries:
+            if holding():
+                grid.label(text=name, icon_value=pic)               # (see SURFCORE_OT_shader_drag)
+            else:
+                grid.prop_enum(wm, "surfcore_shader_press", key, text=name)
+    finally:
+        _items["drawing"] = False
     if not entries:
         box.label(text="No shader of this name" if wm.surfcore_shader_search else "No shaders in the file yet")
     n = len(context.selected_objects)
@@ -666,8 +673,8 @@ def register():
     bpy.types.Scene.surfcore_shader = StringProperty(name="Current Shader", default=DEFAULT, options={'HIDDEN'})
     W = bpy.types.WindowManager
     W.surfcore_shader_panel = BoolProperty(name="Shader Library", default=False)
-    W.surfcore_shader_category = EnumProperty(name="Category", items=[(c, n, "") for c, n in sn.CATEGORIES] + [
-        (FILE, "In This File", "The materials of this file, also imported and own ones")], default="PAINT_METALLIC")
+    W.surfcore_shader_category = EnumProperty(name="Category", items=[(c, n, "", sn.CATEGORY_NUMBER[c]) for c, n in sn.CATEGORIES] + [
+        (FILE, "In This File", "The materials of this file, also imported and own ones", sn.CATEGORY_NUMBER[FILE])], default="PAINT_METALLIC")
     W.surfcore_shader_search = StringProperty(name="Search", description="Search all shaders by name or category", options={'TEXTEDIT_UPDATE'})
     W.surfcore_shader_press = EnumProperty(name="Shader", items=_entries, get=_get, set=_set, update=_pressed)
     W.surfcore_shader_all = EnumProperty(name="Shader", description="All shaders with their pictures: a click assigns to the picked surfaces",

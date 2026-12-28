@@ -7,8 +7,8 @@ The profile's CVs are expressed in the frame of the chord between the two edges 
 position (scaled by the chord length) and carried along the edges; at every station the second CV
 (and the second-to-last) is turned into the tangent plane of its surface, its distance to the edge
 kept (as Alias: alias_check/PROFILE_BLEND_2027.md, identical to 0.0001 mm), which makes the blend
-tangent (G1) to both surfaces; the CVs between are led along (`_leaning`), G2 and G3 move the third and fourth. All sections share the profile's knots, so the blend is exact across
-(the profile's degree) and fitted along (degree 5 as Alias' default, the fewest spans within the
+tangent (G1) to both surfaces; the CVs between are led along (`_leaning`), G2 and G3 move the third and fourth. A profile of several spans is made
+one span first (`one_span`). All sections share the profile's knots, so the blend is exact across (the profile's degree) and fitted along (degree 5 as Alias' default, the fewest spans within the
 tolerance).
 """
 
@@ -17,7 +17,7 @@ import math
 import numpy as np
 
 import bpy
-from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, IntProperty, StringProperty
 
 
 def _middle(sc, S):
@@ -97,6 +97,82 @@ def _leaning(deg, knots):
     return a / a[1], b / b[-2]
 
 
+def _led(deg, j):
+    """What the third (j 2: G2) or fourth (j 3: G3) CV of a one-span section of degree `deg`, moved by one, does to the others in Alias 2027.1: the change is
+    the polynomial of degree 2 j + 1 whose ends and lower derivatives there stay (a profile of 7 CVs, degree 6, G2: the middle CV takes 3/4 of both changes)."""
+    P = np.zeros(2 * j + 2)
+    P[j] = 1.0
+    while len(P) <= deg:
+        n = len(P)
+        f = np.arange(n + 1) / n
+        P = f * np.r_[0.0, P] + (1.0 - f) * np.r_[P, 0.0]
+    return P / P[j] if len(P) == deg + 1 else None
+
+
+def _with_led(new, cv, deg, j):
+    """The section `new` (`_g2_cv`, `_g3_cv`: only CV j moved from cv) with the other CVs led along."""
+    lead = _led(deg, j)
+    return new if lead is None or len(cv) != deg + 1 else cv + lead[:, None] * (new[j] - cv[j])
+
+
+MOST_DEGREE = 9
+
+
+def one_span(sc, prof, least=3):
+    """A profile of several spans as the one-span curve that Alias 2027.1 blends with (alias_check/PROFILE_BLEND_2027.md): the least-squares fit
+    over the profile's own parameter, its ends and end directions held, before anything is turned into the surfaces' tangent planes. Degree: as many
+    CVs as the profile has, at least `least` (5 with G2; both recorded for a profile of 5 CVs), at most MOST_DEGREE. No number here is fitted
+    to the recordings."""
+    from .fflange import _basis
+    d, kn, Q, w = prof
+    n = min(max(len(Q) - 1, least), MOST_DEGREE)
+    a, b = float(kn[d]), float(kn[-d - 1])
+    x, wx = np.polynomial.legendre.leggauss(n + d + 1)          # (exact in every span)
+    cuts = sorted({float(q) for q in kn if a <= q <= b})
+    t = np.concatenate([(p + q) / 2 + (q - p) / 2 * x for p, q in zip(cuts, cuts[1:])])
+    root = np.sqrt(np.concatenate([(q - p) / 2 * wx for p, q in zip(cuts, cuts[1:])]))
+    C = np.array([sc.curve_eval(prof, float(q), 0)[0] for q in t], dtype=np.float64)
+    (p0, d0), (p1, d1) = ([np.array(y, dtype=np.float64) for y in sc.curve_eval(prof, q, 1)[:2]] for q in (a, b))
+    knots = [a] * (n + 1) + [b] * (n + 1)
+    M = np.asarray(_basis(knots, n, t), dtype=np.float64)
+    size = max(float(np.linalg.norm(np.ptp(np.array(Q, dtype=np.float64), axis=0))), 1e-300)
+
+    def fitted(ways):
+        """ways: the directions of the second and second-to-last CV from the ends (None: these CVs are free)."""
+        cols, still = [], np.outer(M[:, 0], p0) + np.outer(M[:, -1], p1)
+        for j, p, way in ((1, p0, ways[0]), (n - 1, p1, ways[1])):
+            if way is None:
+                cols += [(j, e) for e in np.eye(3)]
+            else:
+                still += np.outer(M[:, j], p)
+                cols.append((j, way))
+        cols += [(j, e) for j in range(2, n - 1) for e in np.eye(3)]
+        A = np.stack([(np.outer(M[:, j], e) * root[:, None]).ravel() for j, e in cols], axis=1)
+        X = np.linalg.lstsq(A, ((C - still) * root[:, None]).ravel(), rcond=None)[0]
+        out = np.zeros((n + 1, 3))
+        out[0], out[n] = p0, p1
+        out[1] += p0 if ways[0] is not None else 0.0
+        out[n - 1] += p1 if ways[1] is not None else 0.0
+        for (j, e), v in zip(cols, X):
+            out[j] += v * e
+        return out, X
+    ways = [v / np.linalg.norm(v) if np.linalg.norm(v) * (b - a) > 1e-9 * size else None for v in (d0, -d1)]
+    out, X = fitted(ways)
+    held = [i for i, v in enumerate(ways) if v is not None]
+    lengths = dict(zip(held, X[[0 if i == 0 else (1 if ways[0] is not None else 3) for i in held]]))
+    if any(v <= 0.0 for v in lengths.values()):                 # (would leave the end backwards: that end free)
+        out, _X = fitted([None if lengths.get(i, 1.0) <= 0.0 else v for i, v in enumerate(ways)])
+    return n, knots, [tuple(map(float, q)) for q in out], None
+
+
+def off_profiles(sc, S, profs):
+    """The largest distance of the drawn profiles from the blend S (None: all have one span, the blend goes by them as ever)."""
+    many = [q for q in profs if len(q[2]) > q[0] + 1]
+    far = [sc.surface_closest(S, tuple(map(float, sc.curve_eval(q, q[1][q[0]] + (q[1][-q[0] - 1] - q[1][q[0]]) * i / 60.0, 0)[0])))[2]
+           for q in many for i in range(61)]
+    return max(far) if far else None
+
+
 def _g2_cv(sc, S, cv, knots, deg, n_s):
     """G2 on the start of a section (CVs cv, clamped knots): the third CV moved along the surface normal n_s so the
     section's normal curvature at the start is the surface's in the section's direction (`section_curvature`, the
@@ -141,13 +217,21 @@ def _g3_cv(sc, S, cv, knots, deg, n_s):
     return cv
 
 
-def profile_blend(sc, SA, ea, SB, eb, prof, cont_a="G1", cont_b="G1", tol=1e-5, stations=31, explicit=None, rule=None):
+def profile_blend(sc, SA, ea, SB, eb, prof, cont_a="G1", cont_b="G1", tol=1e-5, stations=31, explicit=None, rule=None, single=False):
     """prof: one profile curve or a list of them (same degree and number of CVs; the shape is
     interpolated between them along the edges). Returns (surface, along spans, largest CV fit
     deviation). rule "ALIAS2027" (histories from 2026-12-27): G2 and G3 as Alias 2027.1 (alias_check/PROFILE_BLEND_2027.md): degree 5 across with
-    G2 on one side as on both, 7 with G3, the tangent CVs turned before the degree is raised and the other CVs led along (`_leaning`). Only for
-    profiles of one span (Alias makes one span of the others first: not built); they and older histories are raised first and turned then."""
+    G2 on one side as on both, 7 with G3, the tangent CVs turned before the degree is raised and the other CVs led along (`_leaning`).
+    single (histories from 2026-12-28, key `one_span`): one span across, profiles of several spans are made one span first (`one_span`). Histories
+    without it go through such a profile and keep its spans; without the rule everything is raised first and turned then."""
     profs = prof if isinstance(prof, list) else [prof]
+    if single and any(len(q[2]) > q[0] + 1 for q in profs):
+        if any(q[3] is not None and any(abs(x - q[3][0]) > 1e-12 * abs(q[3][0]) for x in q[3]) for q in profs):
+            raise ValueError("rational profile curves are not supported")
+        least = max({"G0": 3, "G1": 3, "G2": 5, "G3": 7}[c] for c in (cont_a, cont_b))
+        profs = [one_span(sc, q, least) if len(q[2]) > q[0] + 1 else q for q in profs]
+        most = max(q[0] for q in profs)         # (several profiles: all of one degree)
+        profs = [sc.curve_change_degree(q, most)[0] if q[0] < most else q for q in profs]
     # the degree across is raised so the surface has enough CVs, before the rule read in Alias: G2 on one side 4, on both 5
     # (G3 on one side 6, on both 7)
     g2 = (cont_a in ("G2", "G3")) + (cont_b in ("G2", "G3"))
@@ -229,6 +313,7 @@ def profile_blend(sc, SA, ea, SB, eb, prof, cont_a="G1", cont_b="G1", tol=1e-5, 
 
     grid, deg0, knots0 = [], deg, knots
     lean = _leaning(deg, knots) if raised else None
+    led = _with_led if raised and single else lambda new, cv, deg, j: new
     for i in range(stations):
         L, f1, f2, f3 = _frame(PA[i], PB[i], TA[i], TB[i])
         cv = np.array([PA[i] + L * (x * f1 + y * f2 + z * f3) for x, y, z in loc_at(float(ts[i]))])
@@ -250,17 +335,18 @@ def profile_blend(sc, SA, ea, SB, eb, prof, cont_a="G1", cont_b="G1", tol=1e-5, 
                 cv = np.array(cv)
             if to < raised:
                 rk = [knots[0] + knots[-1] - x for x in reversed(knots)]
-                cv = _g2_cv(sc, UA[i], cv, knots, deg, NA[i]) if cont_a in ("G2", "G3") else cv
-                cv = _g2_cv(sc, UB[i], cv[::-1], rk, deg, NB[i])[::-1] if cont_b in ("G2", "G3") else cv
+                cv = led(_g2_cv(sc, UA[i], cv, knots, deg, NA[i]), cv, deg, 2) if cont_a in ("G2", "G3") else cv
+                cv = led(_g2_cv(sc, UB[i], cv[::-1], rk, deg, NB[i]), cv[::-1], deg, 2)[::-1] if cont_b in ("G2", "G3") else cv
         if cont_a in ("G2", "G3") and len(cv) > 4:
-            cv = _g2_cv(sc, UA[i], cv, knots, deg, NA[i])
+            cv = led(_g2_cv(sc, UA[i], cv, knots, deg, NA[i]), cv, deg, 2)
             if cont_a == "G3":
-                cv = _g3_cv(sc, UA[i], cv, knots, deg, NA[i])
+                cv = led(_g3_cv(sc, UA[i], cv, knots, deg, NA[i]), cv, deg, 3)
         if cont_b in ("G2", "G3") and len(cv) > 4:
             rk = [knots[0] + knots[-1] - x for x in reversed(knots)]
-            cv = _g2_cv(sc, UB[i], cv[::-1], rk, deg, NB[i])
+            cv = cv[::-1]
+            cv = led(_g2_cv(sc, UB[i], cv, rk, deg, NB[i]), cv, deg, 2)
             if cont_b == "G3":
-                cv = _g3_cv(sc, UB[i], cv, rk, deg, NB[i])
+                cv = led(_g3_cv(sc, UB[i], cv, rk, deg, NB[i]), cv, deg, 3)
             cv = cv[::-1]
         grid.append(cv)
     grid = np.array(grid)                       # stations x CVs
@@ -336,6 +422,9 @@ class SURFCORE_OT_profile_blend(bpy.types.Operator):
                                description="A profile's curves that go on into each other tangentially are one profile: one "
                                            "pick takes them all (Alias: off)")
 
+    span_rule: StringProperty(default="ALIAS2027", options={'HIDDEN', 'SKIP_SAVE'})      # (one span across; "": v0.488.0 and older)
+    META_KEEP = ("span_rule",)
+
     @classmethod
     def poll(cls, context):
         return context.mode == 'OBJECT'
@@ -368,6 +457,8 @@ class SURFCORE_OT_profile_blend(bpy.types.Operator):
             return {'CANCELLED'}
         spec = {"tool": "PROFILEBLEND", "curves": [c.name for c in curves], "surfaces": [a.name, b.name],
                 "edge_a": ea, "edge_b": eb, "ca": self.continuity_a, "cb": self.continuity_b, "tol": self.tol, "rule": "ALIAS2027"}
+        if self.span_rule:
+            spec["one_span"] = True
         if self.chain_select:                   # each profile the run of tangent curves through a picked one, joined exactly
             chains = profile_chains(context, curves)
             if any(len(ch) > 1 for ch in chains):

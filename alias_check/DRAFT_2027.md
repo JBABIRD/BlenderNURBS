@@ -114,7 +114,7 @@ halved as there); the far edge lies on the target to 0.007, 0.002 and 0.010 mm. 
 off the target). A fit of the exact rulings with the ends fixed is no closer (0.011, 0.015 mm); left as it is.
 
 Retain Vector: pressed with Z it leaves a construction vector ("Vector"); after pressing it with Manip on, a second one ("Vector#2") and Draft Vector Options stood on Picked: the new vector is
-then the tool's. Surfcore leaves the vector and keeps X / Y / Z / View. Where the vector stands cannot be read through the API. (No unpicked state recorded: the buttons lie below the visible part
+then the tool's. Surfcore does the same since 2026-12-28 (history keys `picked_vector`, `pull_way`: the draft follows the vector; drafts without them keep their pull). Where the vector stands cannot be read through the API. (No unpicked state recorded: the buttons lie below the visible part
 of the control window and take no click until it is scrolled.)
 
 ## From surface edges, both types (2026-12-26, draft_edge_2027.json: 22 cases, length 10, a bicubic patch)
@@ -143,8 +143,30 @@ Still not compared: the manipulators.
 Radial keeps the tangent planes of 3D Rotation (the surface's normal at the angle to the plane normal to the pull, everywhere) and lays the rulings in them square to the curve. With the
 curve rising at s against that plane, the ruling leans sideways by asin(sin(angle) / cos(s)). A curve in a plane normal to the pull: no difference. Length as it is, along the ruling.
 - **Refit off**: degree 3 x 1, the spans halved as without Radial. Surfcore's option Radial: 0.0015 mm (two curves), 0.027 (a strongly bent one, Alias has one span less).
-- **Refit on** (Alias' default as soon as Radial is on): the same rulings, but degree 3 x 2, more spans towards the ends (6 to 19), the middle row up to 0.05 mm off the straight
-  line. Its rule was not found; Surfcore has no Refit and is 0.002 to 0.29 mm from it at the same parameters.
+- **Refit on** (Alias' default as soon as Radial is on; `draft_radial_refit_2027.json` has five more curves at 20 and 0 degrees): degree 3 x 2. Read from the 15 recordings:
+  - The surface is the same one (its slope against the pull is the angle everywhere), but the lines across are its **geodesics**: they leave the curve square to it and run straight on in the
+    rolled-out surface for Length; past the curve's ends the surface goes on in its tangent plane there. (Straight rulings are up to 0.33 mm beside them.)
+  - First row: the curve with the new knots. Last row: the least-squares fit of the lines' ends, evenly in the parameter, **ends and end directions held, their lengths free** (decided by the
+    curves with one or two spans: 0.0001, 0.011 and 0.023 mm; with the ends alone held 0.93, 0.16 and 0.37). Middle row: the fit of 2 x middle - 1/2 (start + end), only the ends held.
+  - **What makes Alias halve a span was not found.** No single measure (twelve tried: distance, distance square to the surface, slope, direction and length of the lines, at the curve, the middle and
+    the far edge) tells the 98 halved spans from the 202 kept ones; the best one misses 35. Alias keeps one span 0.12 mm off the exact surface (curve 2 at 0 degrees) and halves
+    others that are 0.001 mm off, beside the place where the lines run off the curve's end.
+    Other lengths (`draft_radial_refit_lengths_2027.json`, 2 to 40 mm) show that the halving closes in on that place, where the last row has a kink. It is no rule yet: curve 2 at 20 degrees
+    (10 mm) keeps the span 0 to 1/2 with the kink inside and 0.068 mm off; at 0 degrees with 20 mm it halves 1/2 to 1, without a kink and 0.050 mm off. About 2000 more measures (each of the old
+    ones at points or over parts of a span, scaled by its width) were chosen on the 300 spans of before and tried on the 80 new ones: the best misses 28 and 7 (the angle between the
+    surfaces along the middle). The best of so many still misses one in eleven, so it was not built. Surfcore's 0.01 mm misses 46 and 10.
+  Surfcore (option Refit, history key `refit`; older drafts have none): this geometry, a span more than 0.01 mm off the exact surface halved. With one span only the middle row's end directions
+  are those of the rulings square to the curve. Largest distance at the same parameters in mm, spans here / in Alias:
+
+  x5 | x3 | x2 | a1 | b1 | 0: 20, 0 | 1: 20 | 1: 0 | 2: 20 | 2: 0 | 3: 20 | 3: 0 | 4: 20 | 4: 0
+  --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | ---
+  0.029 | 0.017 | 0.005 | 0.017 | 0.004 | 0 | 0.012 | 0.0001 | 0.078 | 0.132 | 0.043 | 0.056 | 0.015 | 0.016
+  11 / 15 | 8 / 10 | 4 / 4 | 13 / 19 | 6 / 6 | 1 / 1 | 10 / 12 | 1 / 1 | 6 / 2 | 7 / 1 | 15 / 10 | 15 / 9 | 9 / 12 | 9 / 12
+
+  (Curves 2 and 3: Alias' own distance from the exact surface.) Other lengths: curve 2 at 0 degrees with 5 mm 0.069 (5 / 1), 20 mm 0.005 (6 / 6), 40 mm 0.016 (6 / 5); curve 4 at 20 degrees with
+  2 mm 0.008 (7 / 13). Not recorded, so built without Refit: Explicit Control, a crown, To Surface, Single Surface, a variable angle or length, Length
+  Mode Projected on an edge. Recordings wanted: curve 4 with Refit and
+  Crown Absolute 1; with Double Sided + Single Surface; with Explicit Control, degree 3, 4 spans.
 Without Radial Surfcore was 2 to 5.7 mm from these.
 
 ## The side of free curves (Alias 2027.1, 2026-12-27, draft_sides_2027.json: 44 single curves, 8 chains; +20 degrees, pull Z)

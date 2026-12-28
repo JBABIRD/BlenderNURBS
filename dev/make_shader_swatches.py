@@ -5,6 +5,9 @@
     python dev/make_shader_swatches.py chrome carbon_gloss  only these
     python dev/make_shader_swatches.py --sheet file.png     the pictures there are, on one sheet with their names (no rendering)
     options: --out FOLDER   --size N   --engine EEVEE   --samples N   --mm (the scene in millimetres)
+             --form panel | disc     a curved panel 480 x 260 mm, or a wheel's face 460 mm across, in place of the small form: the patterns
+                                     as large as on a real part (give --out too, the add-on's pictures are of the small form)
+             --far N                 the camera N times as far away (does a pattern go over into plain roughness?)
 
 The form is made here from a formula, the studio from plain light strips: no image, no texture of anybody. The PNGs are written by PIL
 from the bare pixels, so they hold no metadata."""
@@ -17,6 +20,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 ADDON = ROOT / "blender_addon" / "surfcore_surfacing"
 ICONS = ADDON / "icons"
+
+
+FLAT = {"display_screen"}               # drawn on a small screen, not on the form
 
 
 # --------------------------------------------------------------------------- inside Blender
@@ -44,6 +50,44 @@ def form(bpy, k, dense=220):
     faces = np.stack([a, b, b + 1, a + 1], -1)
     me = bpy.data.meshes.new("Form")
     me.from_pydata(co.tolist(), [], faces.tolist())
+    me.shade_smooth()
+    me.update()
+    ob = bpy.data.objects.new("Form", me)
+    bpy.context.scene.collection.objects.link(ob)
+    return ob
+
+
+def slab(bpy, k):
+    """A display, 58 x 35 mm, a little hollow, leaning back towards the camera: on the round form nobody would know a screen."""
+    from mathutils import Matrix
+    n = 40
+    v = [((29 * (2 * i / n - 1)) * k, 3.0 * (1 - (2 * i / n - 1) ** 2) * k, (17.5 * s) * k) for i in range(n + 1) for s in (-1, 1)]
+    me = bpy.data.meshes.new("Screen")
+    me.from_pydata(v, [], [(2 * i, 2 * i + 2, 2 * i + 3, 2 * i + 1) for i in range(n)])
+    me.shade_smooth()
+    ob = bpy.data.objects.new("Screen", me)
+    ob.matrix_world = Matrix.Translation((0, 0, 0)) @ Matrix.Rotation(-0.95, 4, 'Z') @ Matrix.Rotation(-0.30, 4, 'X')
+    bpy.context.scene.collection.objects.link(ob)
+    return ob
+
+
+def large(bpy, k, kind):
+    """A curved panel standing upright, or a dished disc with a rim and a hub: real sizes in mm."""
+    import numpy as np
+    n, m = 160, 90
+    if kind == "panel":
+        a, b = np.meshgrid(np.linspace(-1, 1, n), np.linspace(-1, 1, m), indexing="ij")
+        co = np.stack([240 * a, -55 * (1 - a * a) - 22 * (1 - b * b), 130 * b + 10], -1)
+        ring = False
+    else:
+        t, r = np.meshgrid(np.linspace(0, 2 * np.pi, n, endpoint=False), np.linspace(60, 230, m), indexing="ij")
+        dish = 14 * ((r - 60) / 170) ** 2 - 10 * np.exp(-((r - 222) / 6) ** 2)
+        co = np.stack([r * np.cos(t), -dish, r * np.sin(t)], -1)
+        ring = True
+    i, j = np.meshgrid(np.arange(n if ring else n - 1), np.arange(m - 1), indexing="ij")
+    p, q = (i * m + j).ravel(), (((i + 1) % n) * m + j).ravel()
+    me = bpy.data.meshes.new("Form")
+    me.from_pydata((co.reshape(-1, 3) * k).tolist(), [], np.stack([p, q, q + 1, p + 1], -1).tolist())
     me.shade_smooth()
     me.update()
     ob = bpy.data.objects.new("Form", me)
@@ -131,6 +175,7 @@ def inside():
 
     import bpy
     import numpy as np
+    from mathutils import Vector
     job = json.loads(os.environ["SWATCHES"])
     spec = importlib.util.spec_from_file_location("shadernodes", ADDON / "shadernodes.py")
     sn = importlib.util.module_from_spec(spec)
@@ -147,8 +192,20 @@ def inside():
         scene.render.threads_mode, scene.render.threads = 'FIXED', max((os.cpu_count() or 4) // 2, 1)
     else:
         scene.eevee.taa_render_samples = job["samples"]
-    studio(bpy, k, scene)
-    ob = form(bpy, k)
+    if job["form"]:
+        # the same studio, seven times as large, looked at from the front
+        studio(bpy, 7 * k, scene)
+        ob = large(bpy, k, job["form"])
+        cam = scene.camera
+        cam.location = Vector((-300, -1000, 60)) * k * job["far"]
+        cam.rotation_euler = (Vector((0, 0, 10 * k)) - cam.location).to_track_quat('-Z', 'Y').to_euler()
+        cam.data.lens = (68 if job["form"] == "panel" else 66) * job["far"] ** 0.5
+        bpy.data.objects["Floor"].location.z = -120 * k
+    else:
+        studio(bpy, k, scene)
+        ob = form(bpy, k)
+        scene.camera.location *= job["far"]
+    flat = None if job["form"] else slab(bpy, k)
     # something behind the glass: a light and a dark bar
     bars = []
     for n, y, c in (("Bar", 0.0, 0.7), ("Bar 2", 0.0, 0.03)):
@@ -174,9 +231,12 @@ def inside():
     out = {}
     for idn in job["ids"]:
         mat = sn.make(bpy.data, idn, 1000.0 * scale)
-        ob.data.materials.clear()
-        ob.data.materials.append(mat)
-        clear = sn.BY_ID[idn][3] is sn.glass
+        for o in (ob, flat):
+            if o is not None:
+                o.data.materials.clear()
+                o.data.materials.append(mat)
+                o.hide_render = flat is not None and (o is flat) != (idn in FLAT)
+        clear = sn.BY_ID[idn][3] is sn.glass and not job["form"]
         for b in bars:
             b.hide_render = not clear
         bpy.ops.render.render(write_still=True)
@@ -249,6 +309,7 @@ def main(args):
         return value
     out, size, engine = Path(option("--out", str(ICONS))), int(option("--size", 128)), option("--engine", "CYCLES")
     samples, picture = int(option("--samples", 160)), option("--sheet", None)
+    shape, far = option("--form", ""), float(option("--far", 1))
     mm = "--mm" in args
     ids = [a for a in args if not a.startswith("--")]
     if picture:
@@ -258,7 +319,7 @@ def main(args):
     out.mkdir(parents=True, exist_ok=True)
     exe = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "Blender Foundation" / "Blender 5.2" / "blender.exe"
     with tempfile.TemporaryDirectory(prefix="surfcore_swatches_", ignore_cleanup_errors=True) as tmp:
-        env = dict(os.environ, SWATCHES=json.dumps({"ids": ids, "size": size, "engine": engine, "samples": samples, "tmp": tmp, "mm": mm}),
+        env = dict(os.environ, SWATCHES=json.dumps({"ids": ids, "size": size, "engine": engine, "samples": samples, "tmp": tmp, "mm": mm, "form": shape, "far": far}),
                    BLENDER_USER_CONFIG=os.path.join(tmp, "cfg"), PYTHONUNBUFFERED="1")
         p = subprocess.run([str(exe), "-b", "--factory-startup", "--python", str(Path(__file__).resolve())], env=env, capture_output=True, text=True,
                            encoding="utf-8", errors="replace")

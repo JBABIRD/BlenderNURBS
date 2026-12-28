@@ -2391,6 +2391,22 @@ def _(ic):
     ic.line([(40, 44), (60, 30)], FG, 2.4, dash=(4, 4))
 
 
+@icon("Set Non Proportional View")
+def _(ic):
+    ic.line(bez((4, 40), (16, 10), (22, 10), (32, 30)) + bez((32, 30), (42, 50), (48, 50), (60, 20))[1:], CRV, 3.4)
+    ic.line([(8, 58), (56, 58)], FG, 2.4)
+    ic.line([(8, 54), (8, 62)], FG, 2.4)
+    ic.line([(56, 54), (56, 62)], FG, 2.4)
+    ic.poly([(18, 6), (46, 6), (46, 52), (18, 52)], EVL, 2.6, fill=EVL, alpha=45)
+
+
+@icon("Toggle Non Proportional View")
+def _(ic):
+    ic.line(bez((4, 40), (16, 10), (22, 10), (32, 30)) + bez((32, 30), (42, 50), (48, 50), (60, 20))[1:], CRV, 3.4)
+    ic.line([(4, 56), (60, 56)], DIM, 2.4)
+    ic.line([(4, 56), (60, 50)], EVL, 2.6)
+
+
 @icon("Min/Max Curvature")
 def _(ic):
     c = bez((4, 50), (14, 4), (30, 60), (60, 30))

@@ -632,6 +632,8 @@ ORTHO_ONLY = {"OFFPT": "Concentric Arc"}     # tools Alias refuses in a perspect
 # --------------------------------------------------------------------------- snapping
 
 def _region_point(region, rv3d, co):
+    if view3d_utils.stretched(region) is not None:          # (there the last digits of the doubles are seen)
+        return view3d_utils.location_3d_to_region_2d(region, rv3d, co)
     return view3d_utils.location_3d_to_region_2d(region, rv3d, Vector(co))
 
 
@@ -699,7 +701,7 @@ def _likely_nearest(points, region, rv3d, mouse):
     if len(points) < 50:
         return points
     P = np.array(points, dtype=np.float64)
-    q = P @ (M := np.array(rv3d.perspective_matrix, dtype=np.float64))[:, :3].T + M[:, 3]
+    q = P @ (M := view3d_utils.projection(region, rv3d))[:, :3].T + M[:, 3]
     w = np.where(q[:, 3] > 0.0, q[:, 3], np.nan)
     x, y = (q[:, 0] / w + 1.0) * region.width / 2.0, (q[:, 1] / w + 1.0) * region.height / 2.0
     d = np.hypot(x - mouse[0], y - mouse[1])
@@ -937,6 +939,9 @@ def _nearest_seen(crv, p, n, region, rv3d, m):
 
 
 def _snap(context, region, rv3d, mouse, alt, ctrl, exclude, spacing, lock):
+    if view3d_utils.stretched(region) is not None:     # (Set Non Proportional View: by the exact lines it draws)
+        from .nonprop import snap_to
+        return snap_to(context, region, mouse, alt, ctrl, exclude, spacing, lock)
     m = Vector(mouse)
     if ctrl and not alt:
         best, bd = None, 1e30                          # Alias: the nearest point seen, at any distance

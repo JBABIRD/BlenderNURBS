@@ -145,7 +145,8 @@ def segments_on_screen(region, rv3d, A, B):
     cut off (NaN: nothing left), and at(i, t), the world points at the shares t of the drawn pieces i (perspective shortens
     the far part; an edge of a plane is one segment)."""
     A, B = (np.asarray(x, dtype=np.float64).reshape(-1, 3) for x in (A, B))
-    M = np.array(rv3d.perspective_matrix, dtype=np.float64)
+    from .viewmath import projection
+    M = projection(region, rv3d)
     ha, hb = (np.c_[x, np.ones(len(x))] @ M.T for x in (A, B))
     wa, wb = ha[:, 3], hb[:, 3]
     least = 1e-5 * np.maximum(wa, wb)
@@ -277,7 +278,8 @@ def _near_on_screen(objects, region, rv3d, m, radius):
         mid, half = (lo + hi) / 2, (hi - lo) / 2
         if _boxes:
             _boxes.update(mid=mid, half=half)
-    P = np.array(rv3d.perspective_matrix, dtype=np.float64)
+    from .viewmath import projection
+    P = projection(region, rv3d)
 
     def most(h):                                    # the largest value of the plane h over each box
         return mid @ h[:3] + half @ np.abs(h[:3]) + h[3]

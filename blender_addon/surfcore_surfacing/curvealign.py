@@ -300,7 +300,6 @@ def run(op, context, slave, master, surface=None, edge=""):
     `history` or `live`); the ends chosen at the first run are kept in op.sc_ends for the options window."""
     from . import trimedge
     from .curveedit import _select
-    from .edges import edge_key
     from .surftools import BUILD_KEY, _pick_where, history_plan
     try:
         old = json.loads(slave.get(BUILD_KEY, "{}"))
@@ -324,24 +323,24 @@ def run(op, context, slave, master, surface=None, edge=""):
             M = _world(master) if master is not None else trimedge.curve(surface.name, edge)
             attach = getattr(op, "attach", None)
             if op.sc_ends:
-                se, me = json.loads(op.sc_ends)
-                if attach is not None and not op.properties.is_property_set("attach"):
-                    attach = 1.0 if me == "end" else 0.0
-            elif master is not None:
-                se, me = align_ends(S, M, where)
-                if attach is not None and not op.properties.is_property_set("attach"):
-                    attach = 1.0 if me == "end" else 0.0
-            else:
-                se = near_end(S, where) if where is not None else \
-                    min(("start", "end"), key=lambda e: _off(M, _end_point(S, e)))
-                if not op.properties.is_property_set("attach"):
-                    attach = place_on(M, _pick_where.get(edge_key((surface.name, edge)), _end_point(S, se)))
+                se, me, *at = json.loads(op.sc_ends)
+                if attach is None or not op.properties.is_property_set("attach"):
+                    attach = at[0] if at else 1.0 if me == "end" else 0.0
+            else:                                       # at the master's point nearest to the curve's end, wherever the master was clicked
+                if where is not None:                   # (Alias 2027.1, alias_check/ANSWERS_2027-12-28.md)
+                    se = near_end(S, where)
+                elif master is not None:
+                    se = align_ends(S, M)[0]
+                else:
+                    se = min(("start", "end"), key=lambda e: _off(M, _end_point(S, e)))
+                if attach is None or not op.properties.is_property_set("attach"):
+                    attach = place_on(M, _end_point(S, se))
                 me = direction_on(M, attach, S, se)
-            op.sc_ends = json.dumps([se, me])
-            if attach is not None:
+            op.sc_ends = json.dumps([se, me, attach])
+            if hasattr(op, "attach"):
                 op.attach = attach
             spec.update(slave_end=se, master_end=me)
-            if attach is not None and not (attach >= 1.0 - END if me == "end" else attach <= END):
+            if not (attach >= 1.0 - END if me == "end" else attach <= END):
                 spec["attach"] = attach
         # run again on its own result: from the slave as it was before
         again = old.get("tool") == "ALIGN" and all((old.get(x) or None) == (spec.get(x) or None) for x in ("curves", "surfaces", "slave_end"))

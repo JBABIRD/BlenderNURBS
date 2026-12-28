@@ -59,8 +59,15 @@ def toggle_keep_point(context, ob, mouse, radius_px=12.0):
 def note_pick_point(context, ob, mouse):
     """Remember where on a curve or a surface the pick click was (world point), or forget it. Surfaces:
     Duplicate Curve takes the isoparm through that point (as Alias)."""
-    from . import is_surface
+    from . import is_surface, viewmath
     from .curves import is_sc_curve, pick_curve
+    if viewmath.stretched(context.region) is not None:      # (Set Non Proportional View)
+        from .nonprop import place_on
+        _pick_where.pop(ob.name, None)
+        p = place_on(context, ob.name, mouse)
+        if p is not None:
+            _pick_where[ob.name] = p
+        return
     if is_surface(ob):
         _pick_where.pop(ob.name, None)
         try:
@@ -2019,6 +2026,13 @@ def _compute(spec):
         else:
             crv = curves[0]
         crv, vary = _draft_input(sc, crv, spec, lambda a: a)
+        if spec.get("picked_vector"):           # Draft Vector Picked: the construction vector's present direction while it exists
+            from .curveedit import picked_vector_axis
+            try:
+                spec = {**spec, "pull": [float(x) * spec.get("pull_way", 1.0) for x in picked_vector_axis(spec["picked_vector"])]}
+            except ValueError:
+                pass
+        steep = []
         bound = surface_world(spec["bound"]) if spec.get("bound") else None
         length = spec["length"]
         if bound is not None:                   # To Surface: built long, then cut back to the bounding surface
@@ -2037,6 +2051,13 @@ def _compute(spec):
 
         def one(pull):
             S_ = None
+            if spec.get("refit") and vary is None and off is None and (crv[3] is None or all(abs(float(x) - 1.0) < 1e-12 for x in crv[3])):
+                from .draftrefit import radial_refit
+                from .units import mm_per_unit
+                try:
+                    return radial_refit(sc, crv, pull, spec["angle"], length, spec["side"], 1.0 / mm_per_unit())
+                except ValueError as e:
+                    steep.append(f"without Refit ({e})")
             if spec.get("fit") == "ALIAS":      # drafts made before v0.183.0 keep the old build
                 if ex_alias:
                     mx = ex["span_mode"] != "EXPLICIT"
@@ -2055,7 +2076,7 @@ def _compute(spec):
         S = one(spec["pull"])
         if spec.get("single"):                  # Double Sided + Single Surface: one surface through both sides
             S = _draft_single(S, one([-c for c in spec["pull"]]))
-        note = ""
+        note = "; ".join(dict.fromkeys(steep))
         rational = crv[3] is not None and any(abs(float(x) - 1.0) > 1e-12 for x in crv[3])
         done = ex_alias and spec.get("fit") == "ALIAS" and not rational     # draft_alias made it
         if ex_alias and not done and ex["span_mode"] == "EXPLICIT":   # rational curves: refit to the spans
@@ -2227,27 +2248,33 @@ def _compute(spec):
                                                        rng=spec.get("range"), explicit=spec.get("explicit"), touch=spec.get("touch", False), notes=lnotes, g3=spec.get("g3", False))
         return F, "; ".join(lnotes), None, {spec["surfaces"][0]: uva, spec["surfaces"][1]: uvb}
     if tool == "PROFILEBLEND":
-        from .profileblend import continuity_note, joined_profiles, profile_blend
+        from .profileblend import continuity_note, joined_profiles, off_profiles, profile_blend
         from .trimedge import is_trim, sides as blend_sides
         a, b = ((spec["surfaces"][i], spec["edge_" + x]) for i, x in ((0, "a"), (-1, "b")))
+        profs = joined_profiles(sc, spec, curves)
+
+        def off_note(S):                        # (one span made of several does not go through the profile, as Alias')
+            far = off_profiles(sc, S, profs) if spec.get("one_span") else None
+            return "" if far is None else f", one span across, {far * 1000 * _unit_m():.3g} mm from the profile"
         if spec.get("run_a") or spec.get("run_b"):         # Chain Select: a side of several surfaces joined tangentially
             from .profileblend import run_note
             from .trimedge import side as blend_side
             runs = [[(surface_world(n), e, r) for n, e, r in spec[k]] if spec.get(k) else None for k in ("run_a", "run_b")]
             A, B = ((rn, None) if rn else blend_side(*x) for rn, x in zip(runs, (a, b)))
-            S, su, _dev = profile_blend(sc, *A, *B, joined_profiles(sc, spec, curves), spec.get("ca", "G1"), spec.get("cb", "G1"),
-                                         spec.get("tol", 1e-5), 31 * max(len(rn or ()) for rn in runs), explicit=spec.get("explicit"), rule=spec.get("rule"))
+            S, su, _dev = profile_blend(sc, *A, *B, profs, spec.get("ca", "G1"), spec.get("cb", "G1"),
+                                         spec.get("tol", 1e-5), 31 * max(len(rn or ()) for rn in runs), explicit=spec.get("explicit"), rule=spec.get("rule"),
+                                         single=bool(spec.get("one_span")))
             note = [run_note(sc, [X for X, _e, _r in rn], S, side) if rn else continuity_note(sc, a, b, S, only=side)
                     for rn, side in zip(runs, ("V0", "V1"))]
-            return S, f"{su} span(s) along, " + ", ".join(x for x in note if x)
+            return S, f"{su} span(s) along, " + ", ".join(x for x in note if x) + off_note(S)
         A, B = blend_sides(*a, *b)
         tol, stations = spec.get("tol", 1e-5), 31
         if is_trim(a[1]) or is_trim(b[1]):      # a trim edge may have many spans: closer stations, its tangents followed too
             most = max(len(set(M[2 if e[0] == "V" else 3])) - 1 for M, e in (A, B))
             tol, stations = 0.1 * tol, max(61, 8 * most + 5)
-        S, su, _dev = profile_blend(sc, *A, *B, joined_profiles(sc, spec, curves), spec.get("ca", "G1"), spec.get("cb", "G1"), tol, stations,
-                                     explicit=spec.get("explicit"), rule=spec.get("rule"))
-        return S, f"{su} span(s) along, " + continuity_note(sc, a, b, S)
+        S, su, _dev = profile_blend(sc, *A, *B, profs, spec.get("ca", "G1"), spec.get("cb", "G1"), tol, stations,
+                                     explicit=spec.get("explicit"), rule=spec.get("rule"), single=bool(spec.get("one_span")))
+        return S, f"{su} span(s) along, " + continuity_note(sc, a, b, S) + off_note(S)
     if tool == "BRIDGEFILLET":
         ex = spec.get("explicit") or (5, 5, 24)
         f, ua, uc, r0, r1 = sc.surface_fillet_bridge(surfs[0], surfs[1], surfs[2], *spec["sides"], spec.get("tol", 0.0),
@@ -2315,7 +2342,8 @@ def _compute(spec):
         if any(x in spec for x in ("flow", "range", "explicit", "bezier")):
             from .surfopts import skin_build
             return skin_build(sc, curves, spec)
-        S = sc.surface_skin(curves)
+        from .surfopts import skin_open
+        S = skin_open(sc, curves, spec)
         if spec.get("crown"):
             S = crown_surface(S, spec["crown"], sc=sc, skin=True) if spec.get("rule") == "ALIAS2027" else crown_surface(S, spec["crown"])
         return S, ""
@@ -5561,13 +5589,13 @@ def picked_inputs(context):
 
 
 class SURFCORE_OT_skin(_CurveTool, bpy.types.Operator):
-    """Skin: surfaces through the picked curves, in the order they were picked"""
+    """Skin: two curves clicked one after the other give a surface, the next two another one; several curves picked at once (before the tool or with a box) give one surface through all of them"""
     bl_idname = "surfcore.skin"
     bl_label = "Skin"
 
-    multiple: bpy.props.BoolProperty(name="Multiple surfaces", default=True,
-                                     description="One ruled surface between each pair of neighbouring curves (Alias "
-                                                 "default); off: one smooth surface through all curves")
+    multiple: bpy.props.BoolProperty(name="Multiple surfaces", default=False, options={'SKIP_SAVE'},
+                                     description="More than two curves: one ruled surface between each pair of neighbouring curves (Surfcore's own); "
+                                                 "off: one smooth surface through all of them, as Alias")
     structure: EnumProperty(name="Surface Structure", items=[
         ("OPEN", "Open", "From the first curve to the last (Alias' default)"),
         ("CLOSED", "Closed", "Also from the last curve back to the first (three or more curves)")], default="OPEN")
@@ -5607,15 +5635,16 @@ class SURFCORE_OT_skin(_CurveTool, bpy.types.Operator):
                                          description="A set of tangent (G1) continuous curves is one input: picking one takes the curves "
                                                      "that go on into it; one surface between any two joints (Alias: off)")
     chain_rule: bpy.props.StringProperty(default="ALIAS2027", options={'HIDDEN', 'SKIP_SAVE'})     # ("": one surface along the whole chain, before v0.485)
-    META_KEEP = ("chain_rule",)
+    section_rule: bpy.props.StringProperty(default="ALIAS2027", options={'HIDDEN', 'SKIP_SAVE'})   # ("": through three or more curves as before v0.489)
+    sc_next: bpy.props.BoolProperty(default=False, options={'HIDDEN', 'SKIP_SAVE'})        # waiting for the next two curves
+    META_KEEP = ("chain_rule", "section_rule", "multiple")
     bezier: bpy.props.BoolProperty(name="Bezier surfaces", default=False,
-                                   description="Multiple surfaces: one surface with a single span for every span (Alias: off)")
+                                   description="One surface with a single span for every span (Alias: off)")
 
     def draw(self, context):
         lay = self.layout
         lay.prop(self, "multiple")
-        if self.multiple:
-            lay.prop(self, "bezier")
+        lay.prop(self, "bezier")
         lay.prop(self, "structure")
         lay.prop(self, "chain_select")
         lay.prop(self, "flow_start")
@@ -5630,9 +5659,19 @@ class SURFCORE_OT_skin(_CurveTool, bpy.types.Operator):
                 lay.prop(self, p)
         draw_crown(self, lay)
 
+    def sc_pairs(self):
+        """While the tool waits: does the second click build at once (Alias)? With Multiple surfaces or Closed any number is picked, then Enter."""
+        return not self.multiple and self.structure == "OPEN"
+
+    def _bezier(self):
+        """(Runs before v0.489 took Bezier surfaces only with Multiple surfaces.)"""
+        return self.bezier and bool(self.multiple or self.section_rule)
+
     def _options(self, count):
         """The options beyond curves and crown for the history (none: the spec as before)."""
         ext = {}
+        if count > 2 and not self.multiple and self.section_rule:
+            ext["sections"] = self.section_rule
         if self.explicit_control:
             ext["explicit"] = {"deg_u": self.deg_u, "deg_v": self.deg_v, "spans_v": self.spans_v,
                                **({"spans_u": self.spans_u} if self.explicit_spans else {"max_spans": self.max_spans_u})}
@@ -5666,8 +5705,8 @@ class SURFCORE_OT_skin(_CurveTool, bpy.types.Operator):
             return self.run(context, lambda g: {"tool": "SKIN", "curves": names, "closed": True}, "skin", [curves])
         cr = crown_spec(self)
         ext = {**({"crown": cr} if cr else {}), **self._options(len(curves))}
-        if self.bezier and self.multiple:
-            pairs = list(zip(names, names[1:])) + ([(names[-1], names[0])] if closed else [])
+        if self._bezier():
+            pairs = list(zip(names, names[1:])) + ([(names[-1], names[0])] if closed else []) if self.multiple else [names]
             return self._run_specs(context, [{"tool": "SKIN", "curves": list(p), **ext} for p in pairs], curves[0])
         if not self.multiple or len(curves) < 3:
             if cr and len(curves) > 2:
@@ -5721,7 +5760,7 @@ class SURFCORE_OT_skin(_CurveTool, bpy.types.Operator):
 
     def _run_specs(self, context, specs, ob):
         """One surface per history; with Bezier surfaces one per span."""
-        if self.bezier and self.multiple:
+        if self._bezier() and not any(s.get("closed") for s in specs):
             from . import sc
             out = []
             for s in specs:
@@ -6805,8 +6844,10 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
     picked_vector: bpy.props.StringProperty(name="Picked Vector",
                                             description="Pull direction Picked: the name of a construction vector")
     retain_vector: bpy.props.BoolProperty(name="Retain Vector", default=False, options={'SKIP_SAVE'},
-                                          description="Keep the pull direction as a construction vector at the 3D "
-                                                      "cursor (Alias' Retain Vector)")
+                                          description="Keep the pull direction as a construction vector at the 3D cursor and go on with it: Pull "
+                                                      "direction stands on Picked, the draft follows the vector (Alias' Retain Vector)")
+    sc_retained: bpy.props.StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'})      # (Retain Vector's: made again after the options window's undo)
+    sc_before: bpy.props.StringProperty(default="", options={'HIDDEN'})     # (kept for the next runs: the retained vector and the Pull direction before it)
     angle: FloatProperty(name="Draft angle", default=0.0, min=-89.0, max=89.0)   # Alias default 0
     length: FloatProperty(name="Length", default=0.01, unit='LENGTH')   # Alias default 10 mm
     variable: EnumProperty(name="Variable", default="OFF", items=[
@@ -6843,6 +6884,10 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
     radial: bpy.props.BoolProperty(name="Radial", default=False,
                                    description="The rulings square to the curve; the surface's draft is the angle everywhere, as with 3D Rotation. The same "
                                                "for a curve in a plane normal to the pull (Alias option)")
+    refit: bpy.props.BoolProperty(name="Refit", default=True,
+                                  description="Radial: the lines across run straight on in the surface (degree 2 across) and the surface is refitted along the curve "
+                                              "(Alias option, on as soon as Radial is on). Not with Explicit Control, a crown, To Surface, Single Surface, a variable "
+                                              "angle or length, or Length Mode Projected on an edge")
     length_mode: EnumProperty(name="Length Mode", items=[
         ("DEFAULT", "Default", "The surface is built to Length (Alias' default)"),
         ("PROJECTED", "Projected", "Length is the offset from the curve along the pull direction, from an edge the distance off its surface; with a draft "
@@ -6907,6 +6952,10 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
             if self.to_surface and p in ("length", "length_mode"):
                 continue
             lay.prop(self, p)
+            if p == "radial" and self.radial:
+                row = lay.row()
+                row.enabled = self._can_refit()
+                row.prop(self, "refit")
             if p == "to_surface" and self.to_surface:
                 lay.prop_search(self, "bound", context.scene, "objects")
             if p == "pull" and self.draft_type == "DRAFT":
@@ -6935,6 +6984,38 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
         lay.prop(self, "chain_select")
         draw_crown(self, lay)
 
+    def _can_refit(self):
+        """Radial's Refit is there for one angle and one length (the others were not recorded in Alias)."""
+        return not (self.explicit_control or self.to_surface or self.double_sided and self.single_surface or crown_spec(self)
+                    or self.variable != "OFF" or len(self._manips()) > 1)
+
+    def _retained(self, context, pull=None):
+        """Retain Vector as Alias 2027.1: the direction `pull` left as a construction vector, which is the pull direction from then on (Picked)."""
+        if pull is None and not self.sc_retained and self.sc_before:        # its vector is gone (undone, deleted, another file): as it was before
+            was = json.loads(self.sc_before)
+            if was["vector"] == self.picked_vector and object_named(self.picked_vector) is None:
+                self.pull, self.sc_before = was["pull"], ""
+                return False
+        before = self.pull
+        if pull is not None:
+            self.sc_retained = json.dumps({"dir": [float(x) for x in pull]})
+            self.pull = "PICKED"
+        self.retain_vector = False
+        if self.pull == "PICKED" and self.sc_retained:
+            info = json.loads(self.sc_retained)
+            ob = bpy.data.objects.get(info.get("name", ""))
+            if ob is None or ob.get("sc_construction") != "VECTOR":
+                from .trimtool import construction_vector
+                ob = construction_vector(context, info["dir"])
+                if "at" in info:
+                    ob.matrix_world.translation = info["at"]
+                context.view_layer.update()
+                self.sc_retained = json.dumps({**info, "at": list(ob.matrix_world.translation), "name": ob.name})
+                self.picked_vector = ob.name
+                if before != "PICKED":
+                    self.sc_before = json.dumps({"vector": ob.name, "pull": before})
+        return True
+
     def execute(self, context):
         from .edges import picked
         cs = _input_curves(context)
@@ -6948,6 +7029,8 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
         flip = -1.0 if self.flip else 1.0
         if self.draft_type == "NORMAL":
             return self._normal(context, cs, edges, flip)
+        if self.pull == "PICKED" and not self._retained(context):
+            self.report({'INFO'}, "Draft: the retained vector is gone, Pull direction stands where it stood before it")
         if self.pull == "VIEW":
             from .curveedit import view_axis
             pull = list(view_axis(self, context))
@@ -6967,8 +7050,7 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
         else:
             pull = list(VEC[self.pull])
         if self.retain_vector and self.pull != "PICKED":
-            from .trimtool import construction_vector
-            construction_vector(context, pull)
+            self._retained(context, pull)
 
         way = {}
         if self.chain_select and cs:            # each curve's own draft, all on one side: they meet in the same ruling
@@ -7025,7 +7107,11 @@ class SURFCORE_OT_draft(_CurveTool, bpy.types.Operator):
             sp0 = lambda g: {**sp1(g), "bound": self.bound}
         if self.radial:                         # (no key without it: histories stay as they were)
             sp2 = sp0
-            sp0 = lambda g: {**sp2(g), "radial": True}
+            refit = self.refit and self._can_refit()
+            sp0 = lambda g: {**(q := sp2(g)), "radial": True, **({"refit": True} if refit and "away" not in q else {})}
+        if self.pull == "PICKED":               # the draft follows the vector ("meshes": the inputs that are neither curve nor surface)
+            sp3 = sp0
+            sp0 = lambda g: {**sp3(g), "picked_vector": self.picked_vector, "pull_way": g[-1], "meshes": [self.picked_vector]}
         sp = sp0
         if single:
             sp = lambda g: {**sp0(g), "single": True}

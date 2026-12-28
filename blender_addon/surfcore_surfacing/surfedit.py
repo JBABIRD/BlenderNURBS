@@ -765,7 +765,10 @@ class SURFCORE_OT_project(bpy.types.Operator):
     bl_idname = "surfcore.project"
     bl_label = "Project"
     bl_options = {'REGISTER', 'UNDO'}
-    direction: EnumProperty(name="Direction", items=DIRS, default="VIEW")
+    direction: EnumProperty(name="Direction", items=DIRS + [
+        ("PICKED", "Picked", "Along a construction vector (Picked Vector, or the one picked with the curves); with Create History the projection follows it when "
+                             "it is turned")], default="VIEW")
+    picked_vector: bpy.props.StringProperty(name="Picked Vector", description="Direction Picked: the name of a construction vector")
     create: EnumProperty(name="Create", items=[("COS", "Curves on Surface", "Alias' default"),
                                                ("CURVES", "Curves", "Free curves fitted to the projection")],
                          default="COS")
@@ -789,6 +792,8 @@ class SURFCORE_OT_project(bpy.types.Operator):
     def draw(self, context):
         lay = self.layout
         lay.prop(self, "direction")
+        if self.direction == "PICKED":
+            lay.prop_search(self, "picked_vector", context.scene, "objects")
         lay.prop(self, "create")
         if self.create == "CURVES":
             lay.prop(self, "curve_method")
@@ -816,8 +821,20 @@ class SURFCORE_OT_project(bpy.types.Operator):
             d = tuple(-x for x in view_axis(self, context))
         elif self.direction in "XYZ":
             d = {"X": (1.0, 0, 0), "Y": (0, 1.0, 0), "Z": (0, 0, 1.0)}[self.direction]
+        elif self.direction == "PICKED":
+            from .curveedit import picked_vector_axis
+            mine = [o.name for o in context.selected_objects if o.get("sc_construction") == "VECTOR"]
+            if mine:
+                self.picked_vector = mine[-1]
+            try:
+                d = picked_vector_axis(self.picked_vector)
+            except ValueError as e:
+                self.report({'WARNING'}, f"Project: {e}")
+                return {'CANCELLED'}
         made, far, wide = [], 0.0, []
         one = {"single": {"degree": self.single_degree, "most": self.single_most}} if self.single_span and self.create == "COS" else {}
+        # ("meshes": the inputs that are neither curve nor surface, the depsgraph handler tells of their changes)
+        vec = {"picked_vector": self.picked_vector, "meshes": [self.picked_vector]} if self.direction == "PICKED" else {}
         for c in cs:
             for s in ss:
                 got = project_pieces(world(c), sworld(s), d, self.create, self.curve_method, self.degree, self.spans, self.samples, single_options(one))
@@ -831,7 +848,7 @@ class SURFCORE_OT_project(bpy.types.Operator):
                 if self.history:            # Alias: Create History (on): the pieces follow the curve and the surface
                     write_spec(obs, {"tool": "PROJECT", "curves": [c.name], "surfaces": [s.name], "part": s.name,
                                      "dir": list(d) if d else None, "create": self.create, "curve_method": self.curve_method,
-                                     "degree": self.degree, "spans": self.spans, "samples": self.samples, **one})
+                                     "degree": self.degree, "spans": self.spans, "samples": self.samples, **one, **vec})
                 made += obs
         _select(context, made)
         msg = f"Project: {len(made)} " + ("curve(s) on surface" if self.create == "COS" else "curve(s)")
@@ -969,10 +986,10 @@ def straight(pts, tol):
     return _sc().curve_from_cvs([tuple(map(float, P[0])), tuple(map(float, P[-1]))], 1, "chord")
 
 
-def clip_to_faces(ch, faces):
+def clip_to_faces(ch, faces, cut_start=0.0):
     """The parts of an intersection curve [(point, uv on Sa, uv on Sb), ...] that lie on the trimmed faces, as Alias
     (alias_check/INTERSECT_2027.md). faces: [(1 or 2: which uv, trim loops, domain)]. A curve along a trim edge
-    counts as on the face; a closed curve's start is no cut."""
+    counts as on the face; a closed curve's start is no cut, unless cut_start is given (see whole_pieces)."""
     from .trimregions import inside_loops
     n = len(ch) - 1
     cuts, tests = {0.0, float(n)}, []
@@ -1034,7 +1051,7 @@ def clip_to_faces(ch, faces):
     out = [part(a, b) for a, b in runs]
     closed = np.linalg.norm(np.array(ch[0][0]) - np.array(ch[-1][0])) < 1e-9
     same_uv = all(np.allclose(ch[0][m], ch[-1][m], atol=1e-9) for m in (1, 2))
-    if closed and same_uv and len(runs) > 1 and runs[0][0] == 0.0 and runs[-1][1] == float(n):
+    if closed and same_uv and len(runs) > 1 and runs[0][0] == 0.0 and runs[-1][1] == float(n) and not whole_pieces(out[-1], out[0], cut_start):
         out[0] = out.pop() + out[0][1:]
     return out
 
@@ -1112,7 +1129,69 @@ def seam_parts(Sa, Sb, ch):
     return [p for p in parts if len(p) > 1]
 
 
-def joined(parts, m):
+def alias_start(Sa, Sb, ch):
+    """A closed intersection curve [(point, uv on Sa, uv on Sb), ...] turned to where Alias starts it, as far as that is known
+    (alias_check/INTERSECT_2027.md, "Where a closed curve starts"): Alias runs along the second surface's normal x the first
+    one's, and ends where it leaves the last patch (between the inner knots) of the second surface that it passes. The direction
+    stays Surfcore's here (alias_way turns the curves). A curve that crosses no inner knot of the second surface keeps its start; knots of a direction of degree 1
+    do not count (the one recording with such a surface started elsewhere)."""
+    sc = _sc()
+    dom = [*domain(Sa), *domain(Sb)]
+    lines = [sorted({float(x) for x in kn if lo + 1e-9 * (hi - lo) < x < hi - 1e-9 * (hi - lo)}) if d > 1 else []
+             for d, kn, (lo, hi) in ((Sb[0], Sb[2], dom[2]), (Sb[1], Sb[3], dom[3]))]
+    X = np.array([[*p[1], *p[2]] for p in ch], dtype=np.float64)
+    if not any(lines) or np.abs(X[0] - X[-1]).max() > 1e-9 or np.linalg.norm(np.subtract(ch[0][0], ch[-1][0])) > 1e-9:
+        return ch
+    patch = [tuple(int(np.searchsorted(k, x[2 + i], side="right")) for i, k in enumerate(lines)) for x in X[:-1]]
+    if len(set(patch)) == 1:
+        return ch
+    best = (0.0, 1.0)                               # which way Alias runs, where the surfaces cross at the steepest angle
+    for i in range(0, len(ch) - 1, max(1, len(ch) // 16)):
+        A, B = sc.surface_derivs(Sa, *map(float, X[i][:2]), 1), sc.surface_derivs(Sb, *map(float, X[i][2:]), 1)
+        a, b = (np.cross(D[1][0], D[0][1]) for D in (A, B))
+        c = np.cross(b, a) / max(float(np.linalg.norm(a) * np.linalg.norm(b)), 1e-300)
+        if np.linalg.norm(c) > best[0]:
+            best = (float(np.linalg.norm(c)), float(np.sign(c @ np.subtract(ch[i + 1][0], ch[i][0]))))
+    n, last, step = len(patch), max(patch), 1 if best[1] >= 0 else -1
+    i = next(i for i in range(n) if patch[i] == last and patch[(i + step) % n] != last)
+    j = (i + step) % n
+    hits = [((g - X[i][2 + m]) / (X[j][2 + m] - X[i][2 + m]), 2 + m, g) for m, k in enumerate(lines) for g in k
+            if min(X[i][2 + m], X[j][2 + m]) <= g <= max(X[i][2 + m], X[j][2 + m]) and X[i][2 + m] != X[j][2 + m]]
+    if not hits:
+        return ch
+    t, m, g = min(hits)
+    x, free = X[i] + t * (X[j] - X[i]), [q for q in range(4) if q != m]
+    x[m] = g
+    for _ in range(20):                             # the point of the curve on that knot line
+        A, B = sc.surface_derivs(Sa, float(x[0]), float(x[1]), 1), sc.surface_derivs(Sb, float(x[2]), float(x[3]), 1)
+        J = np.array([A[1][0], A[0][1], -np.array(B[1][0]), -np.array(B[0][1])], dtype=np.float64).T
+        try:
+            dx = np.linalg.solve(J[:, free], np.array(B[0][0], dtype=np.float64) - np.array(A[0][0]))
+        except np.linalg.LinAlgError:
+            return ch
+        x[free] += dx
+        if any(not lo <= v <= hi for v, (lo, hi) in zip(x, dom)):
+            return ch
+        if np.abs(dx).max() < 1e-13 * max(hi - lo for lo, hi in dom):
+            break
+    P = tuple(map(float, sc.surface_eval(Sa, [(float(x[0]), float(x[1]))])[0][0]))
+    size = float(np.linalg.norm(np.subtract(ch[j][0], ch[i][0])))
+    if np.linalg.norm(np.subtract(P, ch[i][0])) > 1.5 * size:
+        return ch
+    at = (P, (float(x[0]), float(x[1])), (float(x[2]), float(x[3])))
+    a, b = (i, j) if step > 0 else (j, i)           # in the order of ch: ... a, the start, b ...
+    ring = [ch[(b + q) % n] for q in range(n)]
+    ring = [p for q, p in enumerate(ring) if q not in (0, n - 1) or np.linalg.norm(np.subtract(p[0], P)) > 1e-6 * size]
+    return [at, *ring, at]
+
+
+def whole_pieces(p, q, cut_start):
+    """Do the last and the first piece of a closed curve that a trim edge cuts stay two, cut at the curve's start (Alias)?
+    cut_start: 0 = no (older histories, the tools that only trim along the curves), else the shortest piece there."""
+    return cut_start > 0.0 and all(float(np.linalg.norm(np.diff([e[0] for e in x], axis=0), axis=1).sum()) >= cut_start for x in (p, q))
+
+
+def joined(parts, m, cut_start=0.0):
     """Intersection pieces put together again where they run on in the (u, v) of surface m (1 or 2)."""
     def meets(p, q):
         return all(np.allclose(p[-1][i], q[0][i], rtol=0.0, atol=1e-9) for i in (0, m))
@@ -1122,27 +1201,36 @@ def joined(parts, m):
             out[-1] = out[-1] + p[1:]
         else:
             out.append(list(p))
-    if len(out) > 1 and meets(out[-1], out[0]):
+    if len(out) > 1 and meets(out[-1], out[0]) and not whole_pieces(out[-1], out[0], cut_start):
         out[0] = out.pop() + out[0][1:]
     return out
 
 
-def intersection_parts(Sa, Sb, ch, steps, tol, faces):
+def intersection_parts(Sa, Sb, ch, steps, tol, faces, cut_start=False):
     """One traced intersection curve made ready for both surfaces: [(points, [(point, uv a, uv b), ...])] for Sa and the
-    same for Sb. faces: the trimmed ones, see clip_to_faces."""
+    same for Sb. faces: the trimmed ones, see clip_to_faces. cut_start (Intersect, Alias): a closed curve that a trim edge
+    cuts is also cut at its start, which is the seam if one of the surfaces is closed there, else alias_start. A curve that passes the seam of the very surface it lies on starts there anyway."""
     ch = ends_on_edges(Sa, Sb, ch, steps)
     parts = seam_parts(Sa, Sb, ch)
     if len(parts) == 1 and parts[0] is ch and not faces:
         one = [([p[0] for p in ch], refine_chain(Sa, Sb, ch, tol))]
         return one, one
+    if faces and cut_start and len(parts) == 1:
+        parts = [alias_start(Sa, Sb, parts[0])]
     parts = [refine_chain(Sa, Sb, p, tol) for p in parts]
+    cut = {1: 0.0, 2: 0.0}
     if faces:
-        parts = [q for p in parts for q in clip_to_faces(p, faces)]
+        if cut_start:
+            for m in cut:                       # (closed in the (u, v) of surface m: no seam of m is passed)
+                w = joined(parts, m)
+                if len(w) == 1 and all(np.allclose(w[0][0][i], w[0][-1][i], rtol=0.0, atol=1e-9) for i in (0, m)):
+                    cut[m] = 100.0 * tol
+        parts = [q for p in parts for q in clip_to_faces(p, faces, max(cut.values()))]
 
     def ready(p):
         step = max(1, len(p) // 400)                # enough points for the 3D curve
         return [q[0] for q in p[:-1:step]] + [p[-1][0]], p
-    return tuple([ready(p) for p in joined(parts, m)] for m in (1, 2))
+    return tuple([ready(p) for p in joined(parts, m, cut[m])] for m in (1, 2))
 
 
 def crossings(Sa, Sb, chains, r):
@@ -1263,12 +1351,33 @@ def drop_covered(parts, tol):
     return [parts[i] for i in sorted(keep)]
 
 
-def intersection_curves(Sa, Sb, steps, tol, faces):
-    """Every intersection curve of two surfaces, ready for both (see intersection_parts): (those on Sa, those on Sb)."""
+ALIAS_WAY = False       # new runs of Intersect take alias_way: off, one of the 22 recorded runs contradicts it (alias_check/INTERSECT_2027.md)
+
+
+def alias_way(Sa, Sb, part):
+    """1, or -1 when the intersection curve [(point, uv on Sa, uv on Sb), ...] runs against Alias' direction: along the second
+    surface's normal x the first one's (alias_check/INTERSECT_2027.md). The longer a stretch and the steeper the surfaces cross there, the more it counts."""
+    sc, total = _sc(), 0.0
+    for i in range(0, len(part) - 1, max(1, len(part) // 24)):
+        p, q = part[i], part[i + 1]
+        n = []
+        for S, m in ((Sa, 1), (Sb, 2)):
+            D = sc.surface_derivs(S, *(0.5 * (float(x) + float(y)) for x, y in zip(p[m], q[m])), 1)
+            c = np.cross(D[1][0], D[0][1])
+            n.append(c / max(float(np.linalg.norm(c)), 1e-300))
+        total += float(np.cross(n[1], n[0]) @ np.subtract(q[0], p[0]))
+    return -1 if total < 0.0 else 1
+
+
+def intersection_curves(Sa, Sb, steps, tol, faces, cut_start=False, alias_dir=False):
+    """Every intersection curve of two surfaces, ready for both (see intersection_parts): (those on Sa, those on Sb).
+    cut_start, alias_dir (the curves run Alias' way): only Intersect itself asks for them, Trim Surface and the shell tools do not."""
     out = ([], [])
     for ch in split_crossings(Sa, Sb, [c for c in _sc().intersect_surfaces(Sa, Sb, steps) if len(c) >= 4]):
-        for m, got in enumerate(intersection_parts(Sa, Sb, ch, steps, 0.1 * tol, faces)):
+        for m, got in enumerate(intersection_parts(Sa, Sb, ch, steps, 0.1 * tol, faces, cut_start)):
             out[m].extend(got)
+    if alias_dir:
+        out = tuple([(pts, p) if alias_way(Sa, Sb, p) > 0 else (pts[::-1], p[::-1]) for pts, p in L] for L in out)
     keep = [drop_covered([p for _pts, p in L], tol) for L in out]
     return tuple([q for q in L if any(q[1] is k for k in K)] for L, K in zip(out, keep))
 
@@ -1299,7 +1408,7 @@ def plane_surface(ob, S):
 
 class SURFCORE_OT_intersect(bpy.types.Operator):
     """Intersect: curves on surface where the picked surfaces cross (on their trimmed faces only), or where surfaces
-    cross a picked construction plane"""
+    cross a picked construction plane. A closed curve cut by a trim edge is also cut at its start; the curves run as in Alias"""
     bl_idname = "surfcore.intersect"
     bl_label = "Intersect"
     bl_options = {'REGISTER', 'UNDO'}
@@ -1321,13 +1430,14 @@ class SURFCORE_OT_intersect(bpy.types.Operator):
             return {'CANCELLED'}
         made = []
         tol = max(float(getattr(context.scene, "surfcore_tol_position", 1e-5)), 1e-9)
-        was = {}                                        # opened again: the trims from when the curves were made
+        was, cut, way = {}, True, ALIAS_WAY                  # opened again: the trims from when the curves were made, and their rules
         if getattr(self, "sc_reopen", ""):
             from .history import family
             for o in family(bpy.data.objects[json.loads(self.sc_reopen)["ob"]]):
                 sp = json.loads(o.get("sc_build", "{}"))
                 if sp.get("tool") == "INTERSECT":
                     was.update(sp["loops"])
+                    cut, way = bool(sp.get("cut_start")), bool(sp.get("alias_dir"))
 
         def loops(o):
             return was[o.name] if o.name in was else current_loops(o) if TRIM_KEY in o else None
@@ -1335,7 +1445,7 @@ class SURFCORE_OT_intersect(bpy.types.Operator):
             for j in range(i + 1, len(ss)):
                 Sa, Sb = sworld(ss[i]), sworld(ss[j])
                 faces = [(m, loops(o), domain(S)) for m, o, S in ((1, ss[i], Sa), (2, ss[j], Sb)) if loops(o)]
-                on_a, on_b = intersection_curves(Sa, Sb, self.steps, tol, faces)
+                on_a, on_b = intersection_curves(Sa, Sb, self.steps, tol, faces, cut, way)
                 obs = ([_make_cos(context, f"{ss[i].name} x {ss[j].name}", pts, [p[1] for p in part], ss[i], line=True)
                         for pts, part in on_a],
                        [_make_cos(context, f"{ss[j].name} x {ss[i].name}", pts, [p[2] for p in part], ss[j], line=True)
@@ -1344,14 +1454,15 @@ class SURFCORE_OT_intersect(bpy.types.Operator):
                     for m, got in ((1, obs[0]), (2, obs[1])):
                         write_spec(got, {"tool": "INTERSECT", "curves": [], "surfaces": [ss[i].name, ss[j].name],
                                          "part": [ss[i].name, ss[j].name, m], "steps": self.steps,
-                                         "loops": {o.name: loops(o) for o in (ss[i], ss[j])}})
+                                         "loops": {o.name: loops(o) for o in (ss[i], ss[j])},
+                                         **({"cut_start": True} if cut else {}), **({"alias_dir": True} if way else {})})
                 made += obs[0] + obs[1]
         for o in ss if planes else []:                  # Alias: "Only creating curves on first surface!" (no history in Surfcore)
             for pl in planes:
                 Sa = sworld(o)
                 Sb = plane_surface(pl, Sa)
                 faces = [(1, current_loops(o), domain(Sa))] if TRIM_KEY in o else []
-                for pts, part in intersection_curves(Sa, Sb, self.steps, tol, faces)[0]:
+                for pts, part in intersection_curves(Sa, Sb, self.steps, tol, faces, True, ALIAS_WAY)[0]:
                     made.append(_make_cos(context, f"{o.name} x {pl.name}", pts, [p[1] for p in part], o, line=True))
         _select(context, made)
         self.report({'INFO'}, f"Intersect: {len(made)} curve(s) on surface")
@@ -1563,6 +1674,28 @@ def _spans(knots, p):
     return max(len(inner) - 1, 1)
 
 
+def _corners_at_point(S, loop):
+    """(the corners of a trim loop as _loop_corners finds them, the certain ones among them): where the loop runs along a side of S that is one
+    point, that stretch is a side of the region (Alias 2027.1, alias_check/points_2027.json) and its two ends are corners, which cannot be seen in space."""
+    from .pointedge import tips_of
+    corners, _ = _loop_corners(S, loop)
+    n, ends, inside = len(loop), set(), set()
+    for e, _p in tips_of(S):
+        c, (lo, hi) = "UV".index(e[0]), domain(S)["UV".index(e[0])]
+        at = lo if e[1] == "0" else hi
+        on = [abs(q[c] - at) <= 1e-7 * (hi - lo) for q in loop]
+        if all(on):
+            continue
+        for i in range(n):
+            if on[i] and not on[i - 1] and on[(i + 1) % n]:             # a stretch starts here (one point alone is a corner like any other)
+                j = i
+                while on[(j + 1) % n]:
+                    j += 1
+                ends |= {i, j % n}
+                inside |= {x % n for x in range(i - 2, j + 3)}
+    return sorted(ends | {i for i in corners if i not in inside}), ends
+
+
 def _region_sides(S, loop):
     """The four sides of a trim loop as (u, v) polylines B, T (along U), Lf, R (along V), all in the direction of
     growing u / v; None when the loop has not four corners."""
@@ -1571,13 +1704,13 @@ def _region_sides(S, loop):
             if np.abs((np.array(p) - np.array(q)) / size).max() > 1e-7]
     if len(loop) < 4:
         return None
-    corners, _ = _loop_corners(S, loop)
+    corners, fixed = _corners_at_point(S, loop)
     if len(corners) != 4:                       # sides of only a few points (a quad of 4): again with more on the long
         # stretches; a finely drawn curve stays as it is
         far = [np.linalg.norm((np.array(q) - np.array(p)) / size) for p, q in zip(loop, loop[1:] + loop[:1])]
         loop = [tuple(np.array(p) + (np.array(q) - np.array(p)) * t / m)
                 for p, q, f in zip(loop, loop[1:] + loop[:1], far) for m in [4 if f > 0.1 * max(far) else 1] for t in range(m)]
-        corners, _ = _loop_corners(S, loop)
+        corners, fixed = _corners_at_point(S, loop)
     if len(corners) != 4:
         return None
     n = len(loop)
@@ -1587,7 +1720,7 @@ def _region_sides(S, loop):
         a, b = X[i % n] - X[(i - 1) % n], X[(i + 1) % n] - X[i % n]
         la, lb = np.linalg.norm(a), np.linalg.norm(b)
         return float(np.dot(a, b) / (la * lb)) if la > 0 and lb > 0 else 1.0
-    corners = sorted(min((i, i - 1, i + 1, i - 2, i + 2), key=bend) % n for i in corners)
+    corners = sorted(i if i in fixed else min((i, i - 1, i + 1, i - 2, i + 2), key=bend) % n for i in corners)
     if len(set(corners)) != 4:
         return None
     q = [np.array([loop[(i + x) % n] for x in range(((j - i) % n) + 1)], dtype=float)
@@ -1826,12 +1959,13 @@ def rebuild_surface_on(S, direction, du1, ku1, dv1, kv1):
     knots, control points fitted). V: every line along v with free ends, the two edge lines (u min / max) get
     their corner CVs back. U: the two edge lines (v min / max) with their ends fixed at the original corners,
     the inner lines with free ends. U and V: v first, then u. direction: 'UV', 'U' or 'V'; the other direction
-    keeps its degree and knots. Non-rational surfaces (rational ones: the sampled fit of the Rust core)."""
+    keeps its degree and knots. A side that is one point stays one: its row is set to the point after the fit
+    (Alias 2027.1, alias_check/points_2027.json). Non-rational surfaces (rational ones: the sampled fit of the Rust core)."""
     du, dv, ku, kv, nu, nv, pts, w = S
     if w is not None and any(abs(float(x) - 1.0) > 1e-12 for x in w):
         su = len(set(ku1)) - 1 if direction != "V" else len(set(ku)) - 1
         sv = len(set(kv1)) - 1 if direction != "U" else len(set(kv)) - 1
-        return _sc().surface_rebuild(S, du1 if direction != "V" else du, dv1 if direction != "U" else dv, su, sv)
+        return keep_points(S, _sc().surface_rebuild(S, du1 if direction != "V" else du, dv1 if direction != "U" else dv, su, sv))
     C = np.asarray(pts, dtype=np.float64).reshape(nu, nv, 3)
     G = C
     if direction in ("UV", "V"):
@@ -1854,8 +1988,21 @@ def rebuild_surface_on(S, direction, du1, ku1, dv1, kv1):
     nu1, nv1 = G.shape[0], G.shape[1]
     du_, ku_ = (du1, list(ku1)) if direction != "V" else (du, list(ku))
     dv_, kv_ = (dv1, list(kv1)) if direction != "U" else (dv, list(kv))
-    return (du_, dv_, [float(x) for x in ku_], [float(x) for x in kv_], nu1, nv1,
-            [tuple(map(float, p)) for p in G.reshape(-1, 3)], None)
+    return keep_points(S, (du_, dv_, [float(x) for x in ku_], [float(x) for x in kv_], nu1, nv1,
+            [tuple(map(float, p)) for p in G.reshape(-1, 3)], None))
+
+
+def keep_points(S, R):
+    """R, a surface fitted to S side for side: the sides of S that are one point are that point in R too."""
+    from .pointedge import tips_of
+    tips = tips_of(S)
+    if not tips:
+        return R
+    P = np.array(R[6], dtype=np.float64).reshape(R[4], R[5], 3)
+    for e, p in tips:
+        i = 0 if e[1] == "0" else -1
+        P[(i, slice(None)) if e[0] == "U" else (slice(None), i)] = p
+    return (*R[:6], [tuple(map(float, q)) for q in P.reshape(-1, 3)], R[7])
 
 
 def clamped_surface(S):
@@ -2224,7 +2371,7 @@ class SURFCORE_OT_surface_rebuild(_SEdit, bpy.types.Operator):
                 continue
             notes.append(f"{o.name}: degree {r[0]} x {r[1]}, spans {len(set(r[2])) - 1} x {len(set(r[3])) - 1} "
                          f"(was {len(set(S[2])) - 1} x {len(set(S[3])) - 1})")
-            gaps = opened(S, r)                         # (Alias' rule holds the corners only)
+            gaps = opened(S, r)                         # (Non-rational's fit; the others keep a point, as Alias)
             if gaps:
                 notes[-1] += ", the point it ended in is open now: " + ", ".join(f"{e} {d * mm_per_unit():.3g} mm" for e, d in gaps)
                 level = 'WARNING'
@@ -2957,14 +3104,29 @@ def clicked_sides(ob, S, near=0.03):
     return tuple(e for e, d in (("U0", a), ("U1", 1.0 - a), ("V0", b), ("V1", 1.0 - b)) if d <= near) or None
 
 
-def attach_surfaces(A, B, mode="BLEND", position=0.1, bias=0.5, insert_spans=False, sides=None):
+def clicked_ends(S, edge, at):
+    """How far along an edge of a surface (from its start, 0 to 1 by length) the click `at` lies; None: the edge is closed or a point,
+    it has no two ends."""
+    from .curveedit import isoparm_curve, length_fraction
+    (u0, u1), (v0, v1) = domain(S)
+    c = isoparm_curve(S, edge[0], {"U0": u0, "U1": u1, "V0": v0, "V1": v1}[edge])
+    P = np.asarray(c[2], dtype=np.float64)
+    if np.linalg.norm(P[-1] - P[0]) <= 1e-6 * np.linalg.norm(np.diff(P, axis=0), axis=1).sum():
+        return None
+    return length_fraction(c, at)
+
+
+def attach_surfaces(A, B, mode="BLEND", position=0.1, bias=0.5, insert_spans=False, sides=None, clicks=None):
     """Alias' Object Edit > Attach for two surfaces (alias_check/ATTACH_2027.md): the closest pair of edges is
     joined (sides: for each surface the edges it may be joined at, None = all four); every CV row across the joint is attached as Attach for curves does (Blend: the two CV rows next to the
     joint on each side become one row between the edges, a simple knot; Connect: a straight span).
     Different degrees or knots along the edge (Alias 2027.1): the lower degree is raised exactly (its inner knots gain as many
     copies as the degree), the knots along the edge run over as many units as the first surface has spans there and each
     surface takes the other's. Across, each surface's knots run over as many units as it has
-    spans (Insert Spans counted)."""
+    spans (Insert Spans counted).
+    clicks: where the two surfaces were picked. The ends of the two edges nearer to the picks meet, also when that twists the
+    joint (Alias, user decision 2026-12-28); a pick in the very middle counts to the start of the first edge and to the end of
+    the second (Alias' recording with both in the middle came turned round). Without them the closer corners meet."""
     from .curveedit import _is_periodic, attach_curves
     ga, gb = _grid(A), _grid(B)
     pairs, tips = [], None                          # tips: the closest two sides that are closed to a point
@@ -2994,6 +3156,10 @@ def attach_surfaces(A, B, mode="BLEND", position=0.1, bias=0.5, insert_spans=Fal
         if best[0] > 0.1 * float(np.linalg.norm(x[-1] - x[0])):
             best = tips
     _, ea, eb, flip = best
+    if clicks and all(c is not None for c in clicks):
+        fa, fb = clicked_ends(A, ea, clicks[0]), clicked_ends(B, eb, clicks[1])
+        if fa is not None and fb is not None:
+            flip = (fa > 0.5 + 1e-6) != (fb >= 0.5 - 1e-6)
     if ea[0] == "V":
         ga = _g_transpose(ga)
     if ea[1] == "0":
@@ -3041,7 +3207,8 @@ def attach_surfaces(A, B, mode="BLEND", position=0.1, bias=0.5, insert_spans=Fal
 
 class SURFCORE_OT_surface_attach(_SEdit, bpy.types.Operator):
     """Attach: two surfaces into one across the edges they were clicked on, else their closest edges, as Alias' Object Edit >
-    Attach (Blend: a C2 joint, the edge rows blended; Connect: a straight span between the edges)"""
+    Attach (Blend: a C2 joint, the edge rows blended; Connect: a straight span between the edges). The ends of the edges nearer
+    to the clicks meet"""
     bl_idname = "surfcore.surface_attach"
     bl_label = "Attach"
     mode: EnumProperty(name="Type", items=[("BLEND", "Blend", "One C2 joint: the edge CV rows blended (Alias' default)"),
@@ -3067,6 +3234,7 @@ class SURFCORE_OT_surface_attach(_SEdit, bpy.types.Operator):
 
     def execute(self, context):
         from . import display_child
+        from .surftools import _pick_where
         ss = picked_surfaces(context)
         if len(ss) != 2:
             self.report({'INFO'}, "Pick two surfaces")
@@ -3074,7 +3242,7 @@ class SURFCORE_OT_surface_attach(_SEdit, bpy.types.Operator):
         try:
             pair = [sworld(o) for o in ss]
             s = attach_surfaces(*pair, self.mode, self.position, self.blend_bias, self.insert_spans,
-                                [clicked_sides(o, S) for o, S in zip(ss, pair)])
+                                [clicked_sides(o, S) for o, S in zip(ss, pair)], [_pick_where.get(o.name) for o in ss])
         except ValueError as e:
             self.report({'WARNING'}, str(e))
             return {'CANCELLED'}
@@ -5421,12 +5589,13 @@ class SURFCORE_OT_geometry_mapping(bpy.types.Operator):
                 from .surftools import BUILD_KEY
                 ob[BUILD_KEY] = json.dumps(dict(opts, tool="GEOMAP", curves=[o.name], surfaces=[ss[0].name]))
             made.append(ob)
-        _select(context, made)
+        if made:
+            _select(context, made)
         msg = f"Geometry Mapping: {len(made)} curve(s) on {ss[0].name}"
         if outside:
             msg += f"; outside the map range (not mapped): {', '.join(outside)}"
         self.report({'INFO'} if made else {'WARNING'}, msg)
-        return {'FINISHED'} if made else {'CANCELLED'}
+        return {'FINISHED'} if made or not getattr(self, "sc_reopen", "") else {'CANCELLED'}      # (the options stay, for another map range)
 
 
 class SURFCORE_OT_set_local_axes(bpy.types.Operator):

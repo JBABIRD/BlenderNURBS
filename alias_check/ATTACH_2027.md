@@ -57,8 +57,8 @@ edge rows (row 4: (96.6667, y, z3 + (zB0 - z3) / 3)), A and B unchanged. Surfcor
 gives the same CVs and knots (smoke test).
 
 Picked at v = 0.5 on both edges (the middle) Alias reversed B in v and the connecting span twisted (rows 4 / 5 from
-A's (90, 0) to B's (110, 90)): the pick points decide the orientation and the middle is ambiguous. Surfcore orients by
-the edges' corners (the untwisted result).
+A's (90, 0) to B's (110, 90)): the pick points decide the orientation and the middle is ambiguous. Surfcore oriented by
+the edges' corners (the untwisted result) until v0.488.0; since 2026-12-28 by the clicks, see "The clicks decide" below.
 
 ## Alias 2027.1, 2026-12-26: other degrees, weights, picks, surfaces
 
@@ -86,8 +86,15 @@ Units mm. Built in `curveedit.py` (`attach_curves`) and `surfedit.py` (`attach_s
 - Type Connect with uneven knots on both sides: the shape of both surfaces kept, the span between as long in the parameter as the mean of
   the two end spans: Surfcore was equal already.
 - Six results within 0.000001 mm. A seventh (picks at 0.4 along both edges, which run at a right angle to each other): Alias turns the second surface so
-  that the ends nearer to the picks meet; Surfcore turns it so that the closer corners meet (as before; see "Picked at v = 0.5").
+  that the ends nearer to the picks meet; Surfcore turned it so that the closer corners meet until v0.488.0 (now as Alias: seven of seven).
 - Curves, Chain Select: no second pick is asked for when the chain has two or more curves; the run goes the way the picked curve runs, its curves are attached
   one after the other from its start (so a curve of higher degree later in the run raises what is there), and the result has the name
   of the run's FIRST curve (before: of the picked one). A curve without a chain waits for a second pick as usual. With surfaces Chain
   Select changes nothing. 1500 random pairs: nothing refused that was attached before, Connect keeps both shapes within 1e-12 mm.
+
+## The clicks decide (built 2026-12-28, user decision)
+
+Attach of two surfaces with a click on each: the ends of the two edges nearer to the clicks are joined, also when that twists the surface. A click in the middle
+counts to the start of the first edge and to the end of the second one, so two clicks in the middle (0.5 / 0.5) turn the second surface round, as in the recording
+above. Without clicks (scripts, a box) and on closed or point edges the closer corners meet, as before. Attach has no history: older results are not touched.
+Not recorded, Surfcore's reading: a click further inside a surface (it keeps the closest edges) decides the orientation by its place along that edge, too.

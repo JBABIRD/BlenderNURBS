@@ -62,6 +62,7 @@ from . import mmalias
 from . import mmedit
 from . import extendfree
 from . import navigate
+from . import nonprop
 from . import zebra as zebra_shade
 from . import accelsurf, angdev, ballcorner, bendman, blendedit, cornerblend, cos, curvealign, curveedit, diagnose, edges, editpoints, evaluate, fflange, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, refmove, shellbool, sketch, srfsubdiv, stitchseam, subdalign, subdsettle, subdsurf, filletradius, profileman, varoffman, twistman, latticerig, transformerrig, rigmask, conformrig, surfedit, symfillet, transformcv, trimtool, tuboffset, units
 from . import fdesign, featuremod, featman, gextrap, objoffset, trimedge, objeditor, objeditman
@@ -2556,8 +2557,8 @@ class SURFCORE_OT_align(bpy.types.Operator):
                        description="Re-apply Align whenever the master (or a surface slave) changes")
     curve_type: EnumProperty(name="Alignment Type", items=curvealign.TYPES, default="UV")
     attach: FloatProperty(name="Attach Point", default=1.0, min=0.0, max=1.0, precision=4, options={'SKIP_SAVE'},
-                          description="Where the curve meets the master: 0 its start, 1 its end (a curve is met at the nearer end, an edge "
-                                      "where it was clicked)")
+                          description="Where the curve meets the master: 0 its start, 1 its end; at first its point nearest to "
+                                      "the curve's end, as in Alias")
     sc_ends: bpy.props.StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'})
     sc_master: bpy.props.StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'})       # what a curve was aligned to
     META_KEEP = ("attach",)
@@ -2927,6 +2928,13 @@ class SURFCORE_AP_prefs(bpy.types.AddonPreferences):
                ("TUMBLE_ZOOM", "Tumble/Zoom", "Alias' Mouse Button Mapping Tumble/Zoom: Shift+Alt+left turns about "
                 "world Z (the up axis stays up), Shift+Alt+right dollies both ways")],
         description="Mouse Button Mapping (Alias' Preferences > Navigation): what Shift+Alt+left and +right do")
+    constrain_tumble: bpy.props.BoolProperty(
+        name="Allow Axis Constrained Tumble", default=True,
+        description="A Shift+Alt+left drag that begins level or upright turns the view about that one axis until the mouse goes clearly aside (Alias' "
+                    "Preferences > Navigation > Constrained Tumble)")
+    tumble_sensitivity: bpy.props.IntProperty(
+        name="Constraint Sensitivity", default=3, min=1, max=10,
+        description="Larger: the tumble is constrained to an axis more easily, and leaves it less easily (Alias' default 3)")
     dolly: bpy.props.EnumProperty(
         name="Dolly and Track", default="ALIAS",
         items=[("ALIAS", "Alias", "As Alias: equal steps however near the model is, by the distance at the last Look At (dolly: 0.4 % of "
@@ -2945,6 +2953,22 @@ class SURFCORE_AP_prefs(bpy.types.AddonPreferences):
     dolly_to_point: bpy.props.BoolProperty(name="Dolly to Point", default=True, description="The dolly goes to the point of interest")
     dolly_to_mouse: bpy.props.BoolProperty(name="Dolly to Mouse", default=False, description="The dolly goes to where the mouse is, else to the "
                                            "middle of the view; Dolly to Point goes first when the point is there")
+    nonp_scaling_box: bpy.props.BoolProperty(
+        name="Non Proportional Scaling Box", default=True,
+        description="Set Non Proportional View (Alias' Preferences > Miscellaneous; off there): draw a box that then fills the view, each side "
+                    "by its own scale. Off: a drag changes the two scales (left button both, middle horizontal, right vertical)")
+    sens_move: bpy.props.FloatProperty(
+        name="Move Sensitivity", default=1.0, min=0.1, soft_max=100.0, max=10000.0, precision=1,
+        description="Mouse Sensitivity of Move: 1 = what is moved keeps up with the mouse, 10 = a tenth of it (Alias' presets in Transform CV: 1, 5, 10, 50), below 1 = faster. "
+                    "Shift held during the drag: ten times finer")
+    sens_rotate: bpy.props.FloatProperty(
+        name="Rotate Sensitivity", default=1.0, min=0.1, soft_max=100.0, max=10000.0, precision=1,
+        description="Mouse Sensitivity of Rotate: 1 = 0.1 degree per pixel, 10 = a tenth of it (Alias' presets in Transform CV: 1, 5, 10, 50), below 1 = faster. "
+                    "Shift held during the drag: ten times finer")
+    sens_scale: bpy.props.FloatProperty(
+        name="Scale Sensitivity", default=1.0, min=0.1, soft_max=100.0, max=10000.0, precision=1,
+        description="Mouse Sensitivity of Scale and Non-p Scale: 1 = Alias' rate, 10 = a tenth of it (Alias' presets in Transform CV: 1, 5, 10, 50), below 1 = faster. "
+                    "Shift held during the drag: ten times finer")
     palette_columns: bpy.props.IntProperty(
         name="Palette columns", default=2, min=1, max=4,
         description="Tool buttons per row in the Surfacing palette (1 shows the full names)")
@@ -2958,11 +2982,17 @@ class SURFCORE_AP_prefs(bpy.types.AddonPreferences):
         self.layout.prop(self, "float_options")
         self.layout.prop(self, "palette_columns")
         self.layout.prop(self, "navigate")
+        self.layout.prop(self, "constrain_tumble")
+        if self.constrain_tumble:
+            self.layout.prop(self, "tumble_sensitivity")
         self.layout.prop(self, "dolly")
         self.layout.prop(self, "poi_mode")
         self.layout.prop(self, "poi_jack")
         self.layout.prop(self, "dolly_to_point")
         self.layout.prop(self, "dolly_to_mouse")
+        self.layout.prop(self, "nonp_scaling_box")
+        for name in ("sens_move", "sens_rotate", "sens_scale"):
+            self.layout.prop(self, name)
         self.layout.operator("surfcore.mm_reload")
         mmedit.draw_editor(self.layout, context)
 
@@ -3105,6 +3135,7 @@ def register():
     floatopts.register()
     prompts.register()
     navigate.register()
+    nonprop.register()
     mmenus.register()
     prompts.hook_tools()                    # choosing a tool ends the running one (Alias); after all registrations
     bpy.types.VIEW3D_MT_surface_add.append(menu_add)
@@ -3144,6 +3175,7 @@ def unregister():
             hl.remove(h)
     bpy.types.VIEW3D_MT_surface_add.remove(menu_add)
     mmenus.unregister()
+    nonprop.unregister()
     navigate.unregister()
     prompts.unregister()
     floatopts.unregister()

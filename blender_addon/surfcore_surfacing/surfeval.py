@@ -600,7 +600,8 @@ class _Evaluate:
             return {'CANCELLED'}
         if not made:
             self.report({'INFO'}, f"{self.bl_label}: no line on the picked surface(s)")
-            return {'CANCELLED'}
+            # as Alias 2027.1 the options stay, another value looks at the same surfaces again (opened again: the curves stay as they are)
+            return {'CANCELLED'} if getattr(self, "sc_reopen", "") else {'FINISHED'}
         _select(context, made)
         self.report({'INFO'}, f"{self.bl_label}: {len(made)} " + ("visual curve(s)" if spec.get("visual") else "curve(s) on surface") + (f"; none on {', '.join(none)}" if none else ""))
         return {'FINISHED'}

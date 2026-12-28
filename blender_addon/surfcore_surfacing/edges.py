@@ -124,6 +124,9 @@ def edge_at(context, mouse, isoparms=False, edges=True, trims=False):
     trims: of the edges only those of trimmed surfaces."""
     from . import is_surface, sc, surface_tuple, trimedge
     region, rv3d = context.region, context.region_data
+    if view3d_utils.stretched(region) is not None:
+        from .nonprop import edge_under
+        return edge_under(context, mouse, PICK_RADIUS_PX, trims) if edges else None
     m = Vector(mouse)
     best, best_d = None, PICK_RADIUS_PX
     for ob in context.visible_objects:
@@ -152,12 +155,107 @@ def edge_at(context, mouse, isoparms=False, edges=True, trims=False):
     return best
 
 
+def _touches(line, box):
+    """Whether a polyline in the view (points, None where one lies behind the viewer) runs into the box (x0, y0, x1, y1)."""
+    x0, y0, x1, y1 = box
+    for a, b in zip(line, line[1:]):
+        if a is None or b is None:
+            continue
+        lo, hi = 0.0, 1.0
+        for p, d, m, n in ((a[0], b[0] - a[0], x0, x1), (a[1], b[1] - a[1], y0, y1)):
+            if abs(d) < 1e-9:
+                if not m <= p <= n:
+                    lo = 2.0
+                continue
+            s, t = sorted(((m - p) / d, (n - p) / d))
+            lo, hi = max(lo, s), min(hi, t)
+        if lo <= hi:
+            return True
+    return False
+
+
+def edges_in_box(context, x0, y0, x1, y1):
+    """[(surface name, edge)]: the edges of surfaces and of their trims that run into a box in the view, seen or not. As in Alias 2027.1 they
+    need not lie inside it (alias_check/ANSWERS_2027-12-28.md)."""
+    from . import is_surface, sc, surface_tuple, trimedge
+    from .pointedge import tips_of
+    region, rv3d = context.region, context.region_data
+    box = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
+    out = []
+    for ob in context.visible_objects:
+        if not is_surface(ob):
+            continue
+        S = surface_tuple(ob, world=True)
+        cut, points = trimedge.stretches(ob, S), [e for e, _p in tips_of(S)]
+        for e, line in ([(e, sc.surface_eval(S, trimedge.polyline(uv, 65))[0]) for e, uv in cut] if cut else [(e, edge_points(S, e, 65)) for e in EDGES]):
+            if e not in points and _touches([view3d_utils.location_3d_to_region_2d(region, rv3d, Vector(p)) for p in line], box):
+                out.append((ob.name, e))
+    return out
+
+
+class SURFCORE_OT_edge_box(bpy.types.Operator):
+    """A box drag that picks the surface edges and trim edges it touches"""
+    bl_idname = "surfcore.edge_box"
+    bl_label = "Pick Edges with a Box"
+    bl_options = {'INTERNAL'}
+    remove: bpy.props.BoolProperty(options={'SKIP_SAVE'})
+
+    def invoke(self, context, event):
+        self.region = context.region
+        self.start = (event.mouse_prev_press_x - self.region.x, event.mouse_prev_press_y - self.region.y)
+        self.now = (event.mouse_x - self.region.x, event.mouse_y - self.region.y)
+        self.handle = bpy.types.SpaceView3D.draw_handler_add(self._draw, (), 'WINDOW', 'POST_PIXEL')
+        context.window_manager.modal_handler_add(self)
+        return {'RUNNING_MODAL'}
+
+    def _draw(self):
+        if bpy.context.region != self.region:
+            return
+        (x0, y0), (x1, y1) = self.start, self.now
+        shader = gpu.shader.from_builtin('UNIFORM_COLOR')
+        shader.uniform_float("color", (1.0, 1.0, 1.0, 0.8))
+        batch_for_shader(shader, 'LINE_LOOP', {"pos": [(x0, y0, 0), (x1, y0, 0), (x1, y1, 0), (x0, y1, 0)]}).draw(shader)
+
+    def modal(self, context, event):
+        self.now = (event.mouse_x - self.region.x, event.mouse_y - self.region.y)
+        self.region.tag_redraw()
+        done = event.type == 'LEFTMOUSE' and event.value == 'RELEASE'
+        if not done and event.type not in {'ESC', 'RIGHTMOUSE'}:
+            return {'RUNNING_MODAL'}
+        self.cancel(context)
+        if not done:
+            return {'CANCELLED'}
+        with context.temp_override(region=self.region):
+            got = edges_in_box(bpy.context, *self.start, *self.now)
+        cur = picked(context.scene)
+        if self.remove:
+            set_picked(context.scene, [e for e in cur if e not in got])
+        else:
+            from .surftools import NEW, _pick_order, note_keys
+            now = _pick_order[_pick_order.index(NEW) + 1 if NEW in _pick_order else 0:]
+            set_picked(context.scene, cur + [e for e in got if e not in cur])
+            note_keys([edge_key(e) for e in got if e in cur and edge_key(e) not in now])     # (left from an earlier tool: picked again)
+        return {'FINISHED'}
+
+    def cancel(self, context):
+        if self.handle is not None:
+            bpy.types.SpaceView3D.draw_handler_remove(self.handle, 'WINDOW')
+            self.handle = None
+
+
 def note_place(context, e, mouse):
     """Remember where on the edge the click was (surftools._pick_where, key edge_key): Align's Attach Point."""
     if e is None:
         return
     from .surftools import _pick_where
     from .trimedge import points
+    if view3d_utils.stretched(context.region) is not None:
+        from .nonprop import place_on
+        near = place_on(context, e[0], mouse, e[1])
+        _pick_where.pop(edge_key(e), None)
+        if near is not None:
+            _pick_where[edge_key(e)] = near
+        return
     P = points(e[0], e[1], 257)
     s = [view3d_utils.location_3d_to_region_2d(context.region, context.region_data, Vector(p)) for p in P]
     best, near, m = PICK_RADIUS_PX * 2.0, None, Vector(mouse)
@@ -243,6 +341,7 @@ def _draw():
 
 def register():
     global _handle
+    bpy.utils.register_class(SURFCORE_OT_edge_box)
     _handle = bpy.types.SpaceView3D.draw_handler_add(_draw, (), 'WINDOW', 'POST_VIEW')
 
 
@@ -251,3 +350,4 @@ def unregister():
     if _handle is not None:
         bpy.types.SpaceView3D.draw_handler_remove(_handle, 'WINDOW')
         _handle = None
+    bpy.utils.unregister_class(SURFCORE_OT_edge_box)

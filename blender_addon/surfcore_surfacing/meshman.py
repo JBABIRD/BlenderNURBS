@@ -655,9 +655,10 @@ def step(context, kind, value, mouse, region, rv3d, shift=False, ctrl=False, alt
     _state.update(sel=key, typed="", note="")
     if key is None:
         return 'PASS'
-    if key[0] in ("REST", "FIT"):              # Fit Curve: the rest of the target, another fit of it
+    if key[0] in ("REST", "FIT", "CURVE", "EMPTY"):      # Fit Curve: the rest of the target, another fit, another curve, nothing
         _state["sel"] = None
-        model.go(key)
+        if key[0] != "EMPTY":
+            model.go(key)
         return 'USED'
     if hasattr(model, "click") and model.click(key):
         _state["sel"] = None

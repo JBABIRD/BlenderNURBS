@@ -59,6 +59,8 @@ def alias_table():
         "HideUnselected": _cmd("Hide Unselected", "surfcore.visibility", action="HIDE_UNSELECTED"),
         "ToggleVisibility": _cmd("Toggle Visibility", "surfcore.visibility", action="SWAP"),
         "LookAt": _cmd("Look At", "surfcore.look_at"),
+        "SetNonProportional": _cmd("Set Non Proportional View", "surfcore.set_nonproportional"),
+        "TglNonProportional": _cmd("Toggle Non Proportional View", "surfcore.toggle_nonproportional"),
         "DelConstrHistory": _cmd("Delete History", "surfcore.delete_construction_history"),
         "Group": _cmd("Group", "surfcore.group"),
         "Ungroup": _cmd("Ungroup", "surfcore.ungroup"),

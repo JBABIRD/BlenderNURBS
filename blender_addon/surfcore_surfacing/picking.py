@@ -457,6 +457,9 @@ def construction_lines(ob):
 def pick_object_at(context, mouse, mode):
     """Closest pickable object under the mouse, or None."""
     region, rv3d = context.region, context.region_data
+    if view3d_utils.stretched(region) is not None:      # (Set Non Proportional View: what it draws under the mouse)
+        from .nonprop import object_under
+        return object_under(context, mouse, mode, PICK_RADIUS_PX)
     depsgraph = context.evaluated_depsgraph_get()
     origin = view3d_utils.region_2d_to_origin_3d(region, rv3d, mouse)
     direction = view3d_utils.region_2d_to_vector_3d(region, rv3d, mouse)
@@ -790,7 +793,7 @@ def cvs_in_box(region, rv3d, objects, box):
     x0, y0, x1, y1 = box
     x0, x1 = sorted((x0, x1))
     y0, y1 = sorted((y0, y1))
-    M = np.array(rv3d.perspective_matrix, dtype=np.float64)
+    M = view3d_utils.projection(region, rv3d)
     out = {}
     for ob in objects:
         bm = bmesh.from_edit_mesh(ob.data)
@@ -921,6 +924,9 @@ class SURFCORE_OT_pick_click(bpy.types.Operator):
             if context.mode != 'EDIT_MESH' and context.mode != 'EDIT_CURVE':
                 self.report({'INFO'}, NO_CONTROLS)
                 return {'CANCELLED'}
+            if view3d_utils.stretched(context.region) is not None:
+                from .nonprop import pick_cv
+                return pick_cv(context, mouse, self.how)
             kw = {"REPLACE": dict(deselect_all=True), "TOGGLE": dict(toggle=True), "ADD": dict(extend=True),
                   "REMOVE": dict(deselect=True)}[self.how]
             return bpy.ops.view3d.select('INVOKE_DEFAULT', location=mouse, **kw)
@@ -2110,6 +2116,38 @@ def drag_way(d):
     return float(d[0] if abs(d[0]) >= abs(d[1]) else d[1])
 
 
+SENSITIVITY = {"MOVE": "sens_move", "ROTATE": "sens_rotate", "SCALE": "sens_scale", "SCALE_NP": "sens_scale"}      # the add-on's preferences
+FINE = 10.0                                # Shift held during a drag: this much finer
+
+
+def sensitivity(kind):
+    """Mouse Sensitivity of Move, Rotate or Scale (user request 2026-12-28; counted as Alias' in Transform CV): n = 1 / n of the mouse's way."""
+    try:
+        n = getattr(bpy.context.preferences.addons[__package__].preferences, SENSITIVITY[kind])
+    except (KeyError, AttributeError):
+        return 1.0
+    return max(float(n), 0.01)
+
+
+class DragWay:
+    """The way of a drag that counts (pixels): each mouse step divided by the sensitivity at that moment, so that pressing or letting go of
+    Shift during the drag changes the rate from there on and nothing jumps."""
+
+    def __init__(self, start):
+        self.last, self.d = np.array(start, dtype=np.float64), np.zeros(2)
+
+    def to(self, pos, n):
+        pos = np.array(pos, dtype=np.float64)
+        self.d += (pos - self.last) / n
+        self.last = pos
+        return self.d.copy()
+
+
+def draw_sensitivity(context, layout, tool, kind="MOVE"):
+    p = context.preferences.addons[__package__].preferences
+    layout.prop(p, SENSITIVITY[kind])
+
+
 class SURFCORE_OT_mouse(bpy.types.Operator):
     """Click to pick, drag to transform (the button chooses the direction)"""
     bl_idname = "surfcore.mouse"
@@ -2136,7 +2174,9 @@ class SURFCORE_OT_mouse(bpy.types.Operator):
         if event.type == 'MOUSEMOVE':
             pos = (event.mouse_region_x, event.mouse_region_y)
             self.mods = (event.alt, event.ctrl)
-            if not self.dragging:
+            if self.dragging:
+                self.rate = sensitivity(self.kind) * (FINE if event.shift else 1.0)
+            else:
                 thr = context.preferences.inputs.drag_threshold_mouse
                 if abs(pos[0] - self.start[0]) + abs(pos[1] - self.start[1]) < thr:
                     return {'RUNNING_MODAL'}
@@ -2150,6 +2190,7 @@ class SURFCORE_OT_mouse(bpy.types.Operator):
                     return {'RUNNING_MODAL'}
                 if not self._begin(context):
                     return {'CANCELLED'}
+                self.way, self.rate = DragWay(self.start), sensitivity(self.kind) * (FINE if event.shift else 1.0)
             self._apply(context, pos)
             return {'RUNNING_MODAL'}
         if event.type == self.button and event.value == 'RELEASE':
@@ -2168,9 +2209,9 @@ class SURFCORE_OT_mouse(bpy.types.Operator):
     # ---------------------------------------------------------------- transform
     def _begin(self, context):
         rv3d = context.region_data
-        self.ortho = not rv3d.is_perspective
-        vm = rv3d.view_matrix.to_3x3().transposed()      # columns: view right, up, toward viewer
-        self.view_x, self.view_y = _np(vm.col[0]), _np(vm.col[1])
+        self.view_x, self.view_y, self.ortho = view3d_utils.plane_of(context.region, rv3d)
+        self.map = view3d_utils.stretched(context.region)       # (a non proportional view: a length per pixel across and another one up)
+        self.exact = None
         if context.mode == 'EDIT_MESH':
             self.edit = True
             self.targets = []
@@ -2198,6 +2239,10 @@ class SURFCORE_OT_mouse(bpy.types.Operator):
             if not self.targets:
                 self.report({'INFO'}, "Nothing picked")
                 return False
+            if self.map is not None and self.kind == "MOVE":
+                from .nonprop import Exact
+                self.exact = Exact([(t[0], t[1], t[2]) for t in self.targets])
+                self.targets = [(*t[:3], self.exact.world(i), *t[4:]) for i, t in enumerate(self.targets)]
             if centres and len(centres) == len(self.targets):
                 allp = np.vstack(centres)
             else:
@@ -2223,6 +2268,7 @@ class SURFCORE_OT_mouse(bpy.types.Operator):
                                          int(np.argmax(np.abs(self.view_y @ R)))))
         self.region, self.rv3d = context.region, rv3d
         self.pix = self._world_per_pixel(self.pivot)
+        self.pixs = (self.pix, self.pix) if self.map is None else (self.map.sx, self.map.sy)
         if self.kind in ("SCALE", "SCALE_NP"):
             size = lambda o: box_diagonal(o) * float(np.median(np.abs(_np(o.matrix_world.to_scale()))))
             if self.edit:
@@ -2255,7 +2301,10 @@ class SURFCORE_OT_mouse(bpy.types.Operator):
         return float(d @ s) / float(s @ s)
 
     def _apply(self, context, pos):
-        d = np.array([pos[0] - self.start[0], pos[1] - self.start[1]], dtype=np.float64)
+        way, rate = getattr(self, "way", None), getattr(self, "rate", 1.0)
+        flat, exact = getattr(self, "map", None), getattr(self, "exact", None)          # (a non proportional view)
+        wide, high = getattr(self, "pixs", None) or (getattr(self, "pix", 0.0),) * 2
+        d = way.to(pos, rate) if way is not None else np.array([pos[0] - self.start[0], pos[1] - self.start[1]], dtype=np.float64)
         k = BUTTON_AXIS[self.button]
         A = np.eye(4)
         p = self.pivot
@@ -2263,11 +2312,11 @@ class SURFCORE_OT_mouse(bpy.types.Operator):
         if self.kind == "MOVE":
             if self.ortho:
                 if self.button == 'LEFTMOUSE':
-                    t = (d[0] * self.view_x + d[1] * self.view_y) * self.pix
+                    t = d[0] * wide * self.view_x + d[1] * high * self.view_y
                 elif self.button == 'MIDDLEMOUSE':
-                    t = d[0] * self.pix * self.view_x
+                    t = d[0] * wide * self.view_x
                 else:
-                    t = d[1] * self.pix * self.view_y
+                    t = d[1] * high * self.view_y
             else:
                 e = np.eye(3)[k]
                 t = self._drag_along(e, d) * e
@@ -2282,10 +2331,17 @@ class SURFCORE_OT_mouse(bpy.types.Operator):
                 q, what = snap(context, self.region, self.rv3d, pos, alt, ctrl, exclude=names,
                                spacing=context.scene.surfcore_curve.grid_spacing, lock=self._lock)
                 if what or (alt and ctrl):             # pressed beside every curve: the pivot goes to the mouse
-                    t = snapped_move(np.array(q, dtype=np.float64) - p, self.ortho, self.button, self.view_x, self.view_y)
+                    t = np.array(q, dtype=np.float64) - p
+                    if flat is not None and what not in ("point", "curve"):         # (the grid and the mouse have no depth)
+                        t = t @ self.view_x * self.view_x + t @ self.view_y * self.view_y
+                    t = snapped_move(t, self.ortho, self.button, self.view_x, self.view_y)
                     info = f"[{what} snap] " if what else ""
             A[:3, 3] = t
-            info += "Move  dx %.4f  dy %.4f  dz %.4f" % tuple(t)
+            if flat is None:
+                info += "Move  dx %.4f  dy %.4f  dz %.4f" % tuple(t)
+            else:                                      # (moves of thousandths of a millimetre)
+                from .units import mm_per_unit
+                info += "Move  dx %.5f  dy %.5f  dz %.5f mm" % tuple(t * mm_per_unit(context.scene))
         elif self.kind == "ROTATE":
             ang = np.radians(d[0] * 0.1)          # Alias 2027.1: 0.1 degree per pixel (100 px = 10 degrees)
             c, s_ = np.cos(ang), np.sin(ang)
@@ -2320,11 +2376,16 @@ class SURFCORE_OT_mouse(bpy.types.Operator):
             A[:3, 3] = p - S @ p
             info = "Scale  %.4f %.4f %.4f" % tuple(np.diag(S))
         self._set(A)
-        context.area.header_text_set(info)
+        if exact is not None:
+            info += exact.note()
+        context.area.header_text_set(info + ("   sensitivity 1 / %g" % rate if abs(rate - 1.0) > 1e-9 else ""))
 
     def _set(self, A):
         from mathutils import Matrix
         if self.edit:
+            if getattr(self, "exact", None) is not None:
+                self.exact.move(A[:3, 3], [t[5] for t in self.targets])
+                return
             for ob, bm, vs, world, M, wts in self.targets:
                 t = A[:3, 3]
                 if self.kind in ("ROTATE", "SCALE", "SCALE_NP") and (wts == 1.0).all():
@@ -2376,6 +2437,8 @@ class SURFCORE_OT_mouse(bpy.types.Operator):
         self._set(np.eye(4))
 
     def _end(self, context):
+        if getattr(self, "exact", None) is not None:
+            self.exact.done()
         context.area.header_text_set(None)
 
 
@@ -2389,6 +2452,9 @@ class SURFCORE_TL_move(bpy.types.WorkSpaceTool):
     bl_icon = "ops.transform.translate"
     bl_widget = None
     bl_keymap = _mouse_keymap("MOVE")
+
+    def draw_settings(context, layout, tool):
+        draw_sensitivity(context, layout, tool, "MOVE")
 
 
 class SURFCORE_TL_move_edit(SURFCORE_TL_move):
@@ -2404,6 +2470,9 @@ class SURFCORE_TL_rotate(bpy.types.WorkSpaceTool):
     bl_icon = "ops.transform.rotate"
     bl_widget = None
     bl_keymap = _mouse_keymap("ROTATE")
+
+    def draw_settings(context, layout, tool):
+        draw_sensitivity(context, layout, tool, "ROTATE")
 
 
 class SURFCORE_TL_rotate_edit(SURFCORE_TL_rotate):
@@ -2421,6 +2490,9 @@ class SURFCORE_TL_scale_np(bpy.types.WorkSpaceTool):
     bl_widget = None
     bl_keymap = _mouse_keymap("SCALE_NP")
 
+    def draw_settings(context, layout, tool):
+        draw_sensitivity(context, layout, tool, "SCALE_NP")
+
 
 class SURFCORE_TL_scale_np_edit(SURFCORE_TL_scale_np):
     bl_context_mode = 'EDIT_MESH'
@@ -2435,6 +2507,9 @@ class SURFCORE_TL_scale(bpy.types.WorkSpaceTool):
     bl_icon = "ops.transform.resize"
     bl_widget = None
     bl_keymap = _mouse_keymap("SCALE")
+
+    def draw_settings(context, layout, tool):
+        draw_sensitivity(context, layout, tool, "SCALE")
 
 
 class SURFCORE_TL_scale_edit(SURFCORE_TL_scale):

@@ -48,6 +48,13 @@ def steps():
         send('LEFTMOUSE', 'RELEASE', m)
         yield 0.3
 
+    def arrows():
+        """Until the arrows are there (a timer starts them; a busy computer takes longer)."""
+        yield 0.4
+        for _i in range(20):
+            if not mm._state["running"]:
+                yield 0.2
+
     def key(kind, **kw):
         for v in ('PRESS', 'RELEASE'):
             send(kind, v, (region.width / 2, region.height / 2), **kw)
@@ -82,9 +89,7 @@ def steps():
     yield 0.3
     ok(not fits(), "nothing picked: the tool waits")
     yield from click(px(at(0.3)))
-    if not fits():
-        yield from key('RET')
-    yield 0.4
+    yield from arrows()
     ok(len(fits()) == 1 and mm._state["running"] and rng() == [0.0, 1.0], "the curve clicked: fitted, the arrows are there")
     first = shape()
     yield from press(grip(0), px(at(0.3)))
@@ -145,8 +150,9 @@ def steps():
     yield 0.6
     ok(len(fits()) == 1 and np.allclose(rng(), r4, atol=1e-6) and json.loads(fits()[0]["sc_build"])["spans"] == 3 and ends() < 1e-6, "and an option changed after that", rng())
     yield from click((30, 30))
+    ok(mm._state["running"], "a click beside: the arrows stay")
     yield from key('ESC')
-    ok(not mm._state["running"], "a click beside and Esc: done")
+    ok(not mm._state["running"], "Esc: done")
 
     # the rest of the target, the other fit, Reset
     def undo():
@@ -156,7 +162,8 @@ def steps():
     def option(prop, value):
         setattr(ops[-1], prop, value)
         ui(bpy.ops.ed.undo_redo, 'EXEC_DEFAULT', True)
-        yield 0.7
+        yield 0.5
+        yield from arrows()
     build = lambda o: json.loads(o["sc_build"])
     ranges = lambda: sorted(tuple(np.round(build(o)["range"], 4)) for o in fits())
     model = lambda: mm._state["model"]
@@ -222,19 +229,50 @@ def steps():
     te = mod("trimedge")
     ui(bpy.ops.ed.undo_push, message="two")
     yield 0.4
-    ui(bpy.ops.surfcore.curve_fit, 'INVOKE_DEFAULT', True)
+    # with the arrows showing: another curve, a fitted one again, nothing, a surface edge (as Alias 2027.1)
+    of = lambda: {(build(o)["surfaces"][0] if build(o).get("edge") else build(o)["curves"][0]): o.name for o in fits()}
+    ui(bpy.ops.surfcore.curve_fit, 'INVOKE_DEFAULT', True, spans=2)
     yield 0.3
     yield from click(px(at(0.3)))
-    yield from click(px(at2(0.3)))
+    yield 0.6
+    yield from click(px(at2(0.5)))
+    yield 0.8
+    ok(set(of()) == {"target", "second"} and on() == of().get("second") and [build(o)["spans"] for o in fits()] == [2, 2] and ops[-1].bl_idname == "SURFCORE_OT_curve_fit",
+       "arrows showing, a click on another curve: that one fitted too, with the same options, the arrows on it", of(), on())
+    yield from click((30, 30))
+    yield 0.4
+    ok(len(fits()) == 2 and on() == of()["second"], "a click on nothing: the arrows stay", on())
+    yield from click(px(at(0.6)))
+    yield 1.2
+    ok(len(fits()) == 2 and on() == of()["target"], "a click on the curve fitted before: its arrows again, no new fit", of(), on())
     bpy.context.scene.surfcore_pick_mode = "EDGE"
     yield from click(px(te.points("sheet", "V0", 11)[4]))
+    yield 0.8
     bpy.context.scene.surfcore_pick_mode = "OBJECT"
-    yield from key('RET')
+    ok(set(of()) == {"target", "second", "sheet"} and on() == of()["sheet"], "a click on a surface edge (pick mode Edge): fitted", of(), on())
+    for _i in range(6):
+        if fits():
+            yield from undo()
+    ok(not fits(), "undo of all of them", of())
+    ui(bpy.ops.surfcore.pick_nothing, 'INVOKE_DEFAULT')
+    for o in bpy.context.view_layer.objects:
+        o.select_set(False)
+    root.remember_selection(bpy.context.view_layer)
+    ui(bpy.ops.ed.undo_push, message="two again")
+    yield 0.4
+    for n in ("target", "second"):
+        bpy.data.objects[n].select_set(True)
+    root.remember_selection(bpy.context.view_layer)
+    mod("surftools").note_picked([bpy.data.objects["target"], bpy.data.objects["second"]])
+    mod("edges").set_picked(bpy.context.scene, [("sheet", "V0")])
+    ui(bpy.ops.ed.undo_push, message="three picked")
+    ui(bpy.ops.surfcore.curve_fit, 'INVOKE_DEFAULT', True, spans=1)
     yield 0.6
+    yield from arrows()
     names = [o.name for o in fits()]
     kinds = {("edge" if build(o).get("edge") else build(o)["curves"][0]): o.name for o in fits()}
     ok(set(kinds) == {"target", "second", "edge"} and len(names) == 3 and mm._state["running"] and len(model().fits) == 3 and all(tuple(build(o)["range"]) == (0.0, 1.0) for o in fits()),
-       "two curves and a surface edge clicked, Enter: a fit each, whole again, arrows on all", kinds, ranges())
+       "two curves and a surface edge picked before the tool: a fit each, whole again, arrows on all", kinds, ranges())
     j = lambda what: next(i for i, f in enumerate(model().fits) if f.name == kinds[what])
     r = lambda what: tuple(build(bpy.data.objects[kinds[what]])["range"])
     yield from press(grip2(1, j("second")), px(at2(0.7)))

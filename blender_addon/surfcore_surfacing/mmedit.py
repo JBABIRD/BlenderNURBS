@@ -46,6 +46,8 @@ def _op_exists(idname):
 
 BLENDER_COMMANDS = [
     ("View: Look At (frame picked)", "surfcore.look_at", {}),
+    ("View: Set Non Proportional View", "surfcore.set_nonproportional", {}),
+    ("View: Toggle Non Proportional View", "surfcore.toggle_nonproportional", {}),
     ("View: Frame All", "view3d.view_all", {}),
     ("View: Perspective / Orthographic", "view3d.view_persportho", {}),
     ("View: X-Ray", "view3d.toggle_xray", {}),

@@ -27,6 +27,18 @@ def _sc():
     return sc
 
 
+def along(spec):
+    """The spec with the picked construction vector's present direction (as in Alias 2027.1 a projection follows its vector, alias_check/ANSWERS_2027-12-28.md);
+    without the vector the direction stays as it was."""
+    if spec.get("picked_vector"):
+        from .curveedit import picked_vector_axis
+        try:
+            return {**spec, "dir": list(picked_vector_axis(spec["picked_vector"]))}
+        except ValueError:
+            pass
+    return spec
+
+
 def write_spec(obs, spec):
     """Write one run's spec on its pieces (`obs`, in order)."""
     from .surftools import BUILD_KEY
@@ -89,7 +101,8 @@ def pieces(spec):
     faces = [(m, loops[o.name], domain(S)) for m, o, S in ((1, a, Sa), (2, b, Sb)) if loops.get(o.name)]
     tol = max(float(getattr(bpy.context.scene, "surfcore_tol_position", 1e-5)), 1e-9)
     m = spec["part"][2]
-    return [("LINE", pts, [p[m] for p in part]) for pts, part in intersection_curves(Sa, Sb, spec["steps"], tol, faces)[m - 1]]
+    return [("LINE", pts, [p[m] for p in part]) for pts, part in intersection_curves(Sa, Sb, spec["steps"], tol, faces,
+                                                                                        bool(spec.get("cut_start")), bool(spec.get("alias_dir")))[m - 1]]
 
 
 def _surface_of(spec):
@@ -151,11 +164,12 @@ def update(ob, spec):
     from .curveedit import world
     from .history import TOOL_KEY, family
     from .surftools import BUILD_KEY
+    base = {k: v for k, v in spec.items() if k not in ("piece", "of")}
+    spec = along(spec)
     sig = _signature(spec)
     if ob.get(SIG) == sig:
         return
     so = _object(_surface_of(spec), "surface")
-    base = {k: v for k, v in spec.items() if k not in ("piece", "of")}
     mates = []
     for o in family(ob):
         s = json.loads(o[BUILD_KEY]) if BUILD_KEY in o else {}

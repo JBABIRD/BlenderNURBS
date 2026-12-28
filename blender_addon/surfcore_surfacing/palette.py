@@ -364,6 +364,8 @@ EVALUATE = [
     ("Contact Analysis", "surfcore.contact_analysis", {}),
     ("Dynamic Measurement", "surfcore.dynamic_measurement", {}),
     ("Visual Clip", "surfcore.visual_clip", {}),
+    ("Set Non Proportional View", "surfcore.set_nonproportional", {}),         # (Alias: View palette)
+    ("Toggle Non Proportional View", "surfcore.toggle_nonproportional", {}),
 ]
 
 # Alias' Visualization menu (no palette tab of its own in Alias); beside the diagnostic shades in the Evaluate tab, and in the header's menu
@@ -504,6 +506,8 @@ ALIAS_IDS["BendRig"] = "Bend Rig"
 ALIAS_IDS["ConformRig"] = "Conform Rig"
 ALIAS_IDS["MinMaxDevMeshSrf"] = "Mesh to Surface"
 ALIAS_IDS["VisualClip"] = "Visual Clip"
+ALIAS_IDS["SetNonProportional"] = "Set Non Proportional View"
+ALIAS_IDS["TglNonProportional"] = "Toggle Non Proportional View"
 ALIAS_IDS["PatchPrecision"] = "Patch Precision"
 ALIAS_IDS["FeatureModifier"] = "Feature Modifier"
 ALIAS_IDS["CurveCurvature"] = "Curve Curvature"
@@ -671,7 +675,7 @@ SHORT = {
     "Surface to Surface": "Srfsrf", "Curve to Surface": "Crvsrf", "Mesh to Surface": "Mshsrf", "Object to Plane": "Objpln", "Angular Deviation": "Angdev", "Deviation Table": "Dvtbl",
     "Curve Curvature": "Crvcvtr", "Gap Check": "Gapchk", "Surface Continuity": "Srfcon", "Curve Continuity": "Crvcon", "Highlights": "Highlt",
     "Curvature": "Crvatr", "Contour": "Contur", "Horizon": "Hrzon", "Dynamic Section": "Dynsec", "Cross Section Editor": "Xsedit", "Min/Max Curvature": "Mxcrv", "Mass Properties": "Mass", "Check Model": "Ckmod",
-    "Deviation Map": "Dvmap", "Contact Analysis": "Cntct", "Dynamic Measurement": "Dynms", "Visual Clip": "Visclip", "Apply Shaders": "Apshd", "Shader Editor": "Shded", "Shader Library": "Shdlib",
+    "Deviation Map": "Dvmap", "Contact Analysis": "Cntct", "Dynamic Measurement": "Dynms", "Visual Clip": "Visclip", "Set Non Proportional View": "Set Np", "Toggle Non Proportional View": "Tg Np", "Apply Shaders": "Apshd", "Shader Editor": "Shded", "Shader Library": "Shdlib",
     "Default Shader": "Defshd", "Extend Free": "Extfree", "Revert Lattice Rig": "Revert",
     "Commit Lattice Rig": "Commit", "Mirror Display": "Mirdsp", "Wheel Instances": "Wheel", "Make Real Surfaces": "Mkreal", "Mirrored Copy": "Mircpy",
     "4 Point Surface": "4Ptsrf", "Transformer Rig": "Xfrig", "Add Flexible Targets": "Flex", "Add Rigid Targets": "Rigid",
@@ -1083,6 +1087,9 @@ class TabSettings(_Tab):
         col = self.layout.column(align=True)
         col.label(text="Mouse Button Mapping (Shift+Alt + mouse)")
         col.row(align=True).prop(p, "navigate", expand=True)
+        col.prop(p, "constrain_tumble")
+        if p.constrain_tumble:
+            col.prop(p, "tumble_sensitivity")
         col.prop(p, "dolly")
         col.label(text="Point of Interest (Shift+Alt+click on geometry)")
         col.row(align=True).prop(p, "poi_mode", expand=True)
@@ -1092,6 +1099,12 @@ class TabSettings(_Tab):
         if p.poi_mode != 'NONE':
             col.prop(p, "dolly_to_mouse")
             col.prop(context.window_manager, "surfcore_poi_locked")
+        col.prop(p, "nonp_scaling_box")
+        col = self.layout.column(align=True)
+        col.label(text="Mouse Sensitivity (1 / n of the mouse's way)")
+        col.prop(p, "sens_move", text="Move")
+        col.prop(p, "sens_rotate", text="Rotate")
+        col.prop(p, "sens_scale", text="Scale")
         col = self.layout.column(align=True)
         col.label(text="Tolerances")
         col.prop(sc_, "surfcore_tol_position")

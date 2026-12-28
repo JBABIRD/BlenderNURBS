@@ -2444,6 +2444,15 @@ def raise_degree(crv, q):
     return (q, knots, [tuple(map(float, x)) for x in H[:, :3] / H[:, 3:]], None if w is None else [float(x) for x in H[:, 3]])
 
 
+def length_fraction(crv, at):
+    """Where a point (the place of a pick) lies along a curve: 0 at its start, 1 at its end, by length."""
+    a, b = _domain(crv)
+    t = _sc().curve_closest(crv, tuple(map(float, at)))[0]
+    s = np.array([_sc().curve_eval(crv, float(x), 0)[0] for x in np.linspace(a, b, 201)])
+    s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(s, axis=0), axis=1))])
+    return float(np.interp(t, np.linspace(a, b, 201), s)) / s[-1] if s[-1] > 0 else 0.5
+
+
 def attach_ends(cs, crvs):
     """For two picked curves which ends Attach joins, as Alias: those nearer to where the curves were picked:
     (first at its end?, second at its end?), or None when a pick is not known (the closest ends then)."""
@@ -2453,11 +2462,7 @@ def attach_ends(cs, crvs):
         w = _pick_where.get(o.name)
         if w is None:
             return None
-        a, b = _domain(c)
-        t = _sc().curve_closest(c, tuple(map(float, w)))[0]
-        s = np.array([_sc().curve_eval(c, float(x), 0)[0] for x in np.linspace(a, b, 201)])
-        s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(s, axis=0), axis=1))])
-        out.append(float(np.interp(t, np.linspace(a, b, 201), s)) >= 0.5 * s[-1])
+        out.append(length_fraction(c, w) >= 0.5)
     return tuple(out)
 
 
@@ -3131,7 +3136,8 @@ class SURFCORE_OT_curve_fit(bpy.types.Operator):
     """Fit Curve: a smooth curve along each picked curve or surface edge (also trim edges), or through the vertices of a picked mesh, by
     Alias' fitter. As Alias' control window: Curve Name, Curvature (a curvature comb locator on the new curve, off), Deviation (a locator at
     the largest distance from the source, on), Degree 3, Spans 1, Create History (on). Drag the arrows at a fit's ends (with history; Start /
-    End) to fit a part only; then a click on the rest of the curve fits that part too, a click on another fit of the curve opens that one.
+    End) to fit a part only; then a click on the rest of the curve or on another curve fits that too, a click on another fit or a fitted curve
+    opens that fit.
     Reset deletes the fits of the curve. Surfcore's own, not in Alias: Join Curves, one curve through all picked ones"""
     bl_idname = "surfcore.curve_fit"
     bl_label = "Fit Curve"

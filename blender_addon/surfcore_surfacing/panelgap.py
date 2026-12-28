@@ -15,7 +15,7 @@ import math
 
 import bpy
 import numpy as np
-from bpy.props import BoolProperty, EnumProperty, FloatProperty
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, StringProperty
 
 from . import filletcheck
 from .chainrun import chain_props, draw_props
@@ -81,7 +81,11 @@ class _Line:
         uv = np.asarray(uv, dtype=np.float64)
         if len(uv) < 41:
             uv = _resample(sc, S, uv, 201)[0]
-        P = np.array(sc.surface_eval(S, [tuple(map(float, p)) for p in uv])[0])
+        return cls.through(np.array(sc.surface_eval(S, [tuple(map(float, p)) for p in uv])[0]))
+
+    @classmethod
+    def through(cls, P):
+        """The line through these points."""
         s = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(P, axis=0), axis=1))])
         keep, last = [0], 0.0                   # (points almost on each other: no directions from them)
         for i in range(1, len(s)):
@@ -294,7 +298,7 @@ def clearance(P, S):
 
 
 def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41, center=False, flip_gap=False,
-              closeout=False, sides=None, run=None, single=False, style=None, patches=None, ang=0.1, fit_tol=None, mm=1.0, halves=None, smooth=False):
+              closeout=False, sides=None, run=None, single=False, style=None, patches=None, ang=0.1, fit_tol=None, mm=1.0, halves=None, smooth=False, borders=None):
     """The two fillet + flange pairs of a panel gap along the uv polyline `uv` on surface S, as Alias 2027.1
     (alias_check/PANEL_GAP_2027.md). sides: {"primary": ..., "secondary": ...}, each with kind (G1_CIRCULAR /
     G1_TANGENT / G2_CURVATURE, Fillet Flange's sections), radius, center_radius, form, sweep (degrees), length,
@@ -309,7 +313,7 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
     on the curve. Each side runs exactly to the panel's edges (the centre line is extended past its ends and each
     side cut where its contact leaves the panel). closeout (Alias' Closeout Flanges): a ruled surface joining the
     two flanges' far edges is added as the fifth piece; "ALIAS2027": from station to station, as far as both flanges reach, cubic, its
-    spans halved where needed (one curve only); True (older histories, chains): between the whole edges. Returns ([(name, surface or None)], {side: uv polyline of
+    spans halved where needed (along a run: member by member, meeting as the flanges do); True (older histories, tooled gaps): between the whole edges. Returns ([(name, surface or None)], {side: uv polyline of
     the cut on S}, largest fit deviation); pieces fillet A, flange A (side +1, along n x t), fillet B, flange B.
     run: a chain of curves (chainrun.Run) in place of S and uv (single: one surface along all of it); returns
     ({(member, piece number): surface}, {side: [(surface, uv polyline, points)]}, largest fit deviation).
@@ -319,7 +323,9 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
     (deviation, as a part of what is allowed, the divisions).
     smooth: the rules read in Alias on curved panels (alias_check/PANEL_GAP_2027.md; histories from 2026-12-27, key "smooth"): the end of a 90-degree section
     over the curve, the section turned from the panel's normal at its contact, and the curve followed as a smooth line; older ones take it as the polyline, whose small corners
-    turned the sections to and fro: up to 0.3 mm off Alias and five times its spans on a curved line.
+    turned the sections to and fro: up to 0.3 mm off Alias and five times its spans on a curved line. Along a run (key from 2026-12-28) every member follows its
+    own curve, past the run's ends the curve goes on with its curvature; a side is also cut where its contact passes from one panel to the next (more pieces of a member:
+    numbered 5, 10 ... above it). borders: these cuts as the history keeps them, {"1" / "-1": {member: [part of the member]}} (their number stays).
     halves (a part of a run that ends at a sharp edge, gapcrease.py): True: only its two sides are returned, {side: gapcrease.Half}; given
     back with their ends filled in, they are built."""
     from .fflange import Section
@@ -338,6 +344,12 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
     if run is not None:
         run.grow(3.0 * (gap + big))
         L = run.length
+        # past its ends the run goes on with its curvature there, as a single curve
+        tail = [None, None]
+        if smooth and not run.closed:
+            for e, m in ((0, run.members[0]), (1, run.members[-1])):
+                Q = np.array([sc.curve_eval(m.crv, float(t), 0)[0] for t in np.interp(np.linspace(0.0, m.len, 201), m.sl, m.tp)])
+                tail[e] = _Line.through(Q[::-1] if m.rev else Q)
     else:
         X = S
         for e in ("U0", "U1", "V0", "V1"):
@@ -380,7 +392,12 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
                     return drop(run, *far, sty.pull)
             p, t = (np.array(x, dtype=np.float64) for x in run.at(run.here)[:2])
             t /= np.linalg.norm(t)
-            q, n = run.foot(p + t * (s - run.here), own=True)
+            far = tail[0 if s < 0.0 else 1] if s != run.here else None
+            if far is not None:
+                p, t = far.at(s if s < 0.0 else s - L + float(far.s[-1]))
+                q, n = run.foot(p, own=True)
+            else:
+                q, n = run.foot(p + t * (s - run.here), own=True)
             t = t - n * float(t @ n)
             return q, t / np.linalg.norm(t), n
         if line is not None:
@@ -556,7 +573,7 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
                 s_out = m
         return s_in
 
-    out, cuts, worst, chain, each, reach = [], {}, 0.0, {}, {}, {}
+    out, cuts, worst, chain, each, reach, edges = [], {}, 0.0, {}, {}, {}, {}
     probe = np.linspace(0.0, L, 81) if (run.closed if run is not None else ring) else np.linspace(-ext, L + ext, 81)
     probe_st = [station(float(s)) for s in probe]
     for side in (1.0, -1.0):
@@ -587,6 +604,7 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
                 sb = min(sb, float(rg[1]) * L)
             if sb <= sa:
                 raise ValueError("the range is empty")
+        reach[side] = sa, sb
         if run is not None:
             from .chainrun import bezier
             bands = [bezier(range(6))] + ([bezier([5, 6])] if lens[side] > 0.0 else [])
@@ -615,16 +633,23 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
                     worst = max(worst, p.dev)
                 cuts[side] = run.lines(contact, sa, sb)
                 continue
-            for p in run.build(row, sa, sb, bands, tol, single=single):
+            split = []
+            if smooth:
+                split = _kept(run, run.borders(contact, sa, sb, _millimetre(0.05)), sa, sb, None if borders is None or single else borders.get(str(int(side)), {}))
+                if not single:
+                    for m, s in split:
+                        edges.setdefault(str(int(side)), {}).setdefault(str(m.idx), []).append((s - m.a) / m.len)
+            count = {}
+            for p in run.build(row, sa, sb, bands, _millimetre(0.01) if smooth else tol, single=single, cut=[s for _m, s in split], own=smooth):
                 k = None if p.member is None else p.member.idx
-                chain[k, at] = p.surface(range(6), 5)
+                n = count[k] = count.get(k, -1) + 1
+                chain[k, at + 5 * n] = p.surface(range(6), 5)
                 if lens[side] > 0.0:
-                    chain[k, at + 1] = p.surface([5, 6], 1)
+                    chain[k, at + 1 + 5 * n] = p.surface([5, 6], 1)
                 worst = max(worst, p.dev)
             cuts[side] = run.lines(contact, sa, sb)
             continue
         fil_rows, fl_rows, cut = [], [], []
-        reach[side] = sa, sb
         for s in np.linspace(sa, sb, stations):
             uvq, _ok, g = station(float(s))[side]
             cut.append(uvq)
@@ -657,10 +682,18 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
                     for n, F in enumerate(c.surfaces([0, 1], 1)):
                         chain[p.member.idx, 4 + 5 * n] = F
             return chain, cuts, (max(p.dev for p in done), max(p.bad for p in done), div)
+        if closeout == "ALIAS2027":             # the pairs of the flanges' ends, from member to member with the same ends as the flanges
+            if all(ln > 0.0 for ln in lens.values()):
+                sa, sb = max(r[0] for r in reach.values()), min(r[1] for r in reach.values())
+                if sb > sa:
+                    far = lambda s: np.array([side_at(s, side)[2].flange[1] for side in (p_side, -p_side)])
+                    for p in run.build(far, sa, sb, [bezier(range(2))], _millimetre(0.01), du=3, single=single):
+                        chain[None if p.member is None else p.member.idx, 4] = p.surface(range(2), 1)
+            return chain, cuts, (worst, 0.0, edges)
         for k in {k for k, _i in chain} if closeout else ():
             if (k, 1) in chain and (k, 3) in chain:
                 chain[k, 4] = sc.surface_skin([edge_curve(chain[k, 1], "V1"), edge_curve(chain[k, 3], "V1")])
-        return chain, cuts, worst
+        return chain, cuts, (worst, 0.0, edges) if smooth else worst
     if closeout == "ALIAS2027" and out[1][1] is not None and out[3][1] is not None:
         sa, sb = max(r[0] for r in reach.values()), min(r[1] for r in reach.values())
         if sb > sa:
@@ -670,6 +703,27 @@ def panel_gap(sc, S, uv, gap, center_radius, form, length, down=1.0, stations=41
         from .edges import edge_curve
         out.append(("closeout", sc.surface_skin([edge_curve(out[1][1], "V1"), edge_curve(out[3][1], "V1")])))
     return out, cuts, worst
+
+
+def _kept(run, found, sa, sb, kept):
+    """[(member, s)]: where a side is cut, as many cuts as the history has (kept: {member: [part of it]}; None: those found). Where the panels moved so that the contact
+    crosses fewer borders a cut stays at its old place; of more, those nearest to the old ones count (else pieces would be missing)."""
+    out = []
+    for m, a, b in run.parts(sa, sb):
+        mine = [s for s in found if a < s < b]
+        if kept is not None:
+            old = [min(max(m.a + q * m.len, a + 0.02 * (b - a)), b - 0.02 * (b - a)) for q in kept.get(str(m.idx), [])]
+            if len(old) != len(mine):
+                left = list(mine)
+                near = []
+                for s in old:
+                    x = min(left, key=lambda y: abs(y - s), default=None)
+                    if x is not None:
+                        left.remove(x)
+                    near.append(s if x is None else x)
+                mine = near
+        out += [(m, s) for s in sorted(mine)]
+    return out
 
 
 PIECES = ("fillet A", "flange A", "fillet B", "flange B", "closeout")
@@ -688,7 +742,8 @@ def run_build(sc, run, spec, _more, _loops):
                 "fit_tol": 0.4 * max(float(scene.surfcore_tol_position), 1e-9), "mm": 1000.0 * scene.unit_settings.scale_length}
     build = lambda part, **k: panel_gap(sc, None, None, spec["gap"], spec["center_radius"], spec["form"], spec["length"], spec["down"],
                                         center=spec["center"], flip_gap=spec["flip_gap"], closeout=spec["closeout"],
-                                        sides=spec["sides"], run=part, single=spec.get("surface_type") == "SINGLE", **more, **k)
+                                        sides=spec["sides"], run=part, single=spec.get("surface_type") == "SINGLE",
+                                        smooth=spec.get("smooth", False), borders=spec.get("borders"), **more, **k)
     parts, halves = [run], [None]
     if spec["run"].get("crease"):                               # over sharp edges: each part on its own surface, mitred there
         from .gapcrease import mitre, parts_of, sliver
@@ -793,6 +848,8 @@ class SURFCORE_OT_panel_gap(bpy.types.Operator):
     single_span: BoolProperty(name="Single Span", default=False,
                               description="Fillets and flanges of patches with one span each way: more patches instead of more spans (not in Alias)")
     __annotations__.update(chain_props())       # Chain Select, Surface Type
+    run_rule: StringProperty(default="ALIAS2027", options={'HIDDEN', 'SKIP_SAVE'})      # ("smooth" and the closeout's rule; "": histories without them)
+    META_KEEP = ("run_rule",)
 
     @classmethod
     def poll(cls, context):
@@ -875,19 +932,24 @@ class SURFCORE_OT_panel_gap(bpy.types.Operator):
         from .chainrun import base_spec, make, members, record_cuts, result
         from .surfedit import sworld
         from .surftools import BUILD_KEY
+        style = self.style()
+        smooth = bool(self.run_rule) and style is None and not crease       # (tooled gaps and sharp edges: no recording of Alias)
+        closeout = self.closeout and self.flange_a and self.flange_b
         try:
             spec = base_spec("PANELGAP", run, others, crease, gap=self.gap, center_radius=self.center_radius, form=self.form, length=self.length,
                              down=-1.0 if self.flip else 1.0, center=self.center, flip_gap=self.flip_gap,
-                             closeout=self.closeout and self.flange_a and self.flange_b, sides=self.sides(),
-                             surface_type=self.surface_type, chain_select=self.chain_select)
-            style = self.style()
-            if style is None:
+                             closeout="ALIAS2027" if closeout and smooth else closeout, sides=self.sides(),
+                             surface_type=self.surface_type, chain_select=self.chain_select, **({"smooth": True} if smooth else {}))
+            if style is None and not smooth:
                 todo = [(k, "piece", i, f"{run[0][1].name} {n}") for k in members(spec, result(sc, spec)) for i, n in enumerate(PIECES)]
             else:
-                spec["style"] = style
+                if style is not None:
+                    spec["style"] = style
                 res = result(sc, spec)
-                if style["single"]:             # the history keeps the number of patches
+                if style is not None and style["single"]:       # the history keeps the number of patches
                     spec["patches"] = res["patches"]
+                elif smooth and res["patches"]:                 # (and of the pieces between the panels' borders)
+                    spec["borders"] = res["patches"]
                 todo = [(k, "piece", i, f"{run[0][1].name} {PIECES[i % 5]}") for k, i in sorted(res["pieces"], key=lambda x: (x[0] or 0, x[1] % 5, x[1]))]
             made, res = make(context, spec, todo, self.bl_label)
         except (ValueError, ZeroDivisionError, FloatingPointError, np.linalg.LinAlgError) as e:
@@ -985,10 +1047,11 @@ class SURFCORE_OT_panel_gap(bpy.types.Operator):
         uv = cos_uv(crv, so)
         sides = self.sides()
         try:
-            closeout = "ALIAS2027" if self.closeout and self.flange_a and self.flange_b else False
+            smooth = bool(self.run_rule)
+            closeout = ("ALIAS2027" if smooth else True) if self.closeout and self.flange_a and self.flange_b else False
             pieces, cuts, worst = panel_gap(beside(sc, {"tip": True}, curve_world(crv)), S, uv, self.gap, self.center_radius, self.form, self.length,
                                             -1.0 if self.flip else 1.0, center=self.center, flip_gap=self.flip_gap,
-                                            closeout=closeout, sides=sides, smooth=True)
+                                            closeout=closeout, sides=sides, smooth=smooth)
         except (ValueError, ZeroDivisionError, FloatingPointError) as e:
             self.report({'WARNING'}, f"Panel Gap: {e}")
             return {'CANCELLED'}
@@ -1004,7 +1067,7 @@ class SURFCORE_OT_panel_gap(bpy.types.Operator):
                                         "gap": self.gap, "center_radius": self.center_radius, "form": self.form,
                                         "length": self.length, "down": -1.0 if self.flip else 1.0,
                                         "center": self.center, "flip_gap": self.flip_gap, "closeout": closeout,
-                                        "sides": sides, "own_uv": True, "tip": True, "smooth": True})
+                                        "sides": sides, "own_uv": True, "tip": True, **({"smooth": True} if smooth else {})})
             made.append(ob)
         if self.trim:
             mid = tuple(map(float, uv[len(uv) // 2]))

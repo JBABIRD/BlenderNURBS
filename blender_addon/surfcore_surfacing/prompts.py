@@ -47,8 +47,8 @@ NEEDS = {
                             "pick the curves to trim (on the part to keep), Ctrl+click the cutting curves or "
                             "surfaces (without Ctrl: the first pick is trimmed by the others; none: the "
                             "construction plane); Enter: trim"),
-    "surfcore.curve_fit": (1, 0, False, "a smooth curve along each picked curve (or through mesh vertices)",
-                           "pick one or more curves, or surface edges with Pick > Edge"),
+    "surfcore.curve_fit": (1, 0, True, "a smooth curve along each picked curve (or through mesh vertices)",
+                           "pick a curve, or a surface edge with Pick > Edge; then click the next one (several at once: pick them before the tool)"),
     "surfcore.curve_reverse": (1, 0, False, "reverse the direction", "pick one or more curves"),
     "surfcore.curve_join": (2, 0, False, "join curves end to end", "pick the curves to join"),
     "surfcore.curve_attach": (2, 0, False, "attach curves end to end", "pick the curves to attach"),
@@ -67,7 +67,7 @@ NEEDS = {
     "surfcore.set_planar": (1, 0, False, "a trimmed plane bounded by closed planar curves",
                             "pick the boundary curves (outer and holes), or surface edges with Pick > Edge"),
     "surfcore.revolve": (1, 0, False, "the curve turned about an axis through its pivot", "pick the profile curve(s)"),
-    "surfcore.skin": (2, 0, False, "surfaces through curves", "pick 2 or more curves in order (or surface edges with Pick > Edge)"),
+    "surfcore.skin": (2, 0, False, "surfaces through curves", "pick two curves for each surface (or surface edges with Pick > Edge); several at once with a box: one surface through all"),
     "surfcore.rail": (2, 0, False, "generation curve(s) swept along one or two rails",
                       "pick the generation curve, then one or two rails (curves, or surface edges with Pick > Edge)"),
     "surfcore.extrude": (1, 0, False, "the curve moved along a direction (Along Path: swept along the curve picked "
@@ -494,6 +494,7 @@ def new_tool(context):
 
 
 NOT_TOOLS = {"surfcore.toggle_cplane", "surfcore.visual_clip", "surfcore.mirror_display",   # display switches
+             "surfcore.set_nonproportional", "surfcore.toggle_nonproportional",             # (the view a waiting tool's inputs are picked in)
              "surfcore.histviz_graph",      # (a window; chosen again it closes)
              "surfcore.shader_library", "surfcore.shader_editor",       # (windows too)
              "surfcore.transformer_rig_pick_mask", "surfcore.transformer_rig_pick_mask_set"}                                      # (what the waiting tool picks)
@@ -753,7 +754,7 @@ def _redraw_views(context):
 def ctrl_click_adds(context, event):
     """While a tool waits for picks, clicks pick its inputs the Alias way, whatever Blender tool is
     active: a click (or Ctrl+click) on an object adds it as the next input, Shift+click toggles it,
-    a click on empty space keeps the picks, and a box drag adds what it encloses. True when the
+    a click on empty space keeps the picks, and a box drag adds what it touches. True when the
     event was used (the caller then consumes it)."""
     if event.type != 'LEFTMOUSE' or event.alt or context.mode != 'OBJECT':
         return False
@@ -764,12 +765,14 @@ def ctrl_click_adds(context, event):
         return False
     win, area, region = at
     if event.value == 'CLICK_DRAG':                 # box pick: add (Blender's box would replace the picks)
-        if context.scene.surfcore_pick_mode == "EDGE":
-            return False
         with context.temp_override(window=win, area=area, region=region):
             try:
                 _box_pick[1] = {o.name for o in context.selected_objects}
-                bpy.ops.view3d.select_box('INVOKE_DEFAULT', mode='SUB' if event.shift else 'ADD')
+                if context.scene.surfcore_pick_mode == "EDGE":
+                    with internal():                # (every edge it touches, as Alias 2027.1)
+                        bpy.ops.surfcore.edge_box('INVOKE_DEFAULT', remove=event.shift)
+                else:
+                    bpy.ops.view3d.select_box('INVOKE_DEFAULT', mode='SUB' if event.shift else 'ADD')
                 _box_pick[0] = True
             except RuntimeError:
                 return False
@@ -893,6 +896,9 @@ def _edges_again(self, context):
     note_keys(kept["order"])
 
 
+_reruns = [0]                # how often a tool was run again with other options (its undo took the picks of a waiting tool away)
+
+
 def _remember_inputs(cls):
     """The options window at the bottom left re-runs the tool after an undo, and the undo also
     restores the selection from before the picks. So the tool keeps the names of its inputs (and its edges)
@@ -920,6 +926,7 @@ def _remember_inputs(cls):
         # read from them would be wrong
         context.view_layer.update()
         if self.sc_inputs:
+            _reruns[0] += 1
             obs = [bpy.data.objects.get(n) for n in json.loads(self.sc_inputs)]
             obs = [o for o in obs if o is not None]
             if obs:
@@ -1080,6 +1087,18 @@ def _not_itself(op, context, event, slots):
     return used
 
 
+def _past_surfaces(context, event):
+    """ctrl_click_adds for a tool that takes curves only: a click goes past the surfaces (its last one often lies on the curve)."""
+    from . import is_surface, picking
+    if event.value != 'PRESS' or context.scene.surfcore_pick_mode == "EDGE":
+        return ctrl_click_adds(context, event)
+    picking.out_of_reach.update(o.session_uid for o in bpy.data.objects if is_surface(o))
+    try:
+        return ctrl_click_adds(context, event)
+    finally:
+        picking.out_of_reach.clear()
+
+
 def _one_for_one(context, need, slots):
     """Change Inputs, a tool that takes a fixed number: a new pick beyond it replaces the first of its kind that was there
     (un-pick another with Shift+click to replace that one)."""
@@ -1129,6 +1148,86 @@ def _second_step(op, context):
     return True
 
 
+def _drop_stale(context):
+    """What an earlier run of the tool took (picked again by an undo or by its options window) is no input of the next one."""
+    from .edges import edge_key, picked, set_picked
+    from .picking import apply_pick
+    from .surftools import NEW, _pick_order, picked_inputs
+    order = {k: i for i, k in enumerate(_pick_order)}
+    anew = order.get(NEW, -1)
+    old = [bpy.data.objects[it[1]] for it in picked_inputs(context) if it[0] == "C" and order.get(it[1], -1) < anew]
+    if old:
+        apply_pick(context, old, "REMOVE")
+    edges = picked(context.scene)
+    keep = [e for e in edges if order.get(edge_key(e), -1) >= anew]
+    if len(keep) < len(edges):
+        set_picked(context.scene, keep)
+
+
+def _hold_picks(op, context):
+    """A tool that waits again: what an earlier run took is unpicked; its own picks are picked again after an option of that run was changed
+    (the options window goes back to before the picks). Ctrl+Z takes them away."""
+    from .edges import picked, set_picked
+    from .picking import apply_pick
+    from .surftools import note_keys
+    _drop_stale(context)
+    now = _pick_keys(context)
+    if op._sc_reruns != _reruns[0]:
+        op._sc_reruns = _reruns[0]
+        obs = [bpy.data.objects[n] for n in op._sc_held if n not in now and n in bpy.data.objects and n in context.view_layer.objects]
+        edges = [tuple(n.rsplit("|", 1)) for n in op._sc_held if n not in now and "|" in n and n not in bpy.data.objects]
+        edges = [e for e in edges if e[0] in bpy.data.objects]
+        if obs:
+            apply_pick(context, obs, "ADD")
+        if edges:
+            set_picked(context.scene, picked(context.scene) + edges)
+        if obs or edges:
+            note_keys([n for n in op._sc_held if n in {o.name for o in obs} or tuple(n.rsplit("|", 1)) in edges or n in now])
+            _redraw_views(context)
+        now = _pick_keys(context)
+    from . import is_surface
+    op._sc_held = [n for n in now if n not in bpy.data.objects or not is_surface(bpy.data.objects[n])]
+
+
+def _newest_options(op, context):
+    """A tool that waits again takes the options its last run ended with (they were changed in the options window since)."""
+    from .units import apply_memory
+    last = context.window_manager.operator_properties_last(op.bl_idname)
+    lengths = getattr(type(op), "_sc_length_defaults", {})
+    for p in op.properties.bl_rna.properties:
+        n = p.identifier
+        if n == "rna_type" or p.is_readonly or p.type in {'POINTER', 'COLLECTION'}:
+            continue
+        if n in lengths:
+            op.properties.property_unset(n)
+        elif last is not None and not p.is_hidden and not p.is_skip_save:
+            v = getattr(last, n)
+            setattr(op, n, tuple(v) if getattr(v, "__len__", None) and not isinstance(v, (str, set)) else v)
+    if lengths:
+        apply_memory(op, context, op.bl_idname)
+
+
+def _wait_again(idn):
+    """Alias keeps some tools running after they built (Skin: every two clicks another surface): the tool is started again and waits,
+    unless another one was chosen meanwhile. Its last run stays the last operation, with its options window."""
+    sid = _session["id"]
+
+    def start():
+        if _session["id"] != sid or waiting["tool"]:
+            return
+        from .history import _view_override
+        over = _view_override(bpy.context)
+        if over is None:
+            return
+        mod, fn = idn.split(".")
+        try:
+            with over, internal():
+                getattr(getattr(bpy.ops, mod), fn)('INVOKE_DEFAULT', True, sc_next=True)
+        except RuntimeError as e:
+            print(f"Surfcore: {idn}:", str(e).strip().splitlines()[-1])
+    _later(start)
+
+
 def _prepare(cls):
     """Give a tool the Alias start: show what it needs in the status bar and wait for the picks.
 
@@ -1160,7 +1259,10 @@ def _prepare(cls):
         ctrl_picked.clear()                     # Ctrl picks count only while this tool waits
         from .surftools import _keep_extra
         _keep_extra.clear()
-        ok, _exact = satisfied(idn, context)
+        again = getattr(self, "sc_next", False)
+        self._sc_took = False                   # a click or a box added an input
+        self._sc_held, self._sc_reruns = [], _reruns[0]
+        ok = not again and satisfied(idn, context)[0]
         self._sc_first = None
         self._sc_slots = _pick_keys(context) if self.sc_repick else None      # the inputs there are, waiting for others
         if ok and not self.sc_repick:           # the right objects are already picked
@@ -1218,9 +1320,16 @@ def _prepare(cls):
                 return {'RUNNING_MODAL'}
             return {'RUNNING_MODAL'} if handled else {'PASS_THROUGH'}
         slots, click = self._sc_slots, event.type == 'LEFTMOUSE'
-        if _not_itself(self, context, event, slots) if slots is not None and click else ctrl_click_adds(context, event):
+        pairs = slots is None and hasattr(self, "sc_pairs") and self.sc_pairs()       # (Skin: the second click builds)
+        if getattr(self, "sc_next", False):
+            _hold_picks(self, context)
+        had = set(_pick_keys(context)) if pairs and click else ()
+        if _not_itself(self, context, event, slots) if slots is not None and click else \
+                _past_surfaces(context, event) if click and hasattr(self, "sc_pairs") else ctrl_click_adds(context, event):
             if slots is not None:
                 _one_for_one(context, n, self._sc_slots)
+            if pairs and set(_pick_keys(context)) - had:
+                self._sc_took = True
             set_status(context, prompt_text(self.bl_label, idn, context))
             _redraw_views(context)
             return {'RUNNING_MODAL'}
@@ -1230,7 +1339,12 @@ def _prepare(cls):
         released = event.value == 'RELEASE' or (_box_pick[0] and event.type == 'MOUSEMOVE')
         if released and _box_pick[0]:
             _box_done(context)
-        ready = (event.type in {'RET', 'NUMPAD_ENTER', 'SPACE'} and event.value == 'PRESS') or \
+            self._sc_took = pairs
+            ok, exact = satisfied(idn, context)
+        both = pairs and released and self._sc_took and ok
+        if released:
+            self._sc_took = False
+        ready = both or (event.type in {'RET', 'NUMPAD_ENTER', 'SPACE'} and event.value == 'PRESS') or \
                 (n[2] and exact and released)   # fixed number picked: go on, as Alias does
         if ready:
             if not ok:
@@ -1241,7 +1355,12 @@ def _prepare(cls):
             if _second_step(self, context):     # Alias: after Go the tool asks for one more input
                 return {'RUNNING_MODAL'}
             set_status(context, None)
-            return self.execute(context)
+            if getattr(self, "sc_next", False):
+                _newest_options(self, context)
+            r = self.execute(context)
+            if pairs and 'FINISHED' in r:
+                _wait_again(idn)
+            return r
         set_status(context, prompt_text(self.bl_label, idn, context))
         return {'PASS_THROUGH'}
 
@@ -1286,12 +1405,12 @@ OTHER_TOOLS = {
                             "(tool settings: degree, tolerance, maximum spans)",
     "surfcore.pick_tool": "Pick: click picks, Ctrl+click adds, drag a box; Alt+Shift+C / O: controls on / off",
     "surfcore.move_tool": "Move: drag with LMB (X) / MMB (Y) / RMB (Z); ortho views: LMB free, MMB horizontal, "
-                          "RMB vertical   Alt: grid  Ctrl: point  Ctrl+Alt: curve snap",
-    "surfcore.rotate_tool": "Rotate: drag with LMB (X) / MMB (Y) / RMB (Z) around the pivot",
-    "surfcore.scale_tool": "Scale: drag left = uniform about the pivot; in an orthographic view middle = horizontal, right = vertical",
+                          "RMB vertical   Alt: grid  Ctrl: point  Ctrl+Alt: curve snap  Shift while dragging: finer",
+    "surfcore.rotate_tool": "Rotate: drag with LMB (X) / MMB (Y) / RMB (Z) around the pivot   Shift while dragging: finer",
+    "surfcore.scale_tool": "Scale: drag left = uniform about the pivot; in an orthographic view middle = horizontal, right = vertical   Shift while dragging: finer",
     "surfcore.transform_cv_tool": "Transform CV: click CVs to pick (Shift adds), drag to transform them as the tool settings say "
                                  "(Transform, Mode, Pick Type)   Alt: grid  Ctrl: point  Ctrl+Alt: curve  Tab: type",
-    "surfcore.scale_np_tool": "Non-p Scale: drag with LMB (X) / MMB (Y) / RMB (Z)",
+    "surfcore.scale_np_tool": "Non-p Scale: drag with LMB (X) / MMB (Y) / RMB (Z)   Shift while dragging: finer",
 }
 
 

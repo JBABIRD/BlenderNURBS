@@ -179,7 +179,7 @@ def skin_build(sc, curves, spec):
         curves = [curve_part(sc, c, *r) for c, r in zip(curves, spec["range"])]
     if spec.get("flow") and len(curves) == 2:
         curves = flow_curves(sc, curves[0], curves[1], *spec["flow"])
-    S = sc.surface_skin(list(curves))
+    S = skin_open(sc, curves, spec)
     ex, crown = spec.get("explicit"), spec.get("crown")
     ruled = S[1] == 1 and S[5] == 2
     if ex:
@@ -728,6 +728,44 @@ def _bspline_basis(knots, p, ts):
             N = M_
         out[r] = N[:n]
     return out
+
+
+def skin_through(sc, curves):
+    """One surface through three or more curves as Alias 2027.1 (alias_check/SKIN_2027.md): degree 2 across for three curves, else 3; it passes
+    through every curve at the running sum of the smallest distances between the CV pairs of neighbours, with a knot at every curve but the first
+    two and the last two. Curves that have a CV in common (to 0.0005 mm) would share a parameter: Alias builds nothing there, Surfcore takes
+    the mean distances for all gaps then (its own; 0.001 mm apart Alias still takes the smallest distance, and so does this)."""
+    from .units import mm_per_unit
+    r = curves[0]
+    for c in curves[1:]:
+        r, _c = compatible_pair(sc, r, c)
+    cs = [compatible_pair(sc, r, c)[1] for c in curves]
+    n, nu = len(cs), len(cs[0][2])
+    P = np.array([c[2] for c in cs], dtype=np.float64)
+    W = np.array([[1.0] * nu if c[3] is None else c[3] for c in cs], dtype=np.float64)
+    D = np.linalg.norm(np.diff(P, axis=0), axis=2)
+    gaps, mean = D.min(axis=1), D.mean(axis=1)
+    if mean.min() <= 0.0:
+        raise ValueError("two neighbouring curves lie on each other")
+    if gaps.min() * mm_per_unit() < 5e-4:
+        gaps = mean
+    t = np.concatenate([[0.0], np.cumsum(gaps)]) / gaps.sum()
+    t[-1] = 1.0
+    q = min(3, n - 1)
+    kv = [0.0] * (q + 1) + [float(x) for x in t[2:n - 2]] + [1.0] * (q + 1)
+    B = _bspline_basis(kv, q, np.minimum(t, 1.0 - 1e-15))
+    B[-1] = [0.0] * (n - 1) + [1.0]
+    H = np.linalg.solve(B, np.concatenate([P * W[..., None], W[..., None]], axis=2).reshape(n, -1)).reshape(n, nu, 4).transpose(1, 0, 2)
+    if H[..., 3].min() <= 0.0:
+        raise ValueError("the weights of the curves do not allow one surface through all of them")
+    Q = H[..., :3] / H[..., 3:]
+    return (cs[0][0], q, [float(x) for x in cs[0][1]], kv, nu, n, [tuple(map(float, x)) for x in Q.reshape(-1, 3)],
+            [float(x) for x in H[..., 3].reshape(-1)] if any(c[3] is not None for c in cs) else None)
+
+
+def skin_open(sc, curves, spec):
+    """The skin from the first curve to the last (histories without "sections": Surfcore's own parameters)."""
+    return skin_through(sc, curves) if spec.get("sections") and len(curves) > 2 else sc.surface_skin(list(curves))
 
 
 def skin_closed(sc, curves):

@@ -220,7 +220,10 @@ def _corner_blend(sp):
 def _draft(sp):
     if sp.get("normal"):
         return [{"draft_type": "NORMAL", "flip": sp.get("side", 1.0) < 0}]
-    o = {"flip": sp.get("side", 1.0) < 0, "side_rule": "", "radial": bool(sp.get("radial")), "angle_calc": "ROT" + sp.get("rot", "3D")}
+    o = {"flip": sp.get("side", 1.0) < 0, "side_rule": "", "radial": bool(sp.get("radial")), "angle_calc": "ROT" + sp.get("rot", "3D"),
+         "refit": bool(sp.get("refit"))}
+    if sp.get("picked_vector"):
+        return [{**o, "pull": "PICKED", "picked_vector": sp["picked_vector"]}]
     k, s = _axis(sp["pull"])
     return ([{**o, "pull": k}] if k and s > 0 else []) + [{**o, "pull": "VECTOR", "pull_vector": sp["pull"]}]
 
@@ -269,7 +272,8 @@ def _tubular(sp):
     import bpy
     from .tuboffset import points_text
     per = sp.get("periodic")
-    o = {"tangent_offset": sp.get("toff", 0.0), "normal_offset": sp.get("noff", 0.0),
+    o = {**({"tangent_factor": sp["tfac"], "normal_factor": sp["nfac"], "old_offsets": False} if "tfac" in sp else
+            {"tangent_offset": sp.get("toff", 0.0), "normal_offset": sp.get("noff", 0.0), "old_offsets": True}),
          "radius_points": points_text(sp.get("radii") or [], bpy.context.scene),
          "end_rule": sp.get("ends", "")}
     if sp["tool"] == "TUBOFF":
@@ -345,7 +349,8 @@ SPECIAL = {
     "EXTRUDE": _extrude, "EXTRUDEPATH": _extrude, "REVOLVE": _revolve, "MULTIBLEND": _multi_blend, "MULTIBLEND3": _multi_blend,
     "FILLET": _fillet, "FILLETSET": _fillet, "PROFILE": _profile, "PROFILETOUCH": _profile, "SYMFILLET": _sym_fillet,
     "SYMFILLETLINE": _range_explicit, "BRIDGEFILLET": _range_explicit,
-    "SKIN": lambda sp: [{"multiple": len(sp["curves"]) < 3, "chain_rule": "ALIAS2027" if "piece" in sp else "", **_crown(sp)}],
+    "SKIN": lambda sp: [{"multiple": "bezier" in sp, "chain_rule": "ALIAS2027" if "piece" in sp else "", "section_rule": sp.get("sections", ""),
+                         **_crown(sp)}],
     "ALIGN": lambda sp: [{"continuity": sp["level"], "sc_ends": f'["{sp["slave_end"]}", "{sp["master_end"]}"]',
                           "attach": sp.get("attach", 1.0 if sp["master_end"] == "end" else 0.0), "curve_type": sp.get("type", "UV"),
                           **({"sc_view": sp["dir"]} if sp.get("vector") == "VIEW" else {})}],
@@ -354,6 +359,8 @@ SPECIAL = {
     "TUBOFF": _tubular, "TUBOFFCOS": _cos_offset, "OFFSET": _surface_offset, "OFFSETWALL": _surface_offset, "COMBINE": _combine,
     "SRFMESH": _from_mesh, "FILLETFLANGE": lambda sp: [{"wall_rule": "ALIAS2027" if sp.get("ball") else ""}],
     "TFLANGE": lambda sp: [{"wall_rule": "ALIAS2027" if sp.get("ball") else ""}],
+    "PANELGAP": lambda sp: [{"run_rule": "ALIAS2027" if sp.get("smooth") else ""}],
+    "PROFILEBLEND": lambda sp: [{"span_rule": "ALIAS2027" if sp.get("one_span") else ""}],
     "SUBDNURBS": lambda sp: [{"tolerance": sp["tolerance"], "angle": sp["angle"], "levels": sp["levels"],
                            "per_face": bool(sp.get("each")), "faces": json.dumps({sp["meshes"][0]: sp["faces"]}) if sp.get("faces") else ""}],
     "MESHPROJCURVE": lambda sp: [{"direction": "VIEW", "sc_view": [s * x for x in sp["dir"]]} for s in (-1.0, 1.0)],

@@ -563,20 +563,23 @@ def _family(ob, mine=()):
         own = ("k", "piece", "part", "retrim", "retrim_sides", "retrim_at", "cutter", "cos", "loops")
         base = {k: v for k, v in spec.items() if k not in own}
         obs = []
+        cut = 5 if "borders" in spec else 0                          # (Panel Gap over several panels: a side's further pieces are numbered 5, 10 ... above its first)
+        same = lambda sp, x: sp.get(x) == spec.get(x) or (x == "piece" and cut and sp.get(x) is not None and sp[x] % cut == spec[x] % cut)
         for o in bpy.data.objects:
             sp = json.loads(o[BUILD_KEY]) if BUILD_KEY in o and '"run"' in o[BUILD_KEY] else {}
-            if all(sp.get(x) == spec.get(x) for x in ("piece", "part")) and {k: v for k, v in sp.items() if k not in own} == base:
+            if all(same(sp, x) for x in ("piece", "part")) and {k: v for k, v in sp.items() if k not in own} == base:
                 obs.append(o)
-        obs = _one_each(obs, ob, mine, "k")
+        obs = _one_each(obs, ob, mine, *(("k", "piece") if cut else ("k",)))
     return obs, names, sides, not str(spec.get("section", "")).startswith("G0_CHAMFER")
 
 
-def _one_each(obs, ob, mine, key):
-    """One object for each piece number, in order: `ob` itself, those named in `mine`, else the first."""
+def _one_each(obs, ob, mine, *keys):
+    """One object for each piece number (keys: what numbers them in the history), in order: `ob` itself, those named in `mine`, else the first."""
     from .surftools import BUILD_KEY
     found = {}
     for o in sorted(obs, key=lambda o: (o != ob, o.name not in mine)):
-        found.setdefault(json.loads(o[BUILD_KEY]).get(key) or 0, o)
+        sp = json.loads(o[BUILD_KEY])
+        found.setdefault(tuple(sp.get(k) or 0 for k in keys), o)
     return [found[k] for k in sorted(found)]
 
 

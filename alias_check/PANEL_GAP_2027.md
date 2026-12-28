@@ -124,5 +124,49 @@ case | fillets | flanges | closeout | before: fillets | flanges | closeout
 4 | 0.034 / 0.040 | 0.035 / 0.041 | 0.021 | 0.381 / 0.749 | 0.396 / 1.672 | 0.680
 
 Spans along: Surfcore 1 to 4 where Alias has 2 to 4 (before 7 to 18). The outer corners lie up to 0.10 mm (cases 1, 2), 0.19 mm (case 3) and 0.41 mm (case 4) from Alias'.
-Not changed and not compared: a run of several curves (Chain Select), tooled gaps, the sharp-edge gap: these keep the rule from before.
+Not changed and not compared: tooled gaps and the sharp-edge gap: these keep the rule from before.
+
+## Chain Select (Alias 2027.1, 2026-12-28)
+
+`panel_gap_chain_2027.json`: default options, one click on the first curve. 0: flat panel, three curves on surface; 1: curved panel, the same three; 2: one line over three curved panels.
+`panel_gap_angles_2027.json`: the panels of case 2, a line at 80, 60 and 45 degrees to the borders.
+
+- One piece per curve and side; neighbours share their end row and are tangent; the knots run on along the run.
+- **A side is cut twice at every border: where the line crosses it and where the side's own contact line does.** So at 15 of the 16 joints and sides recorded. The one exception is the primary side
+  at the second border of case 2: one cut, 0.07 mm before the place where the contact crosses, none where the line does. It is no tolerance on how near the two cuts are: there they would be 0.55 mm
+  apart, and at the first border of the same run Alias cuts twice 0.42 mm apart. Surfcore cuts twice there too.
+- **Spans at a joint.** Where the panels' curvature jumps at a border the directions along the run differ on its two sides (by 0.2 to 1.4 degrees here), and the shared direction bends both pieces'
+  ends. Alias adds no spans for that: the spans are those a piece needs with its own directions at the ends (51 of the 52 fillet pieces of the six runs; with the shared directions 41). The one left is
+  the first secondary piece of case 0: 2 spans in Alias, 1 here.
+- The rules of the single curve hold along a run (section, curvature past the ends, 0.01 mm for the spans).
+
+Surfcore (history keys `"smooth": true`, `"borders"`: where a member's piece is cut, so that the number of pieces stays; runs without them keep their shape). Largest distance both ways over the
+whole surfaces in mm (primary fillet / flange, secondary fillet / flange), spans per piece:
+
+case | now | spans now | spans in Alias | before | spans before
+--- | --- | --- | --- | --- | ---
+0 | 0.012 / 0.011, 0.010 / 0.010 | 1 2 1, 1 2 1 | 1 2 1, 2 2 1 | 0.158 / 0.158, 0.470 / 0.470 | 7 4 10, 9 6 16
+1 | 0.011 / 0.010, 0.028 / 0.016 | 1 2 1, 1 2 1 | 1 2 1, 1 2 1 | 0.152 / 0.243, 0.438 / 0.613 | 7 3 11, 9 7 15
+2 | 0.020 / 0.020, 0.018 / 0.019 | 1 each | 1 each | 0.180 / 0.242, 0.290 / 0.425 | 5 1 1, 2 1 5
+80 degrees | 0.032 / 0.032, 0.037 / 0.038 | 1 each | 1 each | |
+60 degrees | 0.089 / 0.089, 0.088 / 0.092 | 1 each | 1 each | |
+45 degrees | 0.101 / 0.102, 0.104 / 0.107 | 1 each | 1 each | |
+
+The turned lines: the distance is all at the first border (y 60), where the panels' curvature jumps, and fades out over half a piece. At the second border (no jump) it is 0.002 on the primary fillet,
+0.009 on the secondary. Alias' own contact cuts at the first border are not quite on it either (y 59.981 to 59.999). Distance from Surfcore's cuts to Alias', over the whole section, in mm (two cuts
+each, in the order of the run):
+
+line | first border, primary | secondary | second border, primary | secondary
+--- | --- | --- | --- | ---
+80 degrees | 0.054, 0.029 | 0.036, 0.038 | 0.004, 0.002 | 0.009, 0.009
+60 degrees | 0.142, 0.059 | 0.061, 0.090 | 0.014, 0.007 | 0.010, 0.009
+45 degrees | 0.109, 0.094 | 0.057, 0.117 | 0.105, 0.052 | 0.012, 0.033
+
+(The 0.105 is a shift along the run: the surfaces lie on each other there.) How Alias spreads the jump was not found. Surfcore's pieces are up to 0.034 mm from the exact sections at such a border;
+with 2 to 4 spans it was 0.01, and as far from Alias.
+
+Joints: gap 0, tangent planes within 1e-10 degrees (Alias 0.004 degrees on one panel, 0.09 over panels). The five single lines of `panel_gap_closeout_2027.json` picked as two halves give Alias'
+surfaces within 0.02 mm, 0.06 on the two strongly bent ones, closeout too (before up to 1.7 mm, closeout 8.8 mm). Closeout Flanges, Surface Type Single surface and other sections along a run
+were not recorded.
+
 

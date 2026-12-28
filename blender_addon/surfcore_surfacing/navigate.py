@@ -32,7 +32,8 @@ track; the dolly in perspective moves the eye on its line to the point, which st
 1 + (0.01605 per pixel + 0.0004) of each mouse step (- for in), so it never gets past the point; an orthographic view zooms about it at
 the usual rate. Its settings from Alias' help, not measured (poi.py): None: turns about the scene's origin, dolly and zoom to the mouse; Dynamic: turns
 about the point, no Dolly to Point; Dolly to Mouse: the dolly goes along the line of sight under the cursor (where the drag began, at the
-usual rate along the view's axis), Dolly to Point first when the point is there. The track over the whole view was 0.28 to 0.43 of the distance to the point in five recordings (no rule found): TRACK_POI.
+usual rate along the view's axis), Dolly to Point first when the point is there. Allow Axis Constrained Tumble (on, as in Alias): from the
+help's text, its thresholds are Surfcore's own (`Constraint`). The track over the whole view was 0.28 to 0.43 of the distance to the point in five recordings (no rule found): TRACK_POI.
 """
 
 import math
@@ -55,6 +56,10 @@ POI_STEP_PX = 10.0                  # longer mouse steps count as several (Alias
 CLOSEST = 1e-4                      # the dolly stops at this part of the distance the view had at the point
 TRACK_POI = 0.35                    # of the distance to the Point of Interest, for a drag over the whole view
 CLICK_PX = 3                        # moved less: a click, not a drag
+# Axis Constrained Tumble; Alias' help gives no numbers, so these are Surfcore's own, for each step of Constraint Sensitivity (Alias' default: 3)
+CONSTRAIN_AFTER_PX = 10.0           # the first so many pixels of a drag say whether it is constrained
+CONSTRAIN_DEG = 4.0                 # constrained when they lie within so many degrees x sensitivity of level or upright
+CONSTRAIN_LEAVE_PX = 10.0           # free again when the mouse goes so many pixels x sensitivity aside
 _looks = {}                         # view -> {"pivot", "size": the point looked at and its distance, "left": the view as left}
 
 
@@ -83,6 +88,52 @@ def tumble(q, dx, dy, width, height, nav):
     axis = up if nav == "AZIMUTH_TWIST" else Vector((0.0, 0.0, 1.0))
     r = Quaternion(axis, -h) @ Quaternion(right, v)
     return (r @ q).normalized()
+
+
+class Constraint:
+    """Allow Axis Constrained Tumble (Alias' preference): a tumble that begins level or upright turns about one axis only until the mouse goes
+    clearly aside; then it is free for the rest of the drag. step(dx, dy): the pixels to tumble by for a mouse step of dx, dy pixels."""
+
+    def __init__(self, sensitivity):
+        self.sens = sensitivity
+        self.way = None if sensitivity else "FREE"      # None: not decided yet; 0 / 1: only dx / dy counts; "FREE"
+        self.sum = [0.0, 0.0]
+        self.used = [0.0, 0.0]
+        self.aside = 0.0
+
+    def _spread(self):
+        return math.tan(math.radians(min(CONSTRAIN_DEG * self.sens, 44.0)))
+
+    def step(self, dx, dy):
+        if self.way == "FREE":
+            return dx, dy
+        d = (dx, dy)
+        if self.way is None:
+            self.sum = [a + b for a, b in zip(self.sum, d)]
+            m = 0 if abs(self.sum[0]) >= abs(self.sum[1]) else 1
+            if math.hypot(*self.sum) >= CONSTRAIN_AFTER_PX:
+                self.way = m if abs(self.sum[1 - m]) <= self._spread() * abs(self.sum[m]) else "FREE"
+            want = list(self.sum)                       # (the smaller part waits until it is decided)
+            if self.way != "FREE":
+                want[1 - m] = 0.0
+            out = [a - b for a, b in zip(want, self.used)]
+            self.used = want
+            return tuple(out)
+        # aside counts what the mouse goes beyond the spread, so that a long drag that is a little slanted stays constrained
+        along, over = abs(d[self.way]) * self._spread(), self.aside + d[1 - self.way]
+        self.aside = math.copysign(max(abs(over) - along, 0.0), over)
+        if abs(self.aside) > CONSTRAIN_LEAVE_PX * self.sens:
+            self.way = "FREE"                           # (from here on: what was not turned so far stays so, the view does not jump)
+        return (d[0], 0.0) if self.way == 0 else (0.0, d[1]) if self.way == 1 else d
+
+
+def constraint(context):
+    """The Constraint of a new tumble, by the preferences."""
+    try:
+        p = context.preferences.addons[__package__].preferences
+        return Constraint(p.tumble_sensitivity if p.constrain_tumble else 0)
+    except (KeyError, AttributeError):
+        return Constraint(3)
 
 
 def twist(q, dx):
@@ -312,7 +363,8 @@ class _NavBase:
 class SURFCORE_OT_view_tumble(_NavBase, bpy.types.Operator):
     """Tumble the view as Alias (Shift+Alt+left) about the Point of Interest (a Shift+Alt+click on a surface or curve puts it there), else
     about the point looked at: horizontal about the view's up axis (Azimuth/Twist) or world Z
-    (Tumble/Zoom), vertical about the view's right axis; Settings > Navigate"""
+    (Tumble/Zoom), vertical about the view's right axis; Settings > Navigate. A drag that begins level or upright turns about that one
+    axis until the mouse goes clearly aside; Settings > Allow Axis Constrained Tumble"""
     bl_idname = "surfcore.view_tumble"
     bl_label = "Tumble"
     button = 'LEFTMOUSE'
@@ -322,6 +374,8 @@ class SURFCORE_OT_view_tumble(_NavBase, bpy.types.Operator):
 
     def step(self, context, rv3d, dx, dy):
         r = context.region
+        self.constraint = getattr(self, "constraint", None) or constraint(context)      # (one for each drag)
+        dx, dy = self.constraint.step(dx, dy)
         _leave_side_view(rv3d)
         turn(rv3d, tumble(rv3d.view_rotation, dx, dy, r.width, r.height, self.nav), about(self.look))
 
@@ -401,6 +455,9 @@ class SURFCORE_OT_look_at(bpy.types.Operator):
         return bpy.ops.view3d.view_selected.poll()
 
     def execute(self, context):
+        from . import nonprop
+        if nonprop.look_at(context):                # (Set Non Proportional View: the ratio of its scales stays)
+            return {'FINISHED'}
         rv3d = context.region_data
         poi.clear()                                 # (as Alias)
         forget(rv3d)

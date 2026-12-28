@@ -12,6 +12,8 @@ extends to the very ends of the target curve"; dragged, only that part of the ta
 deviation are shown anew while the mouse moves (a fit that takes long: when the button is let go). With history; several curves
 fitted in one run have arrows each (class Fits). "Click on the remaining part ... to fit a curve to that portion only. A second fitted
 curve appears"; "each fitted curve can be selected independently": a click on another fit of the target opens it (Query Edit).
+A click on another curve fits that one as well, one that is fitted already gets its arrows back, a click on nothing changes nothing
+(Alias 2027.1, alias_check/ANSWERS_2027-12-28.md; surface edges with the pick mode Edge).
 Not built, as the help does not say how they work: the snap points that appear while dragging (light blue divisions,
 pink crosses); that a single arrowhead points outward is taken over from Range.
 Curve Section, Criterion Parameter or Distance (Alias' help): "Green locators show the current sectioning point for each curve. Drag
@@ -102,7 +104,7 @@ class Range:
 
 class Fit(Range):
     """Start and End of Fit Curve (fractions of the target curve's parameter range), with the fit and its deviation as they change."""
-    status = ("Fit Curve: drag the arrows along the curve to fit only a part of it, click the rest of the curve to fit that too; "
+    status = ("Fit Curve: drag the arrows along the curve to fit only a part of it, click the rest of the curve or another one to fit that too; "
               "Esc, Enter or right click: done")
     SLOW = 0.5                                          # seconds: a fit that takes longer waits for the end of the drag
 
@@ -117,7 +119,7 @@ class Fit(Range):
         self.new = self.far = None                      # while dragging: the fit and (point on the target, on the fit, distance)
 
     def hit(self, region, rv3d, mouse):
-        return super().hit(region, rv3d, mouse) or self.beside(region, rv3d, mouse)
+        return super().hit(region, rv3d, mouse) or self.beside(region, rv3d, mouse) or _fit_next({self.name}, {self.key}, region, mouse)
 
     def beside(self, region, rv3d, mouse):
         """What a click off the arrows is on: ("REST", start, end): a part of the target without a fit; ("FIT", name): another of its fits."""
@@ -143,7 +145,8 @@ class Fit(Range):
     def go(self, key):
         """A click on something else (`beside`): from a timer, the tool runs again."""
         name, key = self.name, tuple(key)
-        bpy.app.timers.register(lambda: _fit_rest(name, key[1:]) if key[0] == "REST" else _fit_other(key[1]), first_interval=0.01)
+        bpy.app.timers.register(lambda: _fit_other(key[1]) if key[0] == "FIT" else _fit_rest(name, *(((0.0, 1.0), key[1:]) if key[0] == "CURVE" else (key[1:],))),
+                                first_interval=0.01)
 
     def at_end(self, i):
         return self.r[i] == float(i)
@@ -262,7 +265,8 @@ class Fits:
             if key is not None and not (key[0] == "FIT" and key[1] in {g.name for g in self.fits}):
                 self.asked = f
                 return key
-        return None
+        self.asked = self.fits[self.cur]
+        return _fit_next({f.name for f in self.fits}, {f.key for f in self.fits}, region, mouse)
 
     def go(self, key):
         self.asked.go(key)
@@ -324,23 +328,53 @@ def _run_of(ob):
     return obs
 
 
-def _fit_rest(name, rng):
+def _fit_next(fits, targets, region, mouse):
+    """What a click beside the target is on: ("CURVE", name, edge or None): something to fit as well; ("FIT", name): the fit it has already;
+    ("EMPTY",): nothing, or the fits at hand and their targets; None: another object, which Blender picks. fits, targets: those at hand."""
+    from .curveedit import fits_of
+    from .history import _json
+    from .picking import pick_object_at
+    ctx = bpy.context
+    area = next((a for w in ctx.window_manager.windows for a in w.screen.areas if any(r == region for r in a.regions)), None)
+    if area is None:
+        return None
+    with ctx.temp_override(area=area, region=region):
+        if ctx.scene.surfcore_pick_mode == "EDGE":
+            from .edges import edge_at
+            key = edge_at(bpy.context, mouse)
+        else:
+            ob = pick_object_at(bpy.context, mouse, "CURVES")
+            key = (ob.name, None) if ob is not None and "sc_curve" in ob else None
+        if key is None:
+            return None if pick_object_at(bpy.context, mouse, "OBJECT") is not None else ("EMPTY",)
+    if key in targets or key[0] in fits:
+        return ("EMPTY",)
+    if key[1] is None:
+        sp = _json(object_named(key[0]), "sc_build") or {}
+        if sp.get("tool") == "FIT" and (sp.get("edge") or len(sp["curves"]) == 1):
+            return "FIT", key[0]
+    own = fits_of(key)
+    return ("FIT", own[0][2].name) if own else ("CURVE", *key)
+
+
+def _fit_rest(name, rng, target=None):
     from .history import _view_override
     over = _view_override(bpy.context)
     if object_named(name) is not None and over is not None:
         with over:
-            fit_rest(bpy.context, object_named(name), rng)
+            fit_rest(bpy.context, object_named(name), rng, target)
     return None
 
 
-def fit_rest(ctx, ob, rng):
-    """Fit Curve again on the target of the fit `ob`, for the part rng, with that fit's options: a second fit with arrows of its own."""
+def fit_rest(ctx, ob, rng, target=None):
+    """Fit Curve again on the target of the fit `ob` (or on another one, (name, edge or None)), for the part rng, with that fit's options: a second
+    fit with arrows of its own."""
     from .curveedit import fit_key, fit_sources
     from .edges import edge_key
     from .history import _set_picks, candidates, manipulators, to_call
     from .surftools import NEW
     spec = json.loads(ob["sc_build"])
-    n, edge = fit_key(fit_sources(spec)[0])
+    n, edge = target or fit_key(fit_sources(spec)[0])
     idname, options, _picks = candidates(ob)[0]
     options = {**options, "degree": spec["degree"], "spans": spec["spans"], "start": rng[0], "end": rng[1], "ranges": "", "join": False, "history": True}
     _set_picks(ctx, {"obs": [] if edge else [n], "edges": [(n, edge)] if edge else [], "order": [NEW, edge_key((n, edge)) if edge else n]})

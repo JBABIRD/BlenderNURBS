@@ -42,7 +42,12 @@ for o in list(bpy.data.objects):
     bpy.data.objects.remove(o)
 for m in list(bpy.data.materials):
     bpy.data.materials.remove(m)
-a, b, c = (patch(n, x) for n, x in (("A", 0), ("B", 100), ("C", 200)))
+a, b, c, g, z = (patch(n, x) for n, x in (("A", 0), ("B", 100), ("C", 200), ("G", 300), ("Z", 400)))
+pick(g)
+go.shader_assign(shader="grille_honeycomb")
+sl.shader_on(g).node_tree.nodes["Honeycomb"].inputs["Cell Size"].default_value = 17.0
+pick(z)
+go.shader_assign(shader="zebra_stripes")
 pick(a, b)
 go.shader_assign(shader="leather_tan")
 pick(c)
@@ -74,6 +79,14 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
     m = sl.material_of("leather_tan")
     ok("the library's shader in the opened file: the edited one, no second", m.name == "Seat" and abs(sn.color_socket(m).default_value[1] - 0.2) < 1e-6
        and sum(x.get("sc_shader") == "leather_tan" for x in bpy.data.materials) == 1, m.name)
+    m = sl.shader_on(bpy.data.objects["G"])
+    ok("Honeycomb Grille: its openings and the changed size kept, in this scene's millimetres", m.get("sc_shader") == "grille_honeycomb"
+       and m.surface_render_method == 'DITHERED' and m.use_transparent_shadow
+       and next(n for n in m.node_tree.nodes if n.type == 'BSDF_PRINCIPLED').inputs["Alpha"].is_linked
+       and m.node_tree.nodes["Honeycomb"].inputs["Cell Size"].default_value == 17.0
+       and all(abs(x.outputs[0].default_value * k - 1) < 1e-5 for x in sn.unit_nodes(bpy.data)), m.name)
+    ok("Zebra Stripes is a shader, the shade Zebra leaves it alone", on("Z") == "Zebra Stripes"
+       and root.display_child(bpy.data.objects["Z"]).material_slots[0].material.name == "Zebra Stripes", on("Z"))
     ok("current shader kept", sl.current(bpy.context.scene) == "=Chrome Copy", bpy.context.scene.surfcore_shader)
     col, name = cad.object_color(bpy.data.objects["A"])
     ok("export: colour and name", name == "Seat" and abs(col[0] - cad.linear_to_srgb(0.1)) < 1e-4, col, name)

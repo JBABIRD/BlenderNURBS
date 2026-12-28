@@ -824,7 +824,7 @@ def steps():
                 yield from press(label)
                 x0, x1, y0, y1 = limits()
                 yield from box((x0 + 60, y0 + 20), (x1 - 40, y1 - 10))
-                if c.get("enter") or prompts.waiting["tool"]:
+                if c.get("enter") or prompts.waiting["tool"] and not c.get("goes_on"):       # (goes_on: it built and waits for the next inputs)
                     names_in = picked()
                     ok("box", {p for p, _t in first} <= names_in, "a box drag picks the inputs", names_in)
                     yield from key('RET')

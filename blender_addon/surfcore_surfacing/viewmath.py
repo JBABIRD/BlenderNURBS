@@ -4,13 +4,53 @@
 Blender's own functions go through the inverse of a 32-bit matrix that contains the clip range: in a turned orthographic
 view with the default Clip End (1000) they are 11 pixels off at a view distance of 0.5 and more than 100 at 0.05, and in a
 perspective view with a very small Clip Start some 3 pixels. Here only the view's rotation, place and scale are used, as
-they stand in its two matrices."""
+they stand in its two matrices.
+
+A view that is shown stretched (nonprop.py, Set Non Proportional View) has a map of its own (nonpropmath.Map) between its pixels and
+space: `stretched` gives it. All functions here answer for the stretched picture then, so whatever takes its mouse and its pixels from this
+module works in it; what needs Blender's own matrices asks `projection` and `plane_of` instead of the RegionView3D."""
 import numpy as np
 from bpy_extras import view3d_utils as _blender
 from mathutils import Vector
 
-location_3d_to_region_2d = _blender.location_3d_to_region_2d
 BACK = 1000.0                    # an orthographic ray starts this many view distances before the view's centre
+_maps = {}                       # region pointer -> its map, while that view is shown stretched
+
+
+def stretched(region):
+    """The map (nonpropmath.Map) of a region that is shown stretched, else None."""
+    return _maps.get(region.as_pointer()) if _maps and hasattr(region, "as_pointer") else None
+
+
+def location_3d_to_region_2d(region, rv3d, coord, *, default=None):
+    """The pixel of a point in space; `default` behind the viewer."""
+    m = stretched(region) if _maps else None
+    if m is None:
+        return _blender.location_3d_to_region_2d(region, rv3d, coord, default=default)
+    return Vector(m.pixels(coord)[0])
+
+
+def projection(region, rv3d):
+    """RegionView3D.perspective_matrix as an array (4 x 4): space to -1 .. 1 across and up the region."""
+    m = stretched(region) if _maps else None
+    if m is None:
+        return np.array(rv3d.perspective_matrix, dtype=np.float64)
+    M = np.zeros((4, 4))
+    for r, size, length, at in ((0, region.width, m.sx, m.at[0]), (1, region.height, m.sy, m.at[1])):
+        M[r, :3] = m.axes[r] * 2.0 / (length * size)
+        M[r, 3] = 2.0 * at / size - 1.0 - M[r, :3] @ m.centre
+    M[2, :3], M[3, 3] = -m.axes[2] / (region.width * m.sx), 1.0
+    M[2, 3] = -M[2, :3] @ m.centre
+    return M
+
+
+def plane_of(region, rv3d):
+    """(right, up, orthographic) of a view: the directions along its plane, of length 1."""
+    m = stretched(region) if _maps else None
+    if m is not None:
+        return m.axes[0], m.axes[1], True
+    vm = rv3d.view_matrix.to_3x3().transposed()
+    return np.array(vm.col[0], dtype=np.float64), np.array(vm.col[1], dtype=np.float64), not rv3d.is_perspective
 
 
 def _view(region, rv3d, coord):
@@ -30,6 +70,9 @@ def _view(region, rv3d, coord):
 
 def region_2d_to_vector_3d(region, rv3d, coord):
     """The direction away from the viewer through the mouse, length 1."""
+    m = stretched(region) if _maps else None
+    if m is not None:
+        return Vector(-m.axes[2])
     v = _view(region, rv3d, coord)
     if v is None:
         return _blender.region_2d_to_vector_3d(region, rv3d, coord)
@@ -41,6 +84,9 @@ def region_2d_to_vector_3d(region, rv3d, coord):
 def region_2d_to_origin_3d(region, rv3d, coord, *, clamp=None):
     """Where the ray under the mouse starts: the eye, or in an orthographic view a point in front of everything within
     BACK view distances of the view's centre (never farther than Clip End)."""
+    m = stretched(region) if _maps else None
+    if m is not None:
+        return Vector(m.place(coord, BACK * max(rv3d.view_distance, region.width * m.sx)))
     v = _view(region, rv3d, coord) if clamp is None else None
     if v is None or not rv3d.is_perspective and (rv3d.view_perspective == 'CAMERA' or not hasattr(rv3d, "view_location")):
         return _blender.region_2d_to_origin_3d(region, rv3d, coord, clamp=clamp)
@@ -54,6 +100,9 @@ def region_2d_to_origin_3d(region, rv3d, coord, *, clamp=None):
 
 def region_2d_to_location_3d(region, rv3d, coord, depth_location):
     """The place under the mouse in the plane through `depth_location` facing the view."""
+    m = stretched(region) if _maps else None
+    if m is not None:
+        return Vector(m.place(coord, float(m.depth(depth_location))))
     v = _view(region, rv3d, coord)
     if v is None:
         return _blender.region_2d_to_location_3d(region, rv3d, coord, Vector(depth_location))

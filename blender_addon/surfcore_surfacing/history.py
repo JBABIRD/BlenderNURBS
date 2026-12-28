@@ -449,7 +449,7 @@ LINK_KEYS = (BUILD, "sc_sblend", "sc_corner", STITCH)
 PICK_KEYS = ("sc_build", "sc_align")                    # (Align: the history is on the picked object itself)
 OWN_START = {"surfcore.align", "surfcore.curve_align"}  # of these the tools that read the object's CVs from before in that history
 _CUTS = ("retrim", "retrim_at", "retrim_sides", "cut_ends", "edge_line")
-_NOT_OPTIONS = {"rna_type", "sc_options_only", "sc_inputs", "sc_input_edges", "sc_applied", "sc_reopen", "sc_repick", "sc_again", "update", "undo_all"}
+_NOT_OPTIONS = {"rna_type", "sc_options_only", "sc_inputs", "sc_input_edges", "sc_applied", "sc_reopen", "sc_repick", "sc_again", "sc_next", "update", "undo_all"}
 CHANGE_MESHES = ("surfcore.mesh_edge_reconstruct", "surfcore.mesh_theoretical")     # run again they would find other meshes
 MANY = 20                                               # objects of one run that are opened together
 _depth = [0]                                            # a tool run by another tool is not written down
@@ -1240,10 +1240,18 @@ def candidates(ob):
         new = {"surfcore.draft": "side_rule", "surfcore.skin": "chain_rule", "surfcore.fillet_flange": "wall_rule",
                "surfcore.tube_flange": "wall_rule", "surfcore.round": "ball_rule",
                "surfcore.blend_surface": "flow_rule", "surfcore.curve_fillet": "space_rule",
-               "surfcore.tube": "end_rule"}.get(rec["op"])       # (older runs: without it)
+               "surfcore.tube": "end_rule", "surfcore.profile_blend": "span_rule"}.get(rec["op"])       # (older runs: without it)
         old = {new: ""} if new and new not in rec["options"] else {}
+        if rec["op"] == "surfcore.draft" and "refit" not in rec["options"]:
+            old["refit"] = False                        # (Radial had no Refit)
         if rec["op"] == "surfcore.multi_blend" and rec["options"].get("edge_continuity") == "G2" and "two_rule" not in rec["options"]:
             old = {"two_rule": ""}                      # (did nothing with two sides then)
+        if rec["op"] == "surfcore.panel_gap" and "run_rule" not in rec["options"]:
+            old = {"run_rule": "ALIAS2027" if (spec or {}).get("smooth") else ""}
+        if rec["op"] == "surfcore.skin" and "section_rule" not in rec["options"]:
+            old["section_rule"] = ""                    # (one surface through three or more curves: its older parameters)
+        if rec["op"] == "surfcore.tube" and "old_offsets" not in rec["options"]:
+            old["old_offsets"] = True                   # (its two offsets are lengths)
         out.append((rec["op"], {**rec["options"], **old}, picks))
     for idname, options, obs, edges, at in from_history(ob, key, spec or {}):
         meta = read(ob)

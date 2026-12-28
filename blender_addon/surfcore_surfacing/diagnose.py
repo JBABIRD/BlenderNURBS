@@ -15,7 +15,7 @@ Option names and defaults as read in Alias 2027 (alias_check/DIAGNOSTICS_2027.md
     Curve Continuity     pick curves: every pair of ends that meet is checked the same way
 
 The results are locators (key `sc_locator`, kinds DEVIATION / CONTINUITY): they stay until
-deleted (Delete Locators); the deviation locators are measured again when an input changes (key "live", as Alias'
+deleted (Delete Locators); the deviation locators, Gap Check's and Surface Continuity's are measured again when an input changes (key "live", as Alias'
 locators), except a continuity check with Locator Persistence off, which the
 next check replaces. Values are drawn in mm.
 """
@@ -1087,6 +1087,14 @@ def measured(context, live):
     if live["tool"] == "ANG":
         from .angdev import angular_data
         return angular_data(context, live)
+    if live["tool"] in ("CONT", "GAP"):
+        obs = [bpy.data.objects.get(n) for n in live["inputs"]]
+        if any(o is None for o in obs):
+            return "an input is gone"
+        data = gap_data(context, live) if live["tool"] == "GAP" else continuity_data(context, obs, **live["opts"]) or "the surfaces do not meet"
+        if not isinstance(data, str):
+            data["live"] = live
+        return data if isinstance(data, str) else (data, data["summary"])
     res = measure(context, live)
     if isinstance(res, str):
         return res
@@ -1118,7 +1126,7 @@ def _from(context, live):
     from .curveedit import world
     from .curves import is_sc_curve
     obs = [bpy.data.objects.get(n) for n in live.get("inputs", [])]
-    if live["tool"] not in ("SS", "CS", "CC") or live.get("chains") or live.get("edge") or any(o is None or not (is_surface(o) or is_sc_curve(o)) for o in obs):
+    if live["tool"] not in ("SS", "CS", "CC", "CONT", "GAP") or live.get("chains") or live.get("edge") or any(o is None or not (is_surface(o) or is_sc_curve(o)) for o in obs):
         return None
     return json.dumps(live), _mm(context.scene), [hash(repr(face_of(o) if is_surface(o) else world(o))) for o in obs]
 
@@ -1160,6 +1168,9 @@ def remeasure(context, ob):
     res = measured(context, live)
     if isinstance(res, str):
         old["summary"] = f"(not measured: {res})"
+        if live["tool"] in ("CONT", "GAP"):              # (nothing left of the old place; they come back when the surfaces do)
+            old.update({k: [] for k in ("dots", "tags", "segs", "marks") if k in old})
+            old.pop("table", None)
         ob[LOC_KEY] = json.dumps(old)
         return
     data, _summary = res
@@ -1479,8 +1490,10 @@ class SURFCORE_OT_surface_continuity(bpy.types.Operator):
         if len(obs) < (1 if self.interior else 2):
             self.report({'INFO'}, "Surface Continuity: pick the surfaces that meet (2 or more)")
             return {'CANCELLED'}
+        live = {"tool": "CONT", "inputs": [o.name for o in obs], "opts": {"find": self.find, "spacing": self.spacing, "max_labels": self.max_labels, "edge_labels": self.edge_labels,
+                                                                          "comb": self.comb, "interior": self.interior}} if self.persistence else None
         summary = continuity_locator(context, obs, self.find, self.spacing, self.persistence, self.max_labels,
-                                     self.edge_labels, self.comb, interior=self.interior)
+                                     self.edge_labels, self.comb, interior=self.interior, live=live)
         if summary is None:
             self.report({'INFO'}, "Surface Continuity: the picked surfaces do not meet"
                         + (" and have no multiple knots inside" if self.interior else ""))
@@ -1490,9 +1503,20 @@ class SURFCORE_OT_surface_continuity(bpy.types.Operator):
 
 
 def continuity_locator(context, obs, find="G2", spacing="SPAN", persistence=True, max_labels=False,
-                       edge_labels=False, comb=False, only=None, interior=False):
+                       edge_labels=False, comb=False, only=None, interior=False, live=None):
     """Surface Continuity's locator for the surfaces obs (only: just the pairs with this one, as a tool's
-    Continuity Check). Returns its summary, or None where no two meet."""
+    Continuity Check); live: it is checked again when one of them changes (remeasure). Returns its summary, or None where no two meet."""
+    data = continuity_data(context, obs, find, spacing, max_labels, edge_labels, comb, only, interior)
+    if data is None:
+        return None
+    if live is not None:
+        data["live"] = live
+    new_locator(context, "CONTINUITY", "surface_continuity", data, transient=not persistence)
+    return data["summary"]
+
+
+def continuity_data(context, obs, find="G2", spacing="SPAN", max_labels=False, edge_labels=False, comb=False, only=None, interior=False):
+    """What Surface Continuity's locator shows, or None where no two of the surfaces meet."""
     from .devtable import stored
     scene = context.scene
     faces = {o.name: face_of(o) for o in obs}
@@ -1553,12 +1577,9 @@ def continuity_locator(context, obs, find="G2", spacing="SPAN", persistence=True
     anchor = dots[0][0]
     res = "gap" if worst == 0 else LEVELS[worst - 1]
     summary = f"{edges} edge{'s' if edges != 1 else ''}, lowest {res} (asked {find})"
-    new_locator(context, "CONTINUITY", "surface_continuity",
-                {"pts": [anchor], "label": "", "summary": summary, "dots": dots, "tags": tags,
-                 "segs": segs, "seg_color": list(COMB), "find": find, "lowest": res,
-                 "table": stored([t[0] for t in table], mm, g0=[t[1] for t in table], g1=[t[2] for t in table], g2=[t[3] for t in table])},
-                transient=not persistence)
-    return summary
+    return {"pts": [anchor], "label": "", "summary": summary, "dots": dots, "tags": tags,
+            "segs": segs, "seg_color": list(COMB), "find": find, "lowest": res,
+            "table": stored([t[0] for t in table], mm, g0=[t[1] for t in table], g1=[t[2] for t in table], g2=[t[3] for t in table])}
 
 
 def _end_frame(crv, end):
@@ -1629,6 +1650,38 @@ class SURFCORE_OT_curve_continuity(bpy.types.Operator):
 
 # --------------------------------------------------------------------------- gap check
 
+def gap_data(context, live):
+    """What Gap Check's locator shows for its spec (live), or a reason (str)."""
+    from . import is_surface
+    from .curveedit import world
+    from .devtable import stored
+    from .gapcheck import gap_sections
+    obs = [bpy.data.objects[n] for n in live["inputs"]]
+    guide, surfs, mm = [world(o) for o in obs[:len(live["guide"])]], obs[len(live["guide"]):], _mm(context.scene)
+    if not all(is_surface(o) for o in surfs):
+        return "an input is no surface any more"
+    res = gap_sections(guide if len(guide) > 1 else guide[0], [face_of(o) for o in surfs], live["sections"], *live["part"], live["radius"], live["sides"], mm)
+    if res is None:
+        return f"square to the guide there are nowhere surfaces on both sides within the Check Radius ({live['radius'] * mm:.4g} mm)"
+    P, Q, d, ang, sample = (res[q] for q in ("P", "Q", "d", "angle", "sample"))
+    data, summary = deviation_data(context, P, Q, d, dict(live["opts"]), res["length"], float(np.mean(d[sample] if sample.any() else d)))
+    data["table"] = stored(P, mm, Q, g0=d, g1=ang)
+    if data["segs"]:                            # no comb line from one part of the guide to the next
+        n = len(d)
+        data["segs"] = data["segs"][:n] + [x for x, a, b in zip(data["segs"][n:], res["part"], res["part"][1:]) if a == b]
+    data["value"].update({"angle_max": float(ang.max()), "angle_min": float(ang.min()), "over_g0": int((d[sample] > live["tol"][0]).sum()),
+                          "over_g1": int((np.radians(ang[sample]) > live["tol"][1]).sum()), "sections": int(sample.sum())})
+    if live["opts"]["max"]:
+        i = int(np.argmax(ang))
+        at, text = _r(0.5 * (P[i] + Q[i])), f"Max angle {ang[i]:.3f} deg"
+        same = next((g for g in data["tags"] if np.linalg.norm(np.subtract(g[0], at)) < 0.02 * res["length"]), None)
+        if same is not None:                    # at the smallest or largest gap: one label, not two on each other
+            same[1] += ", " + text[0].lower() + text[1:]
+        else:
+            data["tags"].append([at, text])
+    return data
+
+
 class SURFCORE_OT_gap_check(bpy.types.Operator):
     """Gap Check: along a guide curve, the gap and the angle between the surfaces on either side, in sections
     square to the guide; the smallest and the largest gap on a comb locator (Alias' option defaults)"""
@@ -1674,7 +1727,6 @@ class SURFCORE_OT_gap_check(bpy.types.Operator):
     def execute(self, context):
         from . import is_surface
         from .curves import is_sc_curve
-        from .curveedit import world
         from .prompts import _picked_inputs
         obs = _picked_inputs(context)
         guides = [o for o in obs if is_sc_curve(o)]
@@ -1696,47 +1748,24 @@ class SURFCORE_OT_gap_check(bpy.types.Operator):
                 groups[-1] += [m for m in chain_from(context, o)[0] if m is not o and m not in guides]
         surfs = list(dict.fromkeys(o for g in groups for o in g))
         sides = [[surfs.index(o) for o in g] for g in groups] if len(groups) == 2 and not set(groups[0]) & set(groups[1]) else None
-        guide = world(guides[0])
         if self.chain_guide:
             from .arrays import _chain_order
             from .trimtool import chain_of
             members = set(chain_of(context, guides[0])) | {guides[0]}
             chain = [o for o in _chain_order([guides[0]]) if o in members]
-            if len(chain) > 1:
-                guide = [world(o) for o in chain]
-        from .gapcheck import gap_sections
-        res = gap_sections(guide, [face_of(o) for o in surfs], self.num_sections, min(t0, t1),
-                           max(t0, t1), self.check_radius, sides, _mm(context.scene))
-        if res is None:
-            self.report({'INFO'}, f"Gap Check: square to the guide there are nowhere surfaces on both sides within the Check "
-                                  f"Radius ({self.check_radius * _mm(context.scene):.4g} mm)")
+        names = [o.name for o in (chain if self.chain_guide and len(chain) > 1 else guides[:1])]
+        live = {"tool": "GAP", "inputs": names + [o.name for o in surfs], "guide": names, "sides": sides, "sections": self.num_sections, "part": [min(t0, t1), max(t0, t1)],
+                "radius": self.check_radius, "tol": [self.tol_g0, self.tol_g1], "opts": {"min": self.show_min, "max": self.show_max, "mean": False, "comb": self.show_comb}}
+        data = gap_data(context, live)
+        if isinstance(data, str):
+            self.report({'INFO'}, f"Gap Check: {data}")
             return {'CANCELLED'}
-        P, Q, d, ang, sample = (res[q] for q in ("P", "Q", "d", "angle", "sample"))
-        opts = {"min": self.show_min, "max": self.show_max, "mean": False, "comb": self.show_comb}
-        ob, summary = deviation_locator(context, "gap_check", P, Q, d, opts, res["length"],
-                                        mean=float(np.mean(d[sample] if sample.any() else d)))
-        data = json.loads(ob[LOC_KEY])
-        mm = _mm(context.scene)
-        from .devtable import stored
-        data["table"] = stored(P, mm, Q, g0=d, g1=ang)
-        over0 = int((d[sample] > self.tol_g0).sum())
-        over1 = int((np.radians(ang[sample]) > self.tol_g1).sum())
-        if data["segs"]:                        # no comb line from one part of the guide to the next
-            n = len(d)
-            data["segs"] = data["segs"][:n] + [x for x, a, b in zip(data["segs"][n:], res["part"], res["part"][1:]) if a == b]
-        data["value"].update({"angle_max": float(ang.max()), "angle_min": float(ang.min()),
-                              "over_g0": over0, "over_g1": over1, "sections": int(sample.sum())})
-        if self.show_max:
-            i = int(np.argmax(ang))
-            at, text = _r(0.5 * (P[i] + Q[i])), f"Max angle {ang[i]:.3f} deg"
-            same = next((g for g in data["tags"] if np.linalg.norm(np.subtract(g[0], at)) < 0.02 * res["length"]), None)
-            if same is not None:                # at the smallest or largest gap: one label, not two on each other
-                same[1] += ", " + text[0].lower() + text[1:]
-            else:
-                data["tags"].append([at, text])
-        ob[LOC_KEY] = json.dumps(data)
+        data["live"] = live                     # (Alias' help: it "updates automatically if you later transform the surfaces")
+        _note(context, new_locator(context, "DEVIATION", "gap_check", data), live)
+        mm, v = _mm(context.scene), data["value"]
+        over0, over1 = v["over_g0"], v["over_g1"]
         self.report({'WARNING' if over0 or over1 else 'INFO'},
-                    f"Gap Check ({int(sample.sum())} sections): gap {summary.split(', mean')[0]}; angle max {ang.max():.3f} deg; "
+                    f"Gap Check ({v['sections']} sections): gap {data['summary'].split(', mean')[0]}; angle max {v['angle_max']:.3f} deg; "
                     f"above tolerance: G0 {over0} (tol {self.tol_g0 * mm:.4g} mm), G1 {over1} "
                     f"(tol {np.degrees(self.tol_g1):.3g} deg)")
         return {'FINISHED'}

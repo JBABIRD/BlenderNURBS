@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Align with a curve to change, with the mouse (simulated input): the curve clicked near its end, then a surface edge (the Attach Point is
-where it was clicked), a trim edge, a surface (Vector) or another curve; options changed after that, Ctrl+Z, Query Edit; an edge left
+the edge's point nearest to that end, as in Alias), a trim edge, a surface (Vector) or another curve; options changed after that, Ctrl+Z, Query Edit; an edge left
 picked from before does not count:
 
     python dev/run_checks.py --events dev/events_align_curve.py   (ALIGN_MM=1: in a millimetre scene; SHOT=folder keeps pictures)"""
@@ -97,8 +97,9 @@ def steps():
     bpy.context.scene.surfcore_pick_mode = "EDGE"
     yield from click(edge(0.7))
     h = ends("a")
-    off = float(np.linalg.norm(P("a")[0] - np.array(edge(0.7))))
-    ok(h.get("edge") == "U1" and h["slave_end"] == "start" and off < 1.0, "the curve, then an edge: it runs at once and meets the edge where that was clicked", f"{off:.3f} mm")
+    near = np.array(sc.curve_closest(ed.edge_curve(root.surface_tuple(ob("host"), world=True), "U1"), tuple(a0[0] * k))[1]) / k
+    off = float(np.linalg.norm(P("a")[0] - near))
+    ok(h.get("edge") == "U1" and h["slave_end"] == "start" and off < 1e-4, "the curve, then an edge: it runs at once and meets the edge at the point nearest to its end", f"{off:.3f} mm")
     ok(np.abs(P("a")[1:] - a0[1:]).max() < 1e-4, "   G0 (default): only the first CV moved")
     redo(continuity="G1")
     yield 0.4
@@ -143,7 +144,13 @@ def steps():
     hole = next(e for e, uv in te.stretches(ob("host")) if te.is_trim(e) and len(uv) > 20)
     at = np.array(te.points("host", hole, 101))[20] / k
     yield from click(at)
-    ok(te.is_trim(ends("b").get("edge", "U0")) and np.linalg.norm(P("b")[0] - at) < 1.5, "the curve, then the edge of a hole: met where it was clicked", f"{np.linalg.norm(P('b')[0] - at):.3f} mm")
+    # (the circle itself: the nearest point of the loop's straight pieces is one of their corners, up to 0.7 mm beside it)
+    x = np.linspace(0, 2 * math.pi, 40001)
+    L = np.array(sc.surface_eval(root.surface_tuple(ob("host"), world=True), [(0.3 + 0.13 * math.cos(q), 0.6 - 0.13 * math.sin(q)) for q in x])[0]) / k
+    D = np.linalg.norm(L - b0[0], axis=1)
+    off, own = np.linalg.norm(P("b")[0] - L[np.argmin(D)]), np.linalg.norm(P("b")[0] - L, axis=1).min()
+    ok(te.is_trim(ends("b").get("edge", "U0")) and off < 0.05 and own < 0.02, "the curve, then the edge of a hole: met at the point nearest to its end",
+       f"{off:.4f} mm from it, {own:.4f} mm off the circle, {np.linalg.norm(P('b')[0] - b0[0]) - D.min():.6f} mm further away than it")
     yield from key('Z', ctrl=True)
 
     # a surface: Vector, the view's direction; the curve looks the same in this view
@@ -192,10 +199,11 @@ def steps():
     ed.set_picked(bpy.context.scene, [])
     start()
     yield 0.4
+    near = np.array(sc.curve_closest(ce.world(ob("m")), tuple(P("b")[-1] * k))[1]) / k
     yield from click(on("b", 2.8))
     yield from click(on("m", 0.3))
     h = ends("b")
-    ok(h.get("curves") == ["m"] and h["slave_end"] == "end" and "attach" not in h and np.linalg.norm(P("b")[-1] - P("m")[0]) < 1e-4, "the curve near its end, then another curve: end to end, as before", h.get("curves"))
+    ok(h.get("curves") == ["m"] and h["slave_end"] == "end" and np.linalg.norm(P("b")[-1] - near) < 1e-4, "the curve near its end, then another curve: at that one's point nearest to it", h.get("attach"))
     redo(attach=0.5)
     yield 0.4
     mid = np.array(on("m", 1.5))

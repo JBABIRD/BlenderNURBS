@@ -289,10 +289,13 @@ def chain_of(context, cob, angle=1.0):
 
 
 def retain_vector(context, session, rv3d=None):
-    """Retain Vector: a construction vector object (at the 3D cursor) along the current projection vector."""
+    """Retain Vector: a construction vector object (at the 3D cursor) along the current projection vector. As in Alias 2027.1 Trim Surface goes on with
+    that direction, also when the view is turned; it is over with Refresh Vector, another vector option or the end of the tool."""
     if session.opt(context, "vector") == "NORMAL":
         return None
-    d = session._direction(context, {"dir": _view_dir(context, rv3d)})
+    d = session._direction(context, {"dir": session._view(context, rv3d)})
+    if session.mode == "TRIM" and session.opt(context, "vector") == "VIEW":
+        session.retained = tuple(map(float, d))
     return construction_vector(context, d)
 
 
@@ -527,6 +530,7 @@ class TrimSession:
         self._gaps = {}          # cached open places of the trimming curves
         self.message = ""
         self.opened = None       # Query Edit: {"ob", "pieces", "keys" as they were, "hidden"}
+        self.retained = None     # Retain Vector pressed with View: the direction the tool goes on with (Alias), until another vector is chosen
         self.own = False         # Create History: trimmed again also when the surface itself changes (scripts)
 
     def open(self, context, ob):
@@ -666,7 +670,7 @@ class TrimSession:
         if self.has_curve(cob.name):
             return False
         c = {"label": cob.name, "obj": cob.name, "kind": "PROJ", "src": cob.name,
-             "dir": _view_dir(context, rv3d) if self.opt(context, "vector") == "VIEW" else None, "per": {}}
+             "dir": self._view(context, rv3d) if self.opt(context, "vector") == "VIEW" else None, "per": {}}
         for name in self.surfs:
             ob = object_named(name)
             if ob is not None:
@@ -678,10 +682,14 @@ class TrimSession:
         self._dirty()
         return True
 
+    def _view(self, context, rv3d=None):
+        """The direction of the option View: the view's, or the vector Retain Vector left (alias_check/trim_vectors_2027.json)."""
+        return self.retained or _view_dir(context, rv3d)
+
     def _direction(self, context, c):
         vec = self.opt(context, "vector")
         if vec == "VIEW":
-            return tuple(c["dir"]) if c.get("dir") else _view_dir(context)
+            return tuple(c["dir"]) if c.get("dir") else self._view(context)
         if vec == "NORMAL":
             return None
         if vec == "PICKED":
@@ -743,10 +751,12 @@ class TrimSession:
 
     def settings_changed(self, context):
         """Vector or method changed: the projected curves follow (Alias: the curves on surface update)."""
+        if self.opt(context, "vector") != "VIEW":
+            self.retained = None
         for c in self.curves:
             if c["kind"] == "PROJ":
                 if self.opt(context, "vector") == "VIEW" and not c.get("dir"):
-                    c["dir"] = _view_dir(context)
+                    c["dir"] = self._view(context)
                 for name in self.surfs:
                     ob = object_named(name)
                     if ob is not None:
@@ -755,6 +765,7 @@ class TrimSession:
         self._dirty()
 
     def refresh_view(self, context, rv3d=None):
+        self.retained = None
         for c in self.curves:
             if c["kind"] == "PROJ":
                 c["dir"] = _view_dir(context, rv3d)
@@ -1910,6 +1921,8 @@ def draw_control(layout, context):
             if st.picked_vector_object is None:
                 box.prop(st, "picked_vector")
         if st.vector == "VIEW":
+            if ACTIVE["op"].session.retained:
+                box.label(text="Along the retained vector")
             box.operator("surfcore.trim_control", text="Refresh Vector").action = "REFRESH"
         if st.vector != "NORMAL":
             box.operator("surfcore.trim_control", text="Retain Vector").action = "RETAIN"

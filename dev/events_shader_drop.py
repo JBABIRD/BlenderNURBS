@@ -201,6 +201,22 @@ def steps():
     yield from drag((silver[0], silver[1] - 26), spot(230))
     other = on().get("P2")
     ok("another swatch", other not in (None, "Metallic Silver") and picks() == {"P0", "P1"}, on())
+    # ---- the category Grille (its two swatches stand where the first two of the other category stood)
+    b4 = on()
+    wm.surfcore_shader_category = "GRILLE"
+    side.tag_redraw()
+    yield 0.5
+    shot("2_grille")
+    yield from find("grille_honeycomb", side, xs, ys)
+    ok("a swatch of the category Grille can be dragged", here["at"] is not None)
+    if here["at"] is not None:
+        yield from drag(here["at"], spot(230))
+        ok("Honeycomb Grille onto one that is not picked", on() == {**b4, "P2": "Honeycomb Grille"} and picks() == {"P0", "P1"}, on(), picks())
+        yield from step(bpy.ops.ed.undo)
+        ok("Honeycomb Grille: one undo", on() == b4, on(), b4)
+    wm.surfcore_shader_category = "PAINT_METALLIC"
+    side.tag_redraw()
+    yield 0.5
     # ---- a diagnostic shade is on; drawn by the border; the controls are on
     pick("Border")
     with bpy.context.temp_override(window=win, area=area, region=region):

@@ -31,7 +31,7 @@ TOOLS = {
     "surfcore.tube_flange": "mo_tube_create_metadata",
     "surfcore.variable_offset": "mo_variable_surface_offset_create_metadata",
 }
-_SKIP = {"rna_type", "sc_options_only", "sc_inputs", "sc_input_edges", "sc_reopen", "sc_repick", "sc_again", "sc_applied", "update", "undo_all", "create_metadata"}
+_SKIP = {"rna_type", "sc_options_only", "sc_inputs", "sc_input_edges", "sc_reopen", "sc_repick", "sc_again", "sc_next", "sc_applied", "update", "undo_all", "create_metadata"}
 
 
 def _owner(ob):
@@ -127,6 +127,8 @@ def load(op, context, idname):
             setattr(op, k, v)
         except (AttributeError, TypeError, ValueError):
             pass
+    if idname == "surfcore.tube" and any(metas[0].get("options", {}).get(k) for k in ("tangent_offset", "normal_offset")):
+        op.old_offsets = True                           # (written by v0.488.0 or older: lengths)
     _last_loaded[idname] = dict(metas[0].get("options", {}))
     for o in sel:
         o.select_set(False)

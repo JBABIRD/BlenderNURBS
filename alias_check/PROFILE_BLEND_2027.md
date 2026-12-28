@@ -46,7 +46,22 @@ Every result has one span along and one across. Rules, read from the CVs:
 Surfcore (history key `"rule": "ALIAS2027"`; histories without it keep their shape): the 14 blends with one-span profiles within 0.0106 mm in the CVs up to degree 5, 0.017 mm at degree 7, 0.006 mm
 between the surfaces; Alias' own fit along the edge wavers by as much. Before: up to 0.05 mm with G2 on both sides, 2.5 mm with G2 on one side, 0.6 mm in the CVs with G1 and a degree 5 profile.
 
-**Not built: profiles with several spans.** Alias makes one span of them: 5 CVs in two spans gave degree 4 (G1 / G1) and 5 (G2 / G2). A least-squares fit of the led-along profile with its end
-directions held comes within 0.07 mm (degree 4) and 0.011 mm (degree 5, along the tangents) of Alias' CVs; not exact, and one profile does not decide the degree for others. The result leaves the
-drawn profile by up to 1.2 mm in z there. Surfcore goes through the profile and keeps its spans.
-Not compared: several profiles, curved edges, Explicit Control, Chain Select.
+**Profiles with several spans** (worked out 2026-12-28 from cases 12 and 13, one profile of 5 CVs in two spans, knots 0 0.4 1). Alias makes one span of the profile *before* anything is turned:
+the least-squares fit over the profile's own parameter (continuous), the ends and the directions at the ends held, their lengths free. Then everything as for a one-span profile of that degree.
+
+- How it was found: the two results were turned back into the one-span curve that the rules above need to give them (free CVs, 36 or 24 CVs to meet): it fits to 0.008 mm, so the order "one span
+  first, then turn and lead" holds. That curve was then compared with fits that have no free numbers. Tangent CVs' lengths 30.3428 / 30.1518 mm (Alias 30.3426 / 30.152) at degree 4.
+- Distance to Alias, largest CV: **0.0147 mm (degree 4, G1 / G1), 0.0138 mm (degree 5, G2 / G2)**; one-span profiles have 0.0106 there, which is Alias' own fit along the edge (at the middle row 0.003).
+- Ruled out: ends held only (0.64 / 0.068 mm), arc length as the parameter (18.7 / 11.1), samples spread evenly in each span (0.22 / 0.17), few samples (13: 0.016 / 0.045; from 20 on no
+  difference), degree 4 raised to 5 for G2 (3.3).
+- **Proven on 19 further blends** (`profile_blend_spans_2027.json`, recorded after the rule was written down; two, two, three and three spans and a degree 5 profile of two spans; G0 / G0, G1 / G1,
+  G2 / G2, G1 / G2): the 18 of degree 4 to 6 without a CV between the G2 ones came out within 0.0162 mm unchanged. They also decide the degree: the profile's number of CVs less one, at least 5 with G2.
+- The nineteenth (7 CVs, degree 6, G2 / G2; middle CV 0.34 mm off at first) shows that **G2 leads the other CVs along as G1 does**: the change is the quintic whose ends and end tangents stay, so
+  the middle CV takes 3/4 of what the third and the fifth CV move (exact in all 18 numbers). With it 0.0118 mm. Largest of all 19: **0.0162 mm**; Alias' own fit along the edge wavers by 0.0106.
+
+Surfcore: history key `"one_span": true` (option `span_rule`); histories without it go through the profile and keep its spans. The report tells how far the blend is from the drawn profile.
+Assumed, not recorded: G3 with several spans (fit at degree 7 or more, the change led along as the polynomial of degree 7), more than 10 CVs (degree at most 9), several profiles, Chain Select on the
+profile (joined first, then one span).
+
+Recordings wanted (the same two surfaces): profile a with G3 / G3 and e with G3 / G3; a cubic profile of 12 CVs (degree 11, 9 or less?); two profiles of 5 CVs; Chain Select on a profile of two
+tangent cubic curves.

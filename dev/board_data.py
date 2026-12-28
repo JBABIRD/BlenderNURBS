@@ -64,6 +64,7 @@ ALIAS = {
     **{n: "Lattice Rig, Toggle" for n in ["Lattice Rig", "Toggle Lattice Engage State", "Split Lattice Edge"]},
     **{n: "Twist Rig / Bend Rig" for n in [                                              "Delete Lattice Edge", "Center Lattice Pivot", "Lattice Clear Selection", "Revert Lattice Rig", "Commit Lattice Rig",
                                               "Conform Rig"]},
+    "Toggle Non Proportional View": "Set Non Proportional View",
     "Show Pick Mask": "Transformer Rig, Add Flexible Targets", "Align": "Align (G0", "Pick Visible": "Pick Mask", "Soft Proportional Modification": "Soft Proportional Modification", "Proportional Mod": XFORM,
     "Move CV Normal": XFORM, "Set Pivot": XFORM, "Center Pivot": XFORM, "Zero Transforms": XFORM,
 }

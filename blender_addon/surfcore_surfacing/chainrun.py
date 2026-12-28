@@ -479,14 +479,39 @@ class Run:
                 out.append((j, list(uv), list(P)))
         return out
 
+    def borders(self, point, sa, sb, near, n=81):
+        """[s] where the line point(s) (as in lines) passes from one surface to the next, inside a member (not within `near` of its ends: there a joint does)."""
+        out = []
+        for m, a, b in self.parts(sa, sb):
+            self.only = m
+            last = None
+            for s in np.linspace(a, b, n):
+                key, _p, on = point(float(s))
+                state = key[2] if on else None
+                if None not in (last and last[1], state) and last[1] != state:
+                    lo, hi, was = last[0], float(s), last[1]
+                    for _ in range(48):
+                        x = 0.5 * (lo + hi)
+                        k = point(x)
+                        lo, hi = (x, hi) if k[2] and k[0][2] == was else (lo, x)
+                    if min(hi - a, b - hi) > near:
+                        out.append(hi)
+                last = (float(s), state) if state is not None else None
+        self.only = None
+        return out
+
     # ---- the surfaces
 
-    def build(self, row, sa, sb, bands, tol, du=5, max_spans=100, single=False, tie=(), piece=None):
+    def build(self, row, sa, sb, bands, tol, du=5, max_spans=100, single=False, tie=(), piece=None, cut=(), own=False):
         """row(s): the sections' CVs at s (K x 3), fitted along. bands: [(columns, degree, knots)] the surfaces across; tie:
         [(column, the same as column)]. Spans along are halved until the surfaces are within tol of the sections (Alias' rule
         in Fillet Flange). [Piece], one per member (single: one). piece: made in place of Piece, from (member, row(q), length,
-        slopes at both ends, where on the run it starts)."""
+        slopes at both ends, where on the run it starts). cut: members are divided there too, into pieces that meet as at the joints.
+        own: the spans are those a piece needs with its own directions at the ends, not with those shared at a joint (Alias, alias_check/PANEL_GAP_2027.md: where the
+        surfaces' curvature jumps the shared direction bends the pieces' ends, and no spans are added for that)."""
         parts = self.parts(sa, sb)
+        for c in sorted(cut):
+            parts = [x for m, a, b in parts for x in (((m, a, c), (m, c, b)) if a < c < b else ((m, a, b),))]
         if not parts:
             raise ValueError("the range is empty")
         memo = {}
@@ -503,17 +528,21 @@ class Run:
             _m, a, b = parts[i]
             h = 1e-3 * (b - a)
             p, q = (b, -h) if end else (a, h)
+            if own:                                             # (a few micrometres past a border the sections may still stand on the surface before it: from beyond them)
+                z = math.copysign(min(2e-4 * self.set.size, 0.05 * (b - a)), q)
+                return (-(2.0 * z + 3.0 * q) * at(i, p + z) + 4.0 * (z + q) * at(i, p + z + q) - (2.0 * z + q) * at(i, p + z + 2.0 * q)) / (2.0 * q * q)
             return (-3.0 * at(i, p) + 4.0 * at(i, p + q) - at(i, p + 2.0 * q)) / (2.0 * q)
         n = len(parts)
         whole = self.closed and sb - sa > (1.0 - 1e-9) * self.length
         shift = [[0.0, 0.0] for _ in parts]                     # what the ends are moved by to meet
         slope = [[None, None] for _ in parts]
+        mine = [[None, None] for _ in parts]
         for i in range(n if whole else n - 1):
             k = (i + 1) % n
             L, R = at(i, parts[i][2]), at(k, parts[k][1])
             J = 0.5 * (L + R)
             shift[i][1], shift[k][0] = J - L, J - R
-            A, B = rate(i, 1), rate(k, 0)
+            A, B = mine[i][1], mine[k][0] = rate(i, 1), rate(k, 0)
             slope[i][1], slope[k][0] = coplanar(A, B, J, bands, tie) if piece is None else straight_on(A, B, J, bands)
 
         def moved(i, s):
@@ -524,8 +553,14 @@ class Run:
         if piece is not None:
             return [piece(parts[i][0], lambda q, i=i, a=a, b=b: moved(i, a + q * (b - a)), b - a, slope[i], a) for i, (_m, a, b) in enumerate(parts)]
         if not single:
-            return [Piece(parts[i][0], lambda q, i=i, a=a, b=b: moved(i, a + q * (b - a)), b - a, [], slope[i], bands, tol, du, max_spans)
-                    for i, (_m, a, b) in enumerate(parts)]
+            out = []
+            for i, (m, a, b) in enumerate(parts):
+                r, inner, most = (lambda q, i=i, a=a, b=b: moved(i, a + q * (b - a))), [], max_spans
+                if own:
+                    inner = Piece(m, r, b - a, [], mine[i], bands, tol, du, max_spans).knots[du + 1:-du - 1]
+                    most = len(inner) + 1
+                out.append(Piece(m, r, b - a, inner, slope[i], bands, tol, du, most))
+            return out
         a0, b0 = parts[0][1], parts[-1][2]
         inner = [(b - a0) / (b0 - a0) for _m, _a, b in parts[:-1]]
 

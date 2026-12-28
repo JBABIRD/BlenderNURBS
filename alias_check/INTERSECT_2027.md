@@ -76,5 +76,25 @@ curve, both faces trimmed, a corner reaching into a loop).
 - The same number of curves in all six; Alias' joints within 0.0011 mm of Surfcore's lines, the ends within 0.000005 mm. Nothing changed.
 - A closed curve starts at another place of the loop.
 - Trimmed: a closed curve cut by a trim edge comes as one piece more in Alias, because it is also cut at the place where the closed curve started
-  (2, 4 and 3 curves, Surfcore 1, 3 and 2). Surfcore keeps joining the two parts: its start lies elsewhere, and the cut there has no
-  use. The ends lie on the trim edges; the comparison there is only good to 0.5 mm, as Alias fits imported trim curves again.
+  (2, 4 and 3 curves, Surfcore 1, 3 and 2 until v0.488.0; since the user's decision of 2026-12-28 as Alias, next section). The ends lie on the trim edges; the comparison there is only good to 0.5 mm, as Alias fits imported trim curves again.
+
+## Where a closed curve starts, and which way the curves run (2026-12-28, read out of the recordings above)
+
+- **Direction**: in 21 of the 22 recorded runs (42 of 46 curves, on one or both surfaces) the curves run along (normal of the second surface) x (normal of the first
+  one), normal = Su x Sv. The run "both faces trimmed" (intersect_curved_2027.json) contradicts it: all four curves run the other way. It would fit if its surfaces
+  had been picked in the other order; that order was not recorded. A hint only: its closed curve starts on a knot of surface A (v = 1.4), the untrimmed pair's on
+  a knot of surface B (u = 1.2). On the two plates that nearly touch the surfaces cross at a sine of at most 0.012, so these two curves say little.
+  Recording wanted: this pair with both faces trimmed, once with A and once with B picked first.
+- **Start of a closed curve**: at the seam if one of the surfaces is closed there. Else, in the three runs whose curve crosses inner knots of the second
+  surface (pair 0, its trimmed copy, pair 3), the curve ends where it leaves the last patch (highest in U and in V) of the second surface: (u, v) on it (1.2, 1.3959),
+  (1.4321, 1.4), (3.41, 2.0). When the highest patch in U is not the highest in V, Surfcore takes U first (not recorded).
+- No rule found: pair 5 (the second surface has degree 1 with one inner knot; start (2.1818, 0.2535), near the loop's largest u) and the waves' closed curve
+  (no inner knot crossed; start near its largest v). Surfcore's own start is taken there.
+
+Not built into new runs because of that one run: the direction (`surfedit.alias_way`, switch `surfedit.ALIAS_WAY`, history key `alias_dir`). Intersect keeps Surfcore's
+direction, which is the opposite one on most of the recorded curves (on 67 of the 71 lines the rule fits in metres, on all 71 in millimetres; the construction plane's
+two were not counted there).
+Built: the start (history key `cut_start`, only in Intersect itself; Trim Surface and the shell tools take the curves in one piece as before): a closed curve that a trim
+edge cuts is also cut at its start. On the three trimmed pairs 2, 4 and 3 curves as Alias, the starts of the first two within 0.001 mm of Alias'. A piece shorter than
+ten times the position tolerance is not cut off. Runs without the key keep their pieces, also in Query Edit. A closed curve that no trim edge cuts stays one closed
+curve (its start is the tracer's, not Alias'). The seventh piece of the two equal cylinders may be such a cut at the start as well (not looked into).
