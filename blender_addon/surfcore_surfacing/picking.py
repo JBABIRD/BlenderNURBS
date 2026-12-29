@@ -23,7 +23,9 @@ from bpy.props import BoolProperty, EnumProperty, FloatVectorProperty, StringPro
 from . import viewmath as view3d_utils
 from mathutils import Matrix, Vector
 
+from .grouping import FILE_KEY, SWITCH_KEY, _below, children_table, inner_group, owner, picked_units, top_group  # noqa: F401
 from .nametable import block_memo, objects_by_name
+from .switches import hide_many
 from .tips import tip
 
 PICK_MODES = [
@@ -90,25 +92,6 @@ def _api():
     return _api_cache[0]
 
 
-def owner(ob):
-    """The pickable object for `ob` (a displayed surface maps to its cage)."""
-    if ob is not None and ob.get("sc_display") and ob.parent is not None:
-        return ob.parent
-    return ob
-
-
-def top_group(ob):
-    """The outermost Alias group (an imported file or IGES group: an empty with sc_group) holding `ob`."""
-    g, p = None, ob.parent if ob is not None else None
-    while p is not None:
-        if p.get("sc_group"):
-            g = p
-        p = p.parent
-    return g
-
-
-FILE_KEY = "sc_iges_file"           # (cadshare.FILE_KEY: the node of an imported file)
-SWITCH_KEY = "surfcore_switch"      # (switches.KEY)
 WHOLE_FILE = False                  # the default of Pick Object's option Whole File
 WHOLE_FILE_TIP = ("A click on a surface of an imported file picks the whole file (as Alias, where the file is the outermost group); "
                   "off: the group the surface sits in, or the surface alone")
@@ -122,55 +105,7 @@ def object_group(ob, whole_file=None):
         whole_file = bool(getattr(getattr(bpy.context.scene, "surfcore_pick_opts", None), "whole_file", WHOLE_FILE))
     if whole_file:
         return top_group(ob)
-    out, p = [], ob.parent if ob is not None else None
-    while p is not None:
-        if p.get(FILE_KEY):
-            return out[0] if out else None
-        if SWITCH_KEY in p:                     # (a switch's versions are objects of their own: moving one leaves the hidden ones where they are)
-            break
-        if p.get("sc_group"):
-            out.append(p)
-        p = p.parent
-    return out[-1] if out else None
-
-
-def children_table():
-    """{object: its children}, made once for many questions (Blender's own `children` looks through the whole file every time)."""
-    kids = {}
-    for o in bpy.data.objects.values():
-        if o.parent is not None:
-            kids.setdefault(o.parent, []).append(o)
-    return kids
-
-
-def _below(g, kids):
-    todo, out = list(kids.get(g, ())), []
-    while todo:
-        o = todo.pop()
-        out.append(o)
-        todo.extend(kids.get(o, ()))
-    return out
-
-
-def picked_units(obs):
-    """The objects `obs` as units, in order: the outermost group whose pickable members are all picked stands for them (an imported file's node too,
-    when everything in it is picked), else each object for itself."""
-    kids, full, out = children_table(), {}, {}
-
-    def whole(g):
-        if g not in full:
-            geo = [m for m in _below(g, kids) if not m.get("sc_display") and not m.get("sc_group") and m.visible_get()]
-            full[g] = bool(geo) and all(m.select_get() for m in geo)
-        return full[g]
-    for o in obs:
-        o = owner(o)
-        best, p = o, o if o.get("sc_group") else o.parent
-        while p is not None and not (SWITCH_KEY in p and not p.select_get()):       # (a switch counts only when it is picked itself)
-            if p.get("sc_group") and whole(p):
-                best = p
-            p = p.parent
-        out[best] = True
-    return list(out)
+    return inner_group(ob)
 
 
 def group_members(g, kids=None):
@@ -1528,46 +1463,6 @@ CONTROL_KEYS = (  # Alias default shortcuts
     ("O", False, False, "ALL"),     # Alt+O        all controls off
 )
 _keymaps = []
-
-
-MANY_HIDDEN = 100           # from so many objects on they are hidden or shown in one go
-
-
-def hide_many(context, want, known=False):
-    """Hide or show objects: [(object, hidden)]. Object.hide_set goes through the whole view layer each time (0.7 ms at 20000 objects: Hide
-    Unselected took 13 s there), so many are done in one step by Blender's own Hide and Show Hidden Objects; what is left one by one.
-    known: they are all in the other state now."""
-    layer = context.view_layer
-    want = [(x, new) for x, new in want if known or x.hide_get(view_layer=layer) != new]
-    many = {new: sum(n == new for _x, n in want) >= MANY_HIDDEN for new in (True, False)}
-    area = next(((w, a) for w in context.window_manager.windows for a in w.screen.areas
-                 if a.type == 'VIEW_3D' and w.view_layer == layer and a.spaces.active.local_view is None), None)
-    if any(many.values()) and area is not None and context.mode == 'OBJECT':
-        picked, active = [o for o in layer.objects.selected if o is not None], layer.objects.active
-        with context.temp_override(window=area[0], area=area[1], region=next(r for r in area[1].regions if r.type == 'WINDOW')):
-            hide = {x for x, new in want if new}
-            if many[False]:                     # all are shown, those that stay hidden are hidden again
-                shown = {x for x, new in want if not new}
-                hide |= {o for o in layer.objects if o is not None and o not in shown and o.hide_get(view_layer=layer)}
-                bpy.ops.object.hide_view_clear(select=False)
-            if len(hide) >= MANY_HIDDEN:
-                for o in layer.objects.selected[:]:
-                    o.select_set(False, view_layer=layer)
-                for o in hide:
-                    o.select_set(True, view_layer=layer)
-                if layer.objects.selected:
-                    bpy.ops.object.hide_view_set(unselected=False)
-            for o in hide:                      # (one that cannot be picked: a template)
-                if not o.hide_get(view_layer=layer):
-                    o.hide_set(True, view_layer=layer)
-            for o in picked:
-                if o not in hide:
-                    o.select_set(True, view_layer=layer)
-            layer.objects.active = active
-        want = [(x, new) for x, new in want if not many[False] and not new or x not in hide and new]        # (the others were seen to)
-    for x, new in want:
-        if x.hide_get(view_layer=layer) != new:
-            x.hide_set(new, view_layer=layer)
 
 
 class SURFCORE_OT_visibility(bpy.types.Operator):

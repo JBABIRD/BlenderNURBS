@@ -1598,7 +1598,7 @@ class SURFCORE_MT_edit(bpy.types.Menu):
         lay.operator("surfcore.create_selection_set")
         lay.operator("surfcore.group")
         lay.operator("surfcore.ungroup")
-        lay.separator()                                 # (not in Alias: VRED's switches)
+        lay.separator()                                 # (not in Alias: switches)
         lay.operator("surfcore.switch_create")
         lay.operator("surfcore.switch_new_version")
 

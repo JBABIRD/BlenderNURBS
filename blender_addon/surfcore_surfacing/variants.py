@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The Variants panel: the switches of the scene with their states, and Variant Sets, as VRED's Variants module (names and behaviour from Autodesk's VRED
-help; the switches themselves: switches.py). User request 2026-12-29.
+"""The Variants panel: the switches of the scene with their states, and Variant Sets (the switches themselves:
+switches.py). User request 2026-12-29.
 
-    VRED        a switch's states: one for each child, and !All, !None, !Next, !Next(Loop), !Previous, !Previous(Loop); the enabled one stands out, one is
-                the default; a hotkey for each. Variant Sets in groups (one level): a set holds a state of each switch in it (a child or one of the
+    states      of a switch: one for each child, and !All, !None, !Next, !Next(Loop), !Previous, !Previous(Loop); the enabled one stands out, one is
+                the default; a hotkey for each
+    sets        Variant Sets in groups (one level): a set holds a state of each switch in it (a child or one of the
                 global ones) and materials; New Set, New Group, Select (play), Select Defaults, Duplicate, Rename, Delete, a hotkey
-    ours        a click shows a state or plays a set (VRED: double-click); New Set takes the present state of every switch; New Version; no views,
+    clicks      a click shows a state or plays a set; New Set takes the present state of every switch; New Version; no views,
                 transformations or animations in a set
 
 The states' hotkeys are in the switch's record, the sets in the scene (scene.surfcore_variants): both go with the file. `sync_keys` puts the open file's keys
@@ -14,6 +15,7 @@ import bpy
 from bpy.props import BoolProperty, CollectionProperty, EnumProperty, IntProperty, PointerProperty, StringProperty
 
 from . import switches as sw_
+from . import system
 from .switches import ALL, CHILD, GLOBAL, NONE
 
 UNGROUPED = ""
@@ -263,8 +265,8 @@ class _Object(bpy.types.Operator):
 
 
 class SURFCORE_OT_variants(bpy.types.Operator):
-    """Variants: open or close the list of switches with their states and the Variant Sets, at the top of the sidebar (as VRED's Variants module; Alias
-    has no switches)"""
+    """Variants: open or close the list of switches with their states and the Variant Sets, at the top of the sidebar (Surfcore's
+    own: Alias has no switches)"""
     bl_idname = "surfcore.variants"
     bl_label = "Variants"
     bl_options = {'INTERNAL'}
@@ -282,7 +284,7 @@ class SURFCORE_OT_variants(bpy.types.Operator):
 
 
 class SURFCORE_OT_switch_create(_Object):
-    """Create Switch (VRED: Create > Switch): a node that shows one of its children at a time. Each picked object or group becomes a child, a state of the
+    """Create Switch: a node that shows one of its children at a time. Each picked object or group becomes a child, a state of the
     switch; with nothing picked the switch is empty. Put more under it in the Outliner (Shift+drag onto the node)"""
     bl_idname = "surfcore.switch_create"
     bl_label = "Create Switch"
@@ -290,7 +292,7 @@ class SURFCORE_OT_switch_create(_Object):
     switch_name: StringProperty(name="Name", default="", options={'SKIP_SAVE'}, description="The switch's name; empty: Switch, Switch#2 ...")
 
     def execute(self, context):
-        from .surftools import note_new
+        from .switchhist import note_new
         obs = [o for o in context.selected_objects if not o.get("sc_symm_of")]
         s = sw_.create(context, obs, self.switch_name.strip() or "Switch")
         note_new()
@@ -355,7 +357,7 @@ class SURFCORE_OT_variant_show(_Object):
 
 
 class SURFCORE_OT_variant_defaults(_Object):
-    """Select Defaults (VRED): every switch shows its default state"""
+    """Select Defaults: every switch shows its default state"""
     bl_idname = "surfcore.variant_defaults"
     bl_label = "Select Defaults"
 
@@ -381,7 +383,7 @@ class SURFCORE_OT_variant_fold(bpy.types.Operator):
         return {'FINISHED'}
 
 
-STATE_ACTIONS = [("DEFAULT", "Set as Default", "VRED: the state Select Defaults shows"), ("UP", "Move Up", "Earlier in the order of !Next and !Previous"),
+STATE_ACTIONS = [("DEFAULT", "Set as Default", "The state Select Defaults shows"), ("UP", "Move Up", "Earlier in the order of !Next and !Previous"),
                  ("DOWN", "Move Down", "Later in the order of !Next and !Previous"),
                  ("SELECT", "Select Nodes", "Pick the state's objects in the view (the shown ones; a hidden state is shown first)"),
                  ("TAKE_OUT", "Take out of the Switch", "The objects leave the switch and stay visible"),
@@ -438,7 +440,7 @@ def pick(context, tops):
     return len(obs)
 
 
-SWITCH_ACTIONS = [("SELECT", "Select Switch Node", "VRED: pick the switch's node, with what is visible in it"),
+SWITCH_ACTIONS = [("SELECT", "Select Switch Node", "Pick the switch's node, with what is visible in it"),
                   ("ADD", "Add Picked Objects", "The picked objects become states of this switch, one for each object or group"),
                   ("REMOVE", "Remove Switch", "The node goes, its children stay and are all visible again")]
 
@@ -515,7 +517,7 @@ class SURFCORE_OT_variant_rename(_Object):
 
 
 class SURFCORE_OT_variant_set_new(_Object):
-    """New Set (VRED: Variant Sets): a set with the present state of every switch; a click plays it"""
+    """New Set: a Variant Set with the present state of every switch; a click plays it"""
     bl_idname = "surfcore.variant_set_new"
     bl_label = "New Set"
     group: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
@@ -531,7 +533,7 @@ class SURFCORE_OT_variant_set_new(_Object):
 
 
 class SURFCORE_OT_variant_group_new(_Object):
-    """New Group (VRED): a group for Variant Sets"""
+    """New Group: a group for Variant Sets"""
     bl_idname = "surfcore.variant_group_new"
     bl_label = "New Group"
 
@@ -561,7 +563,7 @@ class SURFCORE_OT_variant_group_delete(_Object):
 
 
 class SURFCORE_OT_variant_play(_Object):
-    """Select (VRED): play this set: every switch in it goes to the set's state, the objects in it get their materials"""
+    """Play this set: every switch in it goes to the set's state, the objects in it get their materials"""
     bl_idname = "surfcore.variant_play"
     bl_label = "Play Set"
     index: IntProperty(options={'HIDDEN'})
@@ -583,7 +585,7 @@ def _report_play(op, vs, gone):
 
 
 SET_ACTIONS = [("UPDATE", "Update", "The set takes the present state of every switch, and the present materials of the objects in it"),
-               ("DUPLICATE", "Duplicate", "VRED: a copy of the set"), ("UP", "Move Up", ""), ("DOWN", "Move Down", ""),
+               ("DUPLICATE", "Duplicate", "A copy of the set"), ("UP", "Move Up", ""), ("DOWN", "Move Down", ""),
                ("MATERIALS", "Add Materials of Picked", "The set also holds the materials of the picked objects, as they are now"),
                ("NO_MATERIALS", "Remove Materials", "The set leaves the materials alone"),
                ("DELETE", "Delete", "Delete the set (nothing else)")]
@@ -1059,6 +1061,10 @@ def draw_control(layout, context):
     head = box.row(align=True)
     head.label(text="Variants", icon='RADIOBUT_ON')
     head.operator("surfcore.variants", text="", icon='X', emboss=False)
+    draw_body(box, context)
+
+
+def draw_body(box, context):
     row = box.row(align=True)
     row.operator("surfcore.switch_create", icon='ADD')
     row.operator("surfcore.switch_new_version", icon='DUPLICATE')
@@ -1135,8 +1141,12 @@ def _handlers():
     return h.load_post, h.undo_post, h.redo_post
 
 
+def _classes():
+    return [c for c in CLASSES if not (system.exchange() and c is SURFCORE_OT_variants)]        # (there the panel is always in the sidebar)
+
+
 def register():
-    for c in CLASSES:
+    for c in _classes():
         bpy.utils.register_class(c)
     bpy.types.Scene.surfcore_variants = PointerProperty(type=SurfcoreVariants)
     bpy.types.WindowManager.surfcore_variants_panel = BoolProperty(name="Variants", default=False, options={'SKIP_SAVE'})
@@ -1158,5 +1168,5 @@ def unregister():
     sw_.stop()
     del bpy.types.WindowManager.surfcore_variants_panel
     del bpy.types.Scene.surfcore_variants
-    for c in reversed(CLASSES):
+    for c in reversed(_classes()):
         bpy.utils.unregister_class(c)

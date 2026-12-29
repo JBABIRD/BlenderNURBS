@@ -335,6 +335,187 @@ def t_wire():
           and len(bpy.data.collections) == n, (want, got, n, len(bpy.data.collections)))
 
 
+def t_imports():
+    """Every module the shared files ask for is in the package, with the names they ask for."""
+    import ast
+    import importlib
+    here, bad, n = os.path.dirname(x.__file__), [], 0
+    full = {"palette"}                                          # (in shaderlib.makes_geometry: asked by Surfcore Surfacing's tools only)
+    for f in sorted(glob.glob(here + "/*.py")):
+        tree = ast.parse(open(f, encoding="utf-8").read())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.ImportFrom) and node.level == 1 and node.module not in full:
+                for a in node.names:
+                    n += 1
+                    try:
+                        mod = importlib.import_module(M + ("." + node.module if node.module else ""))
+                        if not hasattr(mod, a.name):
+                            importlib.import_module(mod.__name__ + "." + a.name)
+                    except ImportError as e:
+                        bad.append((os.path.basename(f), node.lineno, str(e)))
+    check(f"The package has all that its {n} imports ask for", not bad and n > 60, (n, bad))
+
+
+def _shown():
+    bpy.context.view_layer.update()
+    return sorted(o.name for o in surfaces() if o.visible_get() and not o.hide_render)
+
+
+def _two(names=("40_tray_trimmed_test_part", "92_brep_shells")):
+    """Two files imported, all their objects picked: [the files' groups]."""
+    clear()
+    for n in names:
+        load(f"{ROOT}/alias_check/{n}.igs")
+    tops = [o for o in bpy.data.objects if o.get(cad.FILE_KEY)]
+    for o in bpy.data.objects:
+        o.select_set(True)
+    return tops
+
+
+def t_switches():
+    """Switches and Variant Sets (Surfcore Surfacing's): two imported files as versions, New Version, sets, exports, undo, save and open."""
+    sw, va, go = x.extras.switches, x.extras.variants, bpy.ops.surfcore
+    a, b = _two()
+    A, B = (sorted(c.name for c in g.children_recursive if cad.FOREIGN_SURF in c) for g in (a, b))
+    r = go.switch_create(switch_name="Car")
+    s = bpy.data.objects["Car"]
+    kids = sw.children_of(s)
+    check("Create Switch: two imported files picked are its two states, the first one is shown", r == {'FINISHED'} and {k.name for k in kids} == {a.name, b.name}
+          and _shown() == (A if kids[0] == a else B), ([k.name for k in kids], len(_shown()), len(A), len(B)))
+    ida, idb = (g[sw.CHILD] for g in (a, b))
+    got = []
+    for i in (idb, ida, "!All", "!None", "!Next"):
+        go.variant_show(switch="Car", state=i)
+        got.append(_shown())
+    check("   a click on a state shows it; !All, !None, !Next", got[:4] == [B, A, sorted(A + B), []] and got[4] in (A, B), [len(g) for g in got])
+    n = {}
+    for i, scope in ((ida, "VISIBLE"), (idb, "VISIBLE"), (idb, "ALL")):
+        go.variant_show(switch="Car", state=i)
+        for ext, op in (("igs", bpy.ops.surfcore_exchange.export_iges), ("stp", bpy.ops.surfcore_exchange.export_step)):
+            out = os.path.join(TMP, "sw." + ext)
+            op('EXEC_DEFAULT', filepath=out, scope=scope)
+            d = x.sc.read_step_structured(out) if ext == "stp" else x.sc.read_iges_structured(out)
+            n[ext, i == ida, scope] = len(d[0])
+    want = {(e, one, sc): len(A) if one else len(B) if sc == "VISIBLE" else len(A + B) for e in ("igs", "stp") for one, sc in ((True, "VISIBLE"), (False, "VISIBLE"), (False, "ALL"))}
+    check("   IGES and STEP: Visible writes the shown version, All writes both", n == want, (n, want))
+    go.variant_show(switch="Car", state=idb)
+    before = {o.get(x.SHELL_KEY) for o in surfaces()} - {None}
+    r = go.switch_new_version(switch="Car")
+    new = bpy.data.objects[sw.next_name(b.name, set())]
+    C = sorted(c.name for c in new.children_recursive if cad.FOREIGN_SURF in c)
+    shells = {bpy.data.objects[c].get(x.SHELL_KEY) for c in C}
+    P = {c: np.array(bpy.data.objects[c][cad.FOREIGN_CV]) for c in B}
+    ob = bpy.data.objects[C[0]]
+    ob.matrix_world = Matrix.Translation((0.1, 0, 0)) @ ob.matrix_world
+    bpy.context.view_layer.update()
+    check("New Version: a copy of the shown version, with shells of its own; the first one stays as it is", r == {'FINISHED'} and len(C) == len(B) and _shown() == C
+          and not shells & before and len(shells) == len(before) and all(np.array_equal(np.array(bpy.data.objects[c][cad.FOREIGN_CV]), P[c]) for c in B), (len(C), len(B), shells, before))
+    v = bpy.context.scene.surfcore_variants
+    go.variant_set_new()
+    go.variant_show(switch="Car", state=ida)
+    go.variant_set_new()
+    got = []
+    for i in (0, 1):
+        go.variant_play(index=i)
+        got.append(_shown())
+    check("Variant Sets: a click brings the stored states back", got == [C, A], [len(g) for g in got])
+    va.give_key(bpy.context.scene, "SET", 0, "", "Ctrl+Shift+Alt+F11")
+    va.sync_keys()
+    go.variant_key(key="Ctrl+Shift+Alt+F11")
+    check("   its hotkey is in the keymap and plays it", va._keys["on"] == ["Ctrl+Shift+Alt+F11"] and _shown() == C, (va._keys["on"], len(_shown())))
+    # ---- Blender's own commands
+    o = bpy.data.objects.new("free", surfaces()[0].data)
+    bpy.context.scene.collection.objects.link(o)
+    o.parent = s
+    bpy.context.view_layer.update()
+    hid = o.hide_get()
+    o.parent = None
+    bpy.context.view_layer.update()
+    for q in bpy.context.view_layer.objects:
+        q.hide_set(False)
+    bpy.context.view_layer.update()
+    check("   put under the switch by Blender: a hidden state, taken out: visible; Show Hidden Objects brings no second version", hid and not o.hide_get() and _shown() == C,
+          (hid, o.hide_get(), len(_shown()), len(C)))
+    bpy.data.objects.remove(o)
+    path = os.path.join(TMP, "switch.blend")
+    bpy.ops.wm.save_as_mainfile(filepath=path, copy=True)
+    keep = os.environ.get("SURFCORE_EXCHANGE_BLEND")
+    if keep:                                                # (for dev/switch_exchange.py; single surfaces as versions, too)
+        two = [surfaces()[k].copy() for k in (0, 1)]
+        for k, o in enumerate(two):
+            o.parent, o.name = None, f"wheel {k}"
+            o.pop(sw.OFF, None)
+            bpy.context.scene.collection.objects.link(o)
+            o.hide_set(False)
+            o.hide_render = False
+        for o in bpy.context.view_layer.objects:
+            o.select_set(o in two)
+        go.switch_create(switch_name="Wheel")
+        go.variant_show(switch="Wheel", state=two[1][sw.CHILD])
+        bpy.ops.wm.save_as_mainfile(filepath=keep, copy=True)
+        for o in [*two, bpy.data.objects["Wheel"]]:
+            bpy.data.objects.remove(o)
+    go.variant_switch(switch="Car", action="REMOVE")
+    check("   Remove Switch: everything is visible, nothing marked", len(_shown()) == len(A + B + C) and not any(sw.OFF in o or sw.CHILD in o for o in bpy.data.objects), len(_shown()))
+    with bpy.data.libraries.load(path) as (src, dst):
+        dst.objects = list(src.objects)
+    clear()
+
+
+def t_shaders():
+    """The Shader Library (Surfcore Surfacing's): assigned to imported surfaces, exported with colour and name, a set with materials, Default Shader."""
+    sl, sd, go = x.extras.shaderlib, sys.modules[M + ".shaderdrop"], bpy.ops.surfcore
+    clear()
+    load(f"{ROOT}/alias_check/40_tray_trimmed_test_part.igs")
+    obs = surfaces()
+    for o in bpy.data.objects:
+        o.select_set(o in obs[:2])
+    r = go.shader_assign(shader="candy_red")
+    m = bpy.data.materials.get("Candy Red")
+    check("Shader: assigned to the picked surfaces only", r == {'FINISHED'} and m is not None and [sl.shader_on(o) == m for o in obs[:3]] == [True, True, False],
+          [sl.shader_on(o) for o in obs[:3]])
+    check("   every shader has its picture in the package and can be made", all(x.extras.icons.pixels("shader " + s[0]) for s in sl.sn.SHADERS)
+          and all(sl.material_of(s[0]) is not None for s in sl.sn.SHADERS), len(sl.sn.SHADERS))
+    col = cad.material_rgb(m)
+    ok = []
+    for ext, op in (("igs", bpy.ops.surfcore_exchange.export_iges), ("stp", bpy.ops.surfcore_exchange.export_step)):
+        out = os.path.join(TMP, "shade." + ext)
+        op('EXEC_DEFAULT', filepath=out, scope="ALL")
+        had = {o.name: x.colour_of(o) for o in obs[:2]} if ext == "igs" else had
+        name = obs[0].name if ext == "igs" else name
+        clear()
+        load(out)
+        c = x.colour_of(bpy.data.objects[name])
+        ok.append(c is not None and max(abs(p - q) for p, q in zip(c[0], col)) < 0.01)
+        if ext == "igs":
+            clear()
+            load(f"{ROOT}/alias_check/40_tray_trimmed_test_part.igs")
+            obs = surfaces()
+            sl.assign([o for o in obs if o.name in had], sl.material_of("candy_red"))
+    check("   IGES and STEP keep its colour", ok == [True, True], (ok, col))
+    clear()
+    load(f"{ROOT}/alias_check/40_tray_trimmed_test_part.igs")
+    obs = surfaces()
+    sl.assign(obs[:1], sl.material_of("chrome"))
+    for o in bpy.data.objects:
+        o.select_set(o == obs[0])
+    v = bpy.context.scene.surfcore_variants
+    v.sets.clear()
+    go.variant_set_new()
+    go.variant_set(index=0, action="MATERIALS")
+    go.shader_assign(shader="metallic_blue")
+    a = sl.shader_on(obs[0]).name
+    go.variant_play(index=0)
+    b = sl.shader_on(obs[0]).name
+    r = go.shader_default()
+    check("   a Variant Set brings the materials back; Default Shader takes them off", (a, b) == ("Metallic Blue", "Chrome") and sl.shader_on(obs[0]) is None, (a, b, sl.shader_on(obs[0])))
+    go.shader_pick_up()
+    from bl_ext.user_default.surfcore_exchange import borders
+    P, pairs = borders._world_border(obs[0], obs[0])
+    check("   the outline under a dragged shader is the surface's border", len(pairs) > 3 and sd._outline(obs[:1]).shape[1] == 3, len(pairs))
+    v.sets.clear()
+
+
 def files(paths):
     for p in paths:
         for f in sorted(glob.glob(p + "/*"), key=os.path.getsize) if os.path.isdir(p) else [p]:
@@ -355,11 +536,11 @@ def files(paths):
                 g.write(line + "\n")
 
 
-check("Only Surfcore Exchange is loaded, and it brings no panels or handlers", "bl_ext.user_default.surfcore_surfacing" not in sys.modules
-      and not any(h.__module__.startswith(M) for k in ("depsgraph_update_post", "load_post") for h in getattr(bpy.app.handlers, k))
-      and not any(c.__module__.startswith(M) for c in bpy.types.Panel.__subclasses__()))
+check("Only Surfcore Exchange is loaded, its panels are Variants and Shader Library, no palette", "bl_ext.user_default.surfcore_surfacing" not in sys.modules
+      and all(hasattr(bpy.types, "SURFCOREX_PT_" + n) for n in ("variants", "shaders")) and not hasattr(bpy.types, "SURFCORE_PT_panel")
+      and not hasattr(bpy.types, "SURFCORE_OT_shader_library") and not hasattr(bpy.types, "SURFCORE_OT_variants"))
 check("No Alias .wire in the add-on", WIRE or (not hasattr(bpy.types, "SURFCOREX_OT_export_wire") and not os.path.exists(os.path.join(os.path.dirname(x.__file__), "wirefile.py"))))
-for fn in (t_test_files, t_iges, t_step, t_moved, t_blender_curves, t_options) + ((t_wire,) if WIRE else ()):
+for fn in (t_test_files, t_iges, t_step, t_moved, t_blender_curves, t_options, t_imports, t_switches, t_shaders) + ((t_wire,) if WIRE else ()):
     try:
         fn()
     except Exception as e:

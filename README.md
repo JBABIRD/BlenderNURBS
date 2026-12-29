@@ -5,7 +5,7 @@ names, option defaults, picking and mouse behaviour, so that Class-A style model
 like in Alias. Alias is used only as a reference (results compared side by side); no Alias code or
 files are part of this project.
 
-Status: v0.493.0, Windows x64 and macOS (Apple silicon, built on Windows; a user reports that it works on a Mac). Many tools are compared with Alias 2027.1 result by result (CVs,
+Status: v0.494.0, Windows x64 and macOS (Apple silicon, built on Windows; a user reports that it works on a Mac). Many tools are compared with Alias 2027.1 result by result (CVs,
 knots, degrees and spans read from both programs; the reference values are in `alias_check/`).
 
 - **Curves:** CV / EP, keypoint curves (lines, arcs, circles, rectangles ...), sketch, text, curve
@@ -23,12 +23,14 @@ knots, degrees and spans read from both programs; the reference values are in `a
 - **Evaluation:** continuity, deviation, curvature combs, zebra, isophotes, iso-angle, orientation,
   curvature evaluation and draft angle shades, gap check, locators, mass properties, angular
   deviation, deviation table, cross section editor, contour / horizon / highlight / curvature curves.
+- **Advanced switches and variants:** flip between versions of a part or whole models, and connect several switches to one
+  button or key ([more below](#advanced-switches-and-variants)). **Shader Library:** 78 automotive materials to click or drag onto surfaces.
 - **Mesh palette:** NURBS to mesh, cut, merge, project, collar, patch, bridge, edge
   reconstruction, positioning, cloud to mesh.
 - **Exchange:** IGES and STEP import and export with layers, groups, names, colours and shells. STEP (AP242 / AP214) keeps
   groups in groups, and collections in collections through the layers' names; no Alias needed.
   Only need the file formats? **Surfcore Exchange**
-  (`surfcore_exchange-*.zip`) imports and exports them without the tools: [its README](blender_addon/surfcore_exchange/README.md).
+  (`surfcore_exchange-*.zip`) imports and exports them without the tools, with switches (Variants) and the Shader Library: [its README](blender_addon/surfcore_exchange/README.md).
 - **Working like Alias:** the palette, marking menus, picking while a tool waits, mouse transforms,
   snapping, Controls ON/OFF, status-bar prompts, a floating Tool Options window.
 
@@ -37,6 +39,33 @@ status of every tool as cards, green (built and checked against Alias) to red (n
 [docs/tool_status.md](docs/tool_status.md), regenerated for every release.
 
 [![tool status](docs/status/summary.svg)](docs/tool_status.md)
+
+## Advanced switches and variants
+
+An advanced switch solution for versions and variants of a model, more than showing and hiding objects:
+
+- a switch shows one of its children at a time, in the view and in renders: versions of a part, or whole models;
+- switches work inside switches;
+- Variant Sets connect several switches, and materials if wanted, to one button or key;
+- New Version copies the shown version with its construction history, so that each one can be changed on its own;
+- an IGES or STEP export of what is visible writes the shown versions only;
+- everything is stored in the .blend file.
+
+In Surfcore Surfacing and in Surfcore Exchange.
+
+| Command | What it does |
+|---|---|
+| Create Switch | The picked objects or groups become the states of a switch |
+| Click on a state | Shows this version and hides the others; the arrows go to the previous or next one |
+| !All, !None, !Next, !Previous | All versions, none, the next or the previous one |
+| Set as Default, Defaults | The state a switch goes back to; Defaults sets all switches back at once |
+| New Version | A copy of the shown version as a further state, with its construction history (Surfcore Exchange has none) |
+| Variant Sets | A set keeps a state for every switch, and materials if wanted: one click brings the combination back |
+| Hotkey | A key for a state or a set, stored in the file |
+| Export | Visible writes the shown versions, All writes every version |
+
+Example: a switch for the bumper and one for the wheels; the set "Base" shows the base bumper with 18 inch wheels, the set "Performance" the performance
+bumper with 20 inch wheels.
 
 ## Layout
 

@@ -17907,7 +17907,7 @@ def _switch_to(name, state):
 
 
 def t_switch():
-    """Switch nodes (VRED's; user, 2026-12-29): one child at a time in the view and in renders, the global states, hidden by hand stays, Blender's reveal,
+    """Switch nodes (user, 2026-12-29): one child at a time in the view and in renders, the global states, hidden by hand stays, Blender's reveal,
     joining and leaving by the parent, order, nested, Pick Object, groups, removed and deleted."""
     sw, _va, plate, _curve, seen, clean = _switch_things()
     cs, pk = sys.modules[M + ".cadshare"], sys.modules[M + ".picking"]
@@ -18062,7 +18062,7 @@ def t_switch_history():
 
 
 def t_switch_sets():
-    """Variant Sets (VRED's): a state for every switch, global states, materials, Update, Duplicate, groups, renamed things; hotkeys in the keymap."""
+    """Variant Sets: a state for every switch, global states, materials, Update, Duplicate, groups, renamed things; hotkeys in the keymap."""
     sw, va, plate, _curve, seen, clean = _switch_things()
     sl, mats = sys.modules[M + ".shaderlib"], []
     v, go = ctx.scene.surfcore_variants, bpy.ops.surfcore

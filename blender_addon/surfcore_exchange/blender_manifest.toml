@@ -3,10 +3,10 @@ schema_version = "1.0.0"
 id = "surfcore_exchange"
 version = "0.437.0"
 name = "Surfcore Exchange"
-tagline = "Import and export IGES and STEP files as NURBS"
+tagline = "IGES and STEP files as NURBS, switches with variants, shaders"
 maintainer = "surfcore contributors"
 type = "add-on"
-tags = ["Import-Export"]
+tags = ["Import-Export", "Material"]
 
 blender_version_min = "5.2.0"
 license = ["SPDX:GPL-3.0-or-later"]
@@ -14,4 +14,4 @@ platforms = ["windows-x64"]
 
 # The native core (surfcore_py.pyd, Apache-2.0) ships inside the package.
 [permissions]
-files = "Import and export IGES and STEP files"
+files = "Read and write IGES and STEP files, save shaders as assets"

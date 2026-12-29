@@ -260,6 +260,7 @@ def is_foreign(ob):
 def adopt(context, ob):
     """Turn one object of the Surfcore IGES add-on into a Surfcore surface or curve (same name, layer,
     group, colour, material, visibility, pick state). Returns the new object."""
+    from . import switches
     from . import create_cage, display_child, rebuild_display, to_local
     from . import curves as cm
     from .importing import TRIM_KEY, _parent
@@ -274,6 +275,7 @@ def adopt(context, ob):
     opposite = bool(ob.get("sc_opposite"))
     geom = _foreign_surface(ob) if surface else _foreign_curve(ob)
     old_mesh = ob.data
+    state = {k: ob[k] for k in (switches.CHILD, switches.OFF) if k in ob}       # (a version of a switch, or in one that is not shown)
     ob.name = name + " (IGES)"
     if surface:
         srf, loops = geom
@@ -298,8 +300,13 @@ def adopt(context, ob):
     fresh_displays.add(new.name)                # built just now: the next depsgraph update leaves it
     if parent is not None:
         _parent(new, parent)
+    if switches.CHILD in state:
+        new[switches.CHILD] = state[switches.CHILD]
     for o in [new] + _displays(new):
         o.color = color
+        if switches.OFF in state:
+            o[switches.OFF] = state[switches.OFF]
+            o.hide_render = True
     if surface and mats:
         set_display_material(new, mats[0])
     if surface and opposite:

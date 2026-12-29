@@ -1,6 +1,6 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 322 in all, as of **v0.493.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 322 in all, as of **v0.494.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
@@ -504,7 +504,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Shader Editor | 0.490.0 | [SHADERS_2027.md](../alias_check/SHADERS_2027.md) | Shader Editor, Default Shader (v0.490.0 (2026-12-28): compared with Alias 2027.1, alias_check/SHADERS_2027.md; shaderlib.py). Default Shader: picked objects stay picked, a shader that nothing has any more stays in the file; **new geometry of the Surfaces tools and Surface ... |
 | 🟢 | Shader Library | 0.489.0 |  | Shader Library (v0.480.0, user request 2026-12-26; shaderlib.py, shadernodes.py, shaderdrop.py, shaderassets.py; Alias' Visualization menu): 60 automotive Blender materials (Principled BSDF and node groups; no images, scripts, drivers or UV maps; patterns in real ... |
 | 🟢 | Default Shader | 0.490.0 | [SHADERS_2027.md](../alias_check/SHADERS_2027.md) | Shader Editor, Default Shader (v0.490.0 (2026-12-28): compared with Alias 2027.1, alias_check/SHADERS_2027.md; shaderlib.py). Default Shader: picked objects stay picked, a shader that nothing has any more stays in the file; **new geometry of the Surfaces tools and Surface ... |
-| 🟩 | Variants | 0.493.0 |  | Variants (v0.493.0, user request 2026-12-29; switches.py, variants.py; VRED's switches, not in Alias): a switch is a node that shows one of its children at a time, in the view and in renders. Create Switch (panel, Edit menu, Outliner's context menu) makes each picked object ... |
+| 🟩 | Variants | 0.493.0 |  | Variants (v0.493.0, user request 2026-12-29; switches.py, variants.py; Surfcore's own, not in Alias): a switch is a node that shows one of its children at a time, in the view and in renders. Create Switch (panel, Edit menu, Outliner's context menu) makes each picked object or ... |
 
 </details>
 

@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Switch nodes as in Autodesk VRED (user request 2026-12-29: "I want a switch like in Vred"): of the children of a switch one is visible at a time.
+"""Switch nodes (user request 2026-12-29): of the children of a switch one is visible at a time.
 Alias has no such node. The list of states, Variant Sets and hotkeys: variants.py.
 
-From VRED's help (2018 to 2024): Create > Switch in the Scenegraph; objects are dragged onto the node; one state for each child and !All, !None, !Next,
-!Next(Loop), !Previous, !Previous(Loop) for every switch; one state is the default. Decided here, the help says nothing: a child that joins becomes
+Objects are dragged onto the node in the Outliner; one state for each child and !All, !None, !Next,
+!Next(Loop), !Previous, !Previous(Loop) for every switch; one state is the default. A child that joins becomes
 visible only when the switch was empty, the first child is the first choice, nested switches work (visible is what every switch above shows), a
 shown child that leaves hands on to its neighbour. New Version is Surfcore's own.
 
@@ -11,8 +11,10 @@ A switch is a group (GROUP_KEY, an empty) with KEY: JSON {"id", "order": its chi
 hotkey}}. Every child has its id in CHILD, so that its place does not hang on its name. What a switch turns off is hidden in the view (the eye, not
 the monitor: that would take it out of Blender's evaluation, and its history with it) and in renders, and marked with OFF: what was hidden by hand
 before stays hidden when it comes back. `settle` makes everything so again from the file as it is; `updated` (the depsgraph handler) sees when that is needed: a parent set or cleared in
-the Outliner, a deleted or appended object, Show Hidden Objects. The keys do not begin with sc_: those count as an object's shape for the history."""
-import contextlib
+the Outliner, a deleted or appended object, Show Hidden Objects. The keys do not begin with sc_: those count as an object's shape for the history.
+
+Shared with Surfcore Exchange: what only Surfcore Surfacing has (construction history, picked edges, Mirror Display) is in switchhist.py; Exchange has one
+of its own."""
 import json
 import re
 import uuid
@@ -20,7 +22,10 @@ import uuid
 import bpy
 import numpy as np
 
+from . import switchhist
 from .cadshare import GROUP_KEY, _parent, new_group
+from .grouping import _below as _under, alias_name, children_table, common, roots, ungroup
+from .layertree import SYMM_KEY
 
 KEY = "surfcore_switch"
 CHILD = "surfcore_switch_state"
@@ -246,7 +251,6 @@ def _walk(records, kids):
 def _symmetric():
     """What stands on a layer with Symmetry: its half shows the whole collection, also what is hidden with the eye, so what a switch turns off there
     is switched off with the monitor icon too (surfaces: only what is drawn of them; their CVs' objects stay in the evaluation)."""
-    from .layersymm import SYMM_KEY
     out = {o for c in bpy.data.collections if SYMM_KEY in c for o in c.all_objects}
     return {o for o in out if "sc_display" in o or o.type in {'MESH', 'CURVE', 'SURFACE'} and "sc_surface" not in o and "sc_curve" not in o}
 
@@ -276,7 +280,6 @@ def _set_flag(name, on, off):
 def settle(context=None, tag=False):
     """Everything under switches shown or hidden as they say, everything else given back. tag: called outside a tool (Blender's undo must be told what
     changed after its step). Returns how many objects were hidden and shown."""
-    from .picking import children_table
     ctx = context or bpy.context
     objects = bpy.data.objects.values()
     sws = [o for o in objects if KEY in o]
@@ -340,7 +343,6 @@ def settle(context=None, tag=False):
 
 
 def _hide(ctx, hide, show):
-    from .picking import hide_many
     was, _here["busy"] = _here["busy"], True
     try:
         hide_many(ctx, [(o, False) for o in show] + [(o, True) for o in hide], known=True)
@@ -351,7 +353,6 @@ def _hide(ctx, hide, show):
 def _unpick(ctx, layer, obs):
     """What is hidden is no longer picked, with its edges, nor the active object."""
     from . import remember_selection
-    from .edges import SCENE_KEY, picked, set_picked
     if not obs:
         return
     gone = set(obs)
@@ -362,13 +363,7 @@ def _unpick(ctx, layer, obs):
         layer.objects.active = None
     if some:
         remember_selection(layer)
-    scene = ctx.scene
-    if len(scene.get(SCENE_KEY, "")) > 2:
-        names = {o.name for o in gone}
-        edges = picked(scene)
-        keep = [e for e in edges if e[0] not in names]
-        if len(keep) < len(edges):
-            set_picked(scene, keep)
+    switchhist.unpick_edges(ctx.scene, gone)
 
 
 def set_hidden(ob, hide):
@@ -377,6 +372,46 @@ def set_hidden(ob, hide):
         ob[OFF] = int(ob[OFF]) & ~BY_HAND | (BY_HAND if hide else 0)
     else:
         ob.hide_set(hide)
+
+
+MANY_HIDDEN = 100           # from so many objects on they are hidden or shown in one go
+
+
+def hide_many(context, want, known=False):
+    """Hide or show objects: [(object, hidden)]. Object.hide_set goes through the whole view layer each time (0.7 ms at 20000 objects: Hide
+    Unselected took 13 s there), so many are done in one step by Blender's own Hide and Show Hidden Objects; what is left one by one.
+    known: they are all in the other state now."""
+    layer = context.view_layer
+    want = [(x, new) for x, new in want if known or x.hide_get(view_layer=layer) != new]
+    many = {new: sum(n == new for _x, n in want) >= MANY_HIDDEN for new in (True, False)}
+    area = next(((w, a) for w in context.window_manager.windows for a in w.screen.areas
+                 if a.type == 'VIEW_3D' and w.view_layer == layer and a.spaces.active.local_view is None), None)
+    if any(many.values()) and area is not None and context.mode == 'OBJECT':
+        picked, active = [o for o in layer.objects.selected if o is not None], layer.objects.active
+        with context.temp_override(window=area[0], area=area[1], region=next(r for r in area[1].regions if r.type == 'WINDOW')):
+            hide = {x for x, new in want if new}
+            if many[False]:                     # all are shown, those that stay hidden are hidden again
+                shown = {x for x, new in want if not new}
+                hide |= {o for o in layer.objects if o is not None and o not in shown and o.hide_get(view_layer=layer)}
+                bpy.ops.object.hide_view_clear(select=False)
+            if len(hide) >= MANY_HIDDEN:
+                for o in layer.objects.selected[:]:
+                    o.select_set(False, view_layer=layer)
+                for o in hide:
+                    o.select_set(True, view_layer=layer)
+                if layer.objects.selected:
+                    bpy.ops.object.hide_view_set(unselected=False)
+            for o in hide:                      # (one that cannot be picked: a template)
+                if not o.hide_get(view_layer=layer):
+                    o.hide_set(True, view_layer=layer)
+            for o in picked:
+                if o not in hide:
+                    o.select_set(True, view_layer=layer)
+            layer.objects.active = active
+        want = [(x, new) for x, new in want if not many[False] and not new or x not in hide and new]        # (the others were seen to)
+    for x, new in want:
+        if x.hide_get(view_layer=layer) != new:
+            x.hide_set(new, view_layer=layer)
 
 
 # --------------------------------------------------------------------------- the depsgraph handler
@@ -418,7 +453,7 @@ def updated(scene, depsgraph, objects, touched):
     if not need:
         return
     if at is not None and at["switches"]:
-        _built_new([o for o in objects if o.session_uid > at["last"]])
+        switchhist.built_new([o for o in objects if o.session_uid > at["last"]])
     if at is not None and _moving():
         return later()                                      # (Shift+D of a version: the copy is a new one, but it is being placed)
     if not bpy.app.background and _many():
@@ -486,7 +521,7 @@ def take_in(context, made, inputs):
     if not made:
         return 0
     if GROUP_KEY not in v or KEY in v:                      # one surface is the version (or a switch): a group around it
-        sw, g = v.parent, new_group(context, _free(v.name + " group"))
+        sw, g = v.parent, new_group(context, alias_name(v.name + " group"))
         _same_layer(g, v)
         _parent(g, sw)
         stand_in(g, v)
@@ -497,11 +532,6 @@ def take_in(context, made, inputs):
     return len(made)
 
 
-def _free(name):
-    from .groups import alias_name
-    return alias_name(name)
-
-
 def _same_layer(new, old):
     for c in list(new.users_collection):
         c.objects.unlink(new)
@@ -509,64 +539,31 @@ def _same_layer(new, old):
         c.objects.link(new)
 
 
-@contextlib.contextmanager
-def keeps_versions(context, op):
-    """Around a tool's run (prompts._remember_inputs): what it makes from one version goes into it."""
-    if not any_here():
-        yield
-        return
-    from .nametable import object_named, session_ids
-    before = session_ids()
-    yield
-    now = session_ids()
-    new = set(np.setdiff1d(now, before).tolist())
-    if not new:
-        return
-    try:
-        names = json.loads(op.sc_inputs or "[]") + [e[0] for e in json.loads(op.sc_input_edges or "{}").get("edges", ())]
-    except (AttributeError, KeyError, TypeError, ValueError):
-        return
-    obs = bpy.data.objects.values()
-    take_in(context, [o for o, u in zip(obs, now.tolist()) if u in new], [o for o in map(object_named, dict.fromkeys(names)) if o is not None])
-
-
-def _built_new(new):
-    """Pieces the history has made in an update go where their inputs are."""
-    from .nametable import object_named
-    from .renames import named
-    for o in new:
-        if "sc_build" in o and o.parent is None:
-            obs = [object_named(n) for n in dict.fromkeys(n for n, _sure in named(o["sc_build"], "sc_build"))]
-            take_in(bpy.context, [o], [x for x in obs if x is not None and x != o])
-
-
 # --------------------------------------------------------------------------- what the commands do
 
 def create(context, obs, name="Switch"):
     """A new switch; each of the picked objects `obs` (as Group sees them: a group as a whole) becomes a child, the first one is shown."""
-    from .groups import _common, _roots
-    from .surftools import _pick_order
-    roots = _roots(obs)
-    at = {n: k for k, n in enumerate(_pick_order)}
+    tops = roots(obs)
+    at = {n: k for k, n in enumerate(switchhist.pick_order())}
 
     def place(o):
         return min([at[x.name] for x in (o, *(o.children_recursive if GROUP_KEY in o else ())) if x.name in at], default=-1), _natural(o.name)
-    roots.sort(key=place)
-    around = _common(roots) if roots else None
-    sw = new_group(context, _free(name))
+    tops.sort(key=place)
+    around = common(tops) if tops else None
+    sw = new_group(context, alias_name(name))
     d = empty()
     sw[KEY] = json.dumps(d)
-    if roots:
-        _same_layer(sw, roots[0])
+    if tops:
+        _same_layer(sw, tops[0])
     if around is not None:
         _parent(sw, around)
         if KEY in around:                                   # a switch in a switch: in the place of its first child
-            stand_in(sw, roots[0])
-    for r in roots:
+            stand_in(sw, tops[0])
+    for r in tops:
         r[CHILD] = new_id()
         d["order"].append(r[CHILD])
         _parent(r, sw)
-    d["show"] = d["default"] = d["order"][0] if roots else ""
+    d["show"] = d["default"] = d["order"][0] if tops else ""
     write(sw, d)
     settle(context)
     return sw
@@ -574,15 +571,14 @@ def create(context, obs, name="Switch"):
 
 def add(context, sw, obs):
     """Objects become further states of a switch. Returns how many."""
-    from .groups import _roots
-    roots = [r for r in _roots(obs) if r != sw and r.parent != sw and sw not in r.children_recursive]
-    for r in sorted(roots, key=lambda o: _natural(o.name)):
+    tops = [r for r in roots(obs) if r != sw and r.parent != sw and sw not in r.children_recursive]
+    for r in sorted(tops, key=lambda o: _natural(o.name)):
         d = record(sw)
         r[CHILD] = new_id()
         write(sw, tidy(d, [*d["order"], r[CHILD]]))
         _parent(r, sw)
     settle(context)
-    return len(roots)
+    return len(tops)
 
 
 def choose(context, pairs):
@@ -600,7 +596,6 @@ def choose(context, pairs):
 
 def dissolve(context, sws):
     """Take switches away; their children go to the group around them and are all visible again."""
-    from .groups import ungroup
     out = ungroup(sws)
     settle(context)
     return out
@@ -621,17 +616,12 @@ def take_out(context, child):
 
 
 def _below(ob, kids):
-    out, todo = [], [ob]
-    while todo:
-        o = todo.pop()
-        out.append(o)
-        todo += kids.get(o, ())
-    return out
+    """An object and everything under it, parents before their children."""
+    return [ob, *_under(ob, kids)]
 
 
 def delete_version(context, child):
     """Delete a child with everything in it. Returns how many objects (without the displays)."""
-    from .picking import children_table
     obs = _below(child, children_table())
     n = sum("sc_display" not in o for o in obs)
     bpy.data.batch_remove(obs)
@@ -639,30 +629,10 @@ def delete_version(context, child):
     return n
 
 
-def outside_only_read(o, key, outside):
-    """May the copy of a version keep a link to objects outside of it (names)? When it only reads them: a surface built from a curve that all versions
-    share follows it in each of them. Not when its tool changes them (a fillet that trims a surface outside), and not when it names other results
-    of its run there."""
-    from .renames import named
-    if key in ("sc_blend", "sc_align", "sc_sblend"):
-        return True
-    if key in ("sc_build", "sc_trim_history"):
-        sure = {n for n, s in named(o[key], key) if s}
-        try:
-            d = json.loads(o[key])
-        except ValueError:
-            return False
-        return key == "sc_trim_history" or outside <= sure and not outside & set(d.get("retrim") or ()) and not outside & set(d.get("cuts") or ())
-    return key == "sc_tool" and "sc_build" in o
-
-
 def new_version(context, child):
-    """A copy of a switch's child with everything in it and its construction history, as the next state, and shown. (Surfcore's own, not VRED's.) What the
+    """A copy of a switch's child with everything in it and its construction history, as the next state, and shown. What the
     histories name inside the version are the copies; what they only read outside of it stays shared. Returns (the copy, how many objects, names of
     those that lost their history)."""
-    from . import fresh_displays, renames, surftools, symmdisp
-    from .nametable import objects_by_name
-    from .picking import children_table
     kids, sw = children_table(), child.parent
     olds = _below(child, kids)
     taken = set(bpy.data.objects.keys())
@@ -681,14 +651,11 @@ def new_version(context, child):
         for o in c.objects:
             if o in inside:
                 colls.setdefault(o, []).append(c)
-    shells = {}                                             # a shell's faces name their collection: the copy is a shell of its own
+    shells = {}                                             # {name: (the copy's name, its collection or None)}: the copy of a shell is one of its own
     for o in olds:
         n = o.get("sc_shell")
-        if n and n not in shells and n in bpy.data.collections:
-            from .layers import _parent_of, copy_name
-            c = bpy.data.collections.new(copy_name(n))
-            _parent_of(context.scene, bpy.data.collections[n]).children.link(c)
-            shells[n] = c
+        if n and n not in shells:
+            shells[n] = switchhist.copy_shell(context, n)
     there = {o for o in context.view_layer.objects if o is not None}        # (asked before the first copy: Blender renews the layer after each)
     by_hand = {o for o in olds if OFF not in o and o in there and o.hide_get()}
     for o in olds:
@@ -703,14 +670,13 @@ def new_version(context, child):
         taken.add(cp.name)
         shell = o.get("sc_shell") or (o.parent.get("sc_shell") if "sc_display" in o and o.parent is not None else None)
         if "sc_shell" in cp and shell in shells:
-            cp["sc_shell"] = shells[shell].name
+            cp["sc_shell"] = shells[shell][0]
         for c in colls.get(o, ()):
-            (shells[shell] if shell in shells and c.name == shell else c).objects.link(cp)
+            (shells[shell][1] if shell in shells and c.name == shell and shells[shell][1] is not None else c).objects.link(cp)
         if o.parent in made:
             cp.parent = made[o.parent]
             cp.matrix_parent_inverse = o.matrix_parent_inverse.copy()
         made[o] = cp
-        fresh_displays.add(cp.name)
     new = made[child]
     d = record(sw)
     new[CHILD] = new_id()
@@ -718,24 +684,10 @@ def new_version(context, child):
     d["show"] = new[CHILD]
     write(sw, d)
     batch = [c for c in made.values() if "sc_display" not in c]
-    with objects_by_name():
-        renames._copies([c for c in batch if renames.OWN in c], outside_only_read)
-    for c in batch:
-        renames._sign(c)
-    for c in made.values():
-        renames._names[c.session_uid] = c.name              # (not taken for copies made by Blender once more)
-    lost = [c.name for o, c in made.items() if any([k in o and k not in c for k in renames.LINKS])]
+    lost = switchhist.copied(made)
     for o in by_hand:
         made[o].hide_set(True)
     context.view_layer.update()
-    with objects_by_name():
-        surftools.note_built([c.name for c in batch])
-    surftools.first_marks(batch)
-    pics = symmdisp.pictures(context.scene)
-    for o, c in made.items():                               # Mirror Display and Wheel Instances of what was copied
-        pic = pics.get(o.session_uid) if pics else None
-        if pic is not None:
-            axis, plane = symmdisp.frame_objects(pic)
-            symmdisp.show(context, c, symmdisp.spec_of(pic), made.get(axis, axis), made.get(plane, plane))
+    switchhist.settled(context, made)
     settle(context)
     return new, len(batch), lost

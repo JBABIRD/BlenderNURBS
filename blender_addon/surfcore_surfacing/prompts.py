@@ -960,7 +960,7 @@ def _remember_inputs(cls):
             edges = picked(context.scene)
             self.sc_input_edges = json.dumps({"edges": edges, "order": ordered(_pick_keys(context))}) if edges else ""
         from .shaderlib import for_new_geometry
-        from .switches import keeps_versions
+        from .switchhist import keeps_versions
         with for_new_geometry(context, cls.bl_idname), keeps_versions(context, self):
             r = orig(self, context)
         if 'FINISHED' in r:                   # edges that stay picked are no input of the next tool beside newly picked curves

@@ -14,6 +14,7 @@ import bpy
 from bpy.props import BoolProperty, EnumProperty, StringProperty
 
 from . import shadernodes as sn
+from . import system
 from .nametable import objects_by_name
 
 SHADER_KEY = sn.SHADER_KEY
@@ -752,16 +753,20 @@ def soon():
 
 def draw_control(layout, context):
     """The Shader Library at the top of the sidebar."""
-    from .shaderassets import draw as draw_assets
-    from .shaderdrop import holding
-    from .units import mm_per_unit
-    wm, scene = context.window_manager, context.scene
-    if not wm.surfcore_shader_panel:
+    if not context.window_manager.surfcore_shader_panel:
         return
     box = layout.box()
     head = box.row(align=True)
     head.label(text="Shader Library", icon='MATERIAL')
     head.operator("surfcore.shader_library", text="", icon='X', emboss=False)
+    draw_body(box, context)
+
+
+def draw_body(box, context):
+    from .shaderassets import draw as draw_assets
+    from .shaderdrop import holding
+    from .units import mm_per_unit
+    wm, scene = context.window_manager, context.scene
     row = box.row(align=True)
     row.prop(wm, "surfcore_shader_category", text="")
     row.prop(wm, "surfcore_shader_search", text="", icon='VIEWZOOM')
@@ -858,13 +863,17 @@ CLASSES = (SURFCORE_OT_shader_assign, SURFCORE_OT_shader_default, SURFCORE_OT_sh
            SURFCORE_OT_shader_preview, SURFCORE_OT_shader_library, SURFCORE_OT_shader_editor, SURFCORE_MT_visualization)
 
 
+def _classes():
+    return [c for c in CLASSES if not (system.exchange() and c in (SURFCORE_OT_shader_library, SURFCORE_MT_visualization))]    # (the panel is always there)
+
+
 def register():
     from . import shaderassets, shaderdrop
-    for c in CLASSES:
+    for c in _classes():
         bpy.utils.register_class(c)
     bpy.types.Scene.surfcore_shader = StringProperty(name="Current Shader", default=DEFAULT, options={'HIDDEN'})
     W = bpy.types.WindowManager
-    W.surfcore_shader_panel = BoolProperty(name="Shader Library", default=False)
+    W.surfcore_shader_panel = BoolProperty(name="Shader Library", default=system.exchange())
     W.surfcore_shader_category = EnumProperty(name="Category", items=[(c, n, "", sn.CATEGORY_NUMBER[c]) for c, n in sn.CATEGORIES] + [
         (FILE, "In This File", "The materials of this file, also imported and own ones", sn.CATEGORY_NUMBER[FILE])], default="PAINT_METALLIC")
     W.surfcore_shader_search = StringProperty(name="Search", description="Search all shaders by name or category", options={'TEXTEDIT_UPDATE'})
@@ -873,13 +882,15 @@ def register():
                                          items=_all_entries, get=_all_get, set=_all_set, update=_chosen)
     shaderdrop.register()
     shaderassets.register()
-    bpy.types.VIEW3D_MT_editor_menus.append(_header_menu)
+    if not system.exchange():
+        bpy.types.VIEW3D_MT_editor_menus.append(_header_menu)
     bpy.app.handlers.blend_import_post.append(_on_import)
 
 
 def unregister():
     from . import shaderassets, shaderdrop
-    bpy.types.VIEW3D_MT_editor_menus.remove(_header_menu)
+    if not system.exchange():
+        bpy.types.VIEW3D_MT_editor_menus.remove(_header_menu)
     if _on_import in bpy.app.handlers.blend_import_post:
         bpy.app.handlers.blend_import_post.remove(_on_import)
     shaderassets.unregister()
@@ -892,5 +903,5 @@ def unregister():
     _swatch.clear()
     _makers.clear()
     _items["all"] = []
-    for c in reversed(CLASSES):
+    for c in reversed(_classes()):
         bpy.utils.unregister_class(c)

@@ -398,7 +398,7 @@ VISUALIZATION = [
     ("Shader Editor", "surfcore.shader_editor", {}),
     ("Shader Library", "surfcore.shader_library", {}),
     ("Default Shader", "surfcore.shader_default", {}),
-    ("Variants", "surfcore.variants", {}),                                    # (not in Alias: VRED's switches, switches.py)
+    ("Variants", "surfcore.variants", {}),                                    # (not in Alias: switches.py)
 ]
 
 

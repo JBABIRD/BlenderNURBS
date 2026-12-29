@@ -14,6 +14,7 @@ import os
 import bpy
 
 from . import shadernodes as sn
+from . import system
 
 NAME = "Surfcore Shaders"
 TAG = "surfcore shader"
@@ -199,7 +200,8 @@ class VIEW3D_AST_surfcore_shaders(bpy.types.AssetShelf):
     @classmethod
     def draw_context_menu(cls, _context, _asset, layout):
         layout.operator("surfcore.apply_shaders")
-        layout.operator("surfcore.shader_library", text="Close the Shader Library")
+        if not system.exchange():
+            layout.operator("surfcore.shader_library", text="Close the Shader Library")
 
 
 class SURFCORE_OT_shader_shelf_click(bpy.types.Operator):

@@ -128,7 +128,8 @@ NATIVE = {"windows-x64": "surfcore_py.pyd", "macos-arm64": "surfcore_py.abi3.so"
 
 # Surfcore Exchange (import / export only): its own folder and these modules of Surfcore Surfacing
 EXCHANGE = ROOT / "blender_addon" / "surfcore_exchange"
-SHARED = ["blender_nurbs", "breptopo", "cadshare", "coreload", "iges_info", "iges_write", "layertree", "stepfile", "system", "trimshow"]
+SHARED = ["blender_nurbs", "breptopo", "cadshare", "coreload", "grouping", "icons", "iges_info", "iges_write", "layertree", "nametable", "shaderassets", "shaderdrop",
+          "shaderlib", "shadernodes", "stepfile", "switches", "system", "trimshow", "units", "variants", "viewmath"]
 # Alias .wire import / export: kept in the sources, not part of the add-ons (user decision 2026-12-18; surfcore-wire/README.md)
 WIRE = ROOT / "surfcore-wire" / "addon"
 WIRE_FILES = {"surfcore_surfacing": ["wirefile.py", "wireio.py", "surfcore_wire.exe"],
@@ -454,6 +455,7 @@ def exchange_files(system="windows-x64"):
     """{name in the package: file} of Surfcore Exchange."""
     out = {f.name: f for f in sorted(EXCHANGE.glob("*.py")) + [EXCHANGE / "blender_manifest.toml", EXCHANGE / "README.md"]}
     out.update({m + ".py": ADDON / (m + ".py") for m in SHARED})
+    out.update({"icons/" + f.name: f for f in sorted((ADDON / "icons").glob("shader_*.png"))})
     out[NATIVE[system]] = ADDON / NATIVE[system]
     return out
 

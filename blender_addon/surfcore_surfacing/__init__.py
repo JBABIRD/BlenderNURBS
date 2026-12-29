@@ -53,7 +53,7 @@ from . import shadeviews
 from . import borders
 from . import isoparms
 from . import groups
-from . import switches, variants
+from . import switches, system, variants
 from . import menutools
 from . import orient, visual
 from . import dynmeasure
@@ -3053,6 +3053,7 @@ CLASSES = (SURFCORE_OT_add_patch, SURFCORE_OT_blend_curve, SURFCORE_OT_blend_sur
 
 def register():
     global _draw_handle
+    system.exchange_steps_aside()
     S = bpy.types.Scene
     S.surfcore_zebra = BoolProperty(name="Zebra stripes", default=False, update=_set_zebra,
                                     description="Diagnostic Shade > Horizontal/Vertical (Alias): reflected stripes, to judge the flow of highlights across surfaces (shown in Material Preview)")

@@ -21,64 +21,7 @@ import bpy
 from bpy.props import StringProperty
 
 from .importing import GROUP_KEY, _parent
-from .picking import FILE_KEY, SWITCH_KEY
-
-
-def _file_of(ob):
-    """The node of the imported file (or the switch, switches.py) that `ob` is in, or None."""
-    p = ob.parent
-    while p is not None and not p.get(FILE_KEY) and SWITCH_KEY not in p:
-        p = p.parent
-    return p
-
-
-def _roots(obs):
-    """The picked objects as Alias sees them: each object's outermost group, else the object (no display children,
-    no group empties picked by themselves twice). Inside an imported file: the groups picked as a whole, else the object."""
-    from .picking import owner, picked_units, top_group
-    out, inside = {}, []
-    for o in obs:
-        o = owner(o)
-        if o.get(FILE_KEY) or SWITCH_KEY in o or _file_of(o) is not None:
-            inside.append(o)
-        else:
-            g = top_group(o)
-            out[g if g is not None else o] = True
-    for u in picked_units(inside) if inside else ():
-        out[u] = True
-
-    def under(o):
-        p = o.parent
-        while p is not None:
-            if p in out:
-                return True
-            p = p.parent
-        return False
-    return [o for o in out if not under(o)]
-
-
-def _common(obs):
-    """The innermost group that holds all of `obs`, or None."""
-    def up(o):
-        chain, p = [], o.parent
-        while p is not None:
-            if p.get(GROUP_KEY):
-                chain.append(p)
-            p = p.parent
-        return chain
-    chains = [up(o) for o in obs]
-    rest = [set(c) for c in chains[1:]]
-    return next((g for g in chains[0] if all(g in c for c in rest)), None)
-
-
-def alias_name(name):
-    """Alias' name for a new node: the name, else name#2, name#3 ... (the first free one)."""
-    if bpy.data.objects.get(name) is None:
-        return name
-    k = 2
-    while bpy.data.objects.get(f"{name}#{k}") is not None:
-        k += 1
-    return f"{name}#{k}"
+from .grouping import FILE_KEY, SWITCH_KEY, alias_name, common as _common, file_of as _file_of, roots as _roots, ungroup
 
 
 def group(context, obs, name="node"):
@@ -102,26 +45,6 @@ def group(context, obs, name="node"):
     for r in roots:
         _parent(r, g)
     return g
-
-
-def ungroup(groups):
-    """Dissolve groups one level: their members go to the group's parent, in place. Returns the members."""
-    moved = []
-    for g in groups:
-        if g is None or not g.get(GROUP_KEY):
-            continue
-        up = g.parent
-        for ch in list(g.children):
-            mw = ch.matrix_world.copy()
-            ch.parent = up
-            if up is not None:
-                ch.matrix_parent_inverse = up.matrix_world.inverted()
-            else:
-                ch.matrix_parent_inverse.identity()
-            ch.matrix_world = mw
-            moved.append(ch)
-        bpy.data.objects.remove(g)
-    return moved
 
 
 def _choice(o):

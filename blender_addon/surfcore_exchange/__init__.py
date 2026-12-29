@@ -3,8 +3,8 @@
 
 The readers, writers, the trimmed display and the operators' options are the same files as in Surfcore Surfacing: a package is
 put together from this folder and the modules SHARED in dev/release.py. Here is only what differs: an imported surface is one
-mesh object with its NURBS stored on it (keys sc_iges*, as the older Surfcore IGES add-on), and nothing runs in the
-background. Surfcore Surfacing turns such objects into its own surfaces when it opens the file (cadio.adopt).
+mesh object with its NURBS stored on it (keys sc_iges*, as the older Surfcore IGES add-on). Surfcore Surfacing turns such
+objects into its own surfaces when it opens the file (cadio.adopt). Switches and the Shader Library: extras.py.
 """
 import gc
 import json
@@ -34,6 +34,33 @@ SHELL_KEY = "sc_shell"                  # the shell a surface belongs to
 OWN_MATERIALS = "Surfcore "             # display materials of Surfcore Surfacing begin with this
 # keys of Surfcore Surfacing's own surfaces and curves (exported as well, when a file has them)
 FULL_SURF, FULL_CURVE, FULL_CV, FULL_TRIM = "sc_surface", "sc_curve", "sc_cv", "sc_trim"
+DIAG_SHADES = ()                        # (Surfcore Surfacing's diagnostic shades)
+
+
+# --------------------------------------------------------------------------- asked by the modules shared with Surfcore Surfacing
+
+def is_surface(ob):
+    return ob is not None and ob.type == 'MESH' and (cad.FOREIGN_SURF in ob or FULL_SURF in ob)
+
+
+def display_child(ob):
+    """What a surface is drawn by: itself; one of Surfcore Surfacing has a mesh of its own for that."""
+    if cad.FOREIGN_SURF in ob:
+        return ob
+    from .nametable import child_with, object_named
+    c = object_named(ob.name + " surface")
+    return c if c is not None and c.parent == ob and c.get("sc_display") else child_with(ob, "sc_display")
+
+
+def surface_material(_make=True):
+    return None
+
+
+def remember_selection(_view_layer):
+    pass
+
+
+from . import extras  # noqa: E402 - needs the above
 
 
 # --------------------------------------------------------------------------- objects
@@ -401,9 +428,11 @@ def register():
         bpy.utils.register_class(c)
     bpy.types.TOPBAR_MT_file_import.append(menu_import)
     bpy.types.TOPBAR_MT_file_export.append(menu_export)
+    extras.register()
 
 
 def unregister():
+    extras.unregister()
     bpy.types.TOPBAR_MT_file_export.remove(menu_export)
     bpy.types.TOPBAR_MT_file_import.remove(menu_import)
     for c in reversed(CLASSES):
