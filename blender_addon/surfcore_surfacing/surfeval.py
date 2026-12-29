@@ -348,10 +348,11 @@ def _write(ob, so, P, uv):
 
 def _show(ob, on):
     from . import display_child
+    from .switches import set_hidden
     for o in (ob, display_child(ob)):
         if o is not None:
             try:
-                o.hide_set(not on)
+                set_hidden(o, not on)
             except RuntimeError:                        # (not in this view layer)
                 pass
 

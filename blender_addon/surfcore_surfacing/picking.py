@@ -108,6 +108,7 @@ def top_group(ob):
 
 
 FILE_KEY = "sc_iges_file"           # (cadshare.FILE_KEY: the node of an imported file)
+SWITCH_KEY = "surfcore_switch"      # (switches.KEY)
 WHOLE_FILE = False                  # the default of Pick Object's option Whole File
 WHOLE_FILE_TIP = ("A click on a surface of an imported file picks the whole file (as Alias, where the file is the outermost group); "
                   "off: the group the surface sits in, or the surface alone")
@@ -125,6 +126,8 @@ def object_group(ob, whole_file=None):
     while p is not None:
         if p.get(FILE_KEY):
             return out[0] if out else None
+        if SWITCH_KEY in p:                     # (a switch's versions are objects of their own: moving one leaves the hidden ones where they are)
+            break
         if p.get("sc_group"):
             out.append(p)
         p = p.parent
@@ -162,7 +165,7 @@ def picked_units(obs):
     for o in obs:
         o = owner(o)
         best, p = o, o if o.get("sc_group") else o.parent
-        while p is not None:
+        while p is not None and not (SWITCH_KEY in p and not p.select_get()):       # (a switch counts only when it is picked itself)
             if p.get("sc_group") and whole(p):
                 best = p
             p = p.parent
@@ -1530,21 +1533,22 @@ _keymaps = []
 MANY_HIDDEN = 100           # from so many objects on they are hidden or shown in one go
 
 
-def hide_many(context, want):
+def hide_many(context, want, known=False):
     """Hide or show objects: [(object, hidden)]. Object.hide_set goes through the whole view layer each time (0.7 ms at 20000 objects: Hide
-    Unselected took 13 s there), so many are done in one step by Blender's own Hide and Show Hidden Objects; what is left one by one."""
+    Unselected took 13 s there), so many are done in one step by Blender's own Hide and Show Hidden Objects; what is left one by one.
+    known: they are all in the other state now."""
     layer = context.view_layer
-    want = [(x, new) for x, new in want if x.hide_get(view_layer=layer) != new]
+    want = [(x, new) for x, new in want if known or x.hide_get(view_layer=layer) != new]
     many = {new: sum(n == new for _x, n in want) >= MANY_HIDDEN for new in (True, False)}
     area = next(((w, a) for w in context.window_manager.windows for a in w.screen.areas
                  if a.type == 'VIEW_3D' and w.view_layer == layer and a.spaces.active.local_view is None), None)
     if any(many.values()) and area is not None and context.mode == 'OBJECT':
-        picked, active = list(context.selected_objects), layer.objects.active
+        picked, active = [o for o in layer.objects.selected if o is not None], layer.objects.active
         with context.temp_override(window=area[0], area=area[1], region=next(r for r in area[1].regions if r.type == 'WINDOW')):
             hide = {x for x, new in want if new}
             if many[False]:                     # all are shown, those that stay hidden are hidden again
                 shown = {x for x, new in want if not new}
-                hide |= {o for o in layer.objects if o.hide_get(view_layer=layer) and o not in shown}
+                hide |= {o for o in layer.objects if o is not None and o not in shown and o.hide_get(view_layer=layer)}
                 bpy.ops.object.hide_view_clear(select=False)
             if len(hide) >= MANY_HIDDEN:
                 for o in layer.objects.selected[:]:
@@ -1560,6 +1564,7 @@ def hide_many(context, want):
                 if o not in hide:
                     o.select_set(True, view_layer=layer)
             layer.objects.active = active
+        want = [(x, new) for x, new in want if not many[False] and not new or x not in hide and new]        # (the others were seen to)
     for x, new in want:
         if x.hide_get(view_layer=layer) != new:
             x.hide_set(new, view_layer=layer)
@@ -1575,6 +1580,7 @@ class SURFCORE_OT_visibility(bpy.types.Operator):
                                 ("SHOW_ALL", "Visible", ""), ("SWAP", "Toggle Visibility", "")], default="HIDE")
 
     def execute(self, context):
+        from .switches import OFF
         api = _api()
         layer = context.view_layer
         roots = [o for o in context.scene.objects if not o.get(api["DISPLAY_KEY"])]
@@ -1582,6 +1588,8 @@ class SURFCORE_OT_visibility(bpy.types.Operator):
         want = []
         with objects_by_name():                         # (each one's display: one name table)
             for o in roots:
+                if OFF in o:                            # (a switch shows and hides it)
+                    continue
                 hidden = o.hide_get(view_layer=layer)
                 if self.action == "HIDE":
                     new = True if o.name in sel else hidden

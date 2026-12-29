@@ -40,7 +40,7 @@ SINGLE = {"name", "surface", "a", "b", "source", "obj", "ob", "src", "offset", "
 # Values that never are.
 NEVER = {"tool", "op", "kind", "create", "section", "rule", "label", "curve_name", "mode", "level", "la", "lb", "surface_type", "text",
          "sc_shell", "sc_comment", "sc_report", "sc_iges_file", "sc_iges_level", "sc_folder_name", "summary", "axis", "side", "missing",
-         "sc_devmap_slots", "sc_devmap_active"}
+         "sc_devmap_slots", "sc_devmap_active", "surfcore_switch", "surfcore_switch_state"}
 # Lists whose items are [object, what of it] ("U0", "T0.1,0;...", "A").
 PAIRS = {"edges", "neighbours", "retrim_sides", "edges_json"}
 _WORD = re.compile(r"[A-Z][A-Z0-9_]*$")
@@ -181,8 +181,9 @@ def follow(names):
     for o in bpy.data.objects:
         if "sc_display" not in o:
             n += _in(o, names, forms)
+    from .variants import renamed
     for s in bpy.data.scenes:
-        n += _in(s, names, forms)
+        n += _in(s, names, forms) + renamed(s, names)
         for p in ("surfcore_devmap_sets", "surfcore_contact_set"):
             v = getattr(s, p, "")
             if v and any(f in v for f in forms):
@@ -266,8 +267,9 @@ def _sign(o):
         o[OWN] = o.name
 
 
-def _copies(batch):
-    """Objects copied together by Blender: their histories name each other from now on; what names an object that was not copied goes."""
+def _copies(batch, keeps=None):
+    """Objects copied together by Blender: their histories name each other from now on; what names an object that was not copied goes
+    (keeps(object, key, names of those): this one stays; New Version of a switch)."""
     at, new = {}, set(batch)
     for o in batch:
         at.setdefault(o[OWN], []).append(o)
@@ -279,7 +281,8 @@ def _copies(batch):
         first = bpy.data.objects.get(o[OWN])                # what it is a copy of, if that is in this file
 
         def lost(key):
-            return any(n not in mine and (sure or n in bpy.data.objects) for n, sure in named(o[key], key)) if isinstance(o[key], str) else False
+            out = {n for n, sure in named(o[key], key) if n not in mine and (sure or n in bpy.data.objects)} if isinstance(o[key], str) else ()
+            return bool(out) and not (keeps is not None and all(n in bpy.data.objects for n in out) and keeps(o, key, out))
         for key in [k for k in LINKS if k in o and (lost(k) or (k == "sc_stitch" and first is not None and first not in new))]:
             if key not in o:                                # (it went with the history it belongs to)
                 continue

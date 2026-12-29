@@ -53,6 +53,7 @@ from . import shadeviews
 from . import borders
 from . import isoparms
 from . import groups
+from . import switches, variants
 from . import menutools
 from . import orient, visual
 from . import dynmeasure
@@ -343,7 +344,7 @@ def hide_object(ob, hide=True):
     """Hide or show a surface or curve: its CVs' object and what is drawn of it (hiding the first alone leaves the surface in the view)."""
     for o in (ob, display_child(ob)):
         if o is not None:
-            o.hide_set(hide)
+            switches.set_hidden(o, hide)
 
 
 def display_child(ob):
@@ -396,6 +397,7 @@ def _clear_display_cache(_dummy=None):
 
 
 def _file_loaded():
+    switches.forget()
     _no_display_yet.clear()
     _no_display_ptr.clear()
     history.forget_changes()
@@ -418,6 +420,7 @@ def _file_loaded():
 
 @persistent
 def _after_undo(*_args):
+    switches.forget()
     history.forget_changes()
     surftools.undone()
     selsync.forget()
@@ -1852,6 +1855,10 @@ def _on_depsgraph_update(scene, depsgraph):
             if bpy.context.mode == 'OBJECT':
                 filter_area_pick(scene, depsgraph.view_layer)
             sync_display_selection(depsgraph.view_layer)
+        try:
+            switches.updated(scene, depsgraph, objects, touched)        # what joined or left a switch, Show Hidden Objects
+        except Exception as e:
+            print(f"surfcore: switches: {e!r}")
         symmdisp.sync(scene, depsgraph.view_layer)          # pictures of hidden or deleted originals
     except (AttributeError, ReferenceError):
         pass
@@ -2912,6 +2919,7 @@ class SURFCORE_PT_panel(bpy.types.Panel):
         xsections.draw_control(lay, context)         # (windows of their own in Alias: they stay beside a tool's options)
         devtable.draw_control(lay, context)
         shaderlib.draw_control(lay, context)
+        variants.draw_control(lay, context)
         lay.label(text="Alias palette (tabs below)")
         ob = context.active_object
         if ob is not None and BLEND_KEY in ob:
@@ -3148,6 +3156,7 @@ def register():
     borders.register()
     isoparms.register()
     groups.register()
+    variants.register()
     menutools.register()
     orient.register()
     dynmeasure.register()
@@ -3239,6 +3248,7 @@ def unregister():
     dynmeasure.unregister()
     orient.unregister()
     menutools.unregister()
+    variants.unregister()
     groups.unregister()
     isoparms.unregister()
     borders.unregister()

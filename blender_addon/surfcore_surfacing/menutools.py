@@ -1053,6 +1053,7 @@ class SURFCORE_OT_info_toggle(bpy.types.Operator):
 
     def execute(self, context):
         from . import with_display
+        from .switches import set_hidden
         ob = bpy.data.objects.get(self.name)
         if ob is None:
             return {'CANCELLED'}
@@ -1063,7 +1064,7 @@ class SURFCORE_OT_info_toggle(bpy.types.Operator):
             if hide and ob.name not in _PINNED:        # a hidden object is no longer picked: it stays shown pinned
                 _PINNED.append(ob.name)
             for x in with_display(ob):
-                x.hide_set(hide)
+                set_hidden(x, hide)
         return {'FINISHED'}
 
 
@@ -1481,6 +1482,7 @@ def _parents(o):
 def clean_up(scene, null_nodes=False, layers=True, shaders=True, cos=True, locators=True, sets=True, history=False, zero=False):
     """Delete > Clean Up: remove only what the options name. Returns {kind: [names removed]}."""
     from .cadio import SURFCORE_MATERIALS
+    from .groups import _choice
     from .importing import GROUP_KEY
     from .layers import all_layers
     from .measure import LOC_KEY
@@ -1506,7 +1508,7 @@ def clean_up(scene, null_nodes=False, layers=True, shaders=True, cos=True, locat
         out["null nodes"] = []
         while True:
             full = {o.parent for o in bpy.data.objects.values()}
-            empty = [o for o in scene.objects if o.get(GROUP_KEY) and o not in full]
+            empty = [o for o in scene.objects if o.get(GROUP_KEY) and o not in full and not _choice(o)]
             if not empty:
                 break
             for o in empty:
@@ -1596,6 +1598,9 @@ class SURFCORE_MT_edit(bpy.types.Menu):
         lay.operator("surfcore.create_selection_set")
         lay.operator("surfcore.group")
         lay.operator("surfcore.ungroup")
+        lay.separator()                                 # (not in Alias: VRED's switches)
+        lay.operator("surfcore.switch_create")
+        lay.operator("surfcore.switch_new_version")
 
 
 class SURFCORE_MT_delete(bpy.types.Menu):
@@ -1625,6 +1630,7 @@ class SURFCORE_MT_windows(bpy.types.Menu):
         lay.operator("surfcore.information_window", text="Information Window...")
         lay.operator("surfcore.histviz_graph", text="History Visualizer...")
         lay.operator("surfcore.history_visualizer", text="History Visualizer: List...")
+        lay.operator("surfcore.variants", text="Variants...")
 
 
 def _header_menu(self, context):

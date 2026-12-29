@@ -21,13 +21,13 @@ import bpy
 from bpy.props import StringProperty
 
 from .importing import GROUP_KEY, _parent
-from .picking import FILE_KEY
+from .picking import FILE_KEY, SWITCH_KEY
 
 
 def _file_of(ob):
-    """The node of the imported file that `ob` is in, or None."""
+    """The node of the imported file (or the switch, switches.py) that `ob` is in, or None."""
     p = ob.parent
-    while p is not None and not p.get(FILE_KEY):
+    while p is not None and not p.get(FILE_KEY) and SWITCH_KEY not in p:
         p = p.parent
     return p
 
@@ -39,7 +39,7 @@ def _roots(obs):
     out, inside = {}, []
     for o in obs:
         o = owner(o)
-        if o.get(FILE_KEY) or _file_of(o) is not None:
+        if o.get(FILE_KEY) or SWITCH_KEY in o or _file_of(o) is not None:
             inside.append(o)
         else:
             g = top_group(o)
@@ -92,6 +92,9 @@ def group(context, obs, name="node"):
     g = new_group(context, alias_name(name))
     if around is not None:
         _parent(g, around)
+        if SWITCH_KEY in around:                    # versions of a switch grouped: the group is one
+            from .switches import stand_in
+            stand_in(g, roots[0])
     for c in list(g.users_collection):
         c.objects.unlink(g)
     for c in roots[0].users_collection:
@@ -121,13 +124,18 @@ def ungroup(groups):
     return moved
 
 
+def _choice(o):
+    """An empty group that is a state of a switch (Without Spoiler): it stays."""
+    return o.parent is not None and SWITCH_KEY in o.parent
+
+
 def delete_null_nodes(scene, only=None):
     """Remove group empties that hold nothing (repeatedly: a group of empty groups goes too). `only`: restrict to
     these objects (names). Returns how many."""
     n = 0
     while True:
         full = {o.parent for o in bpy.data.objects.values()}
-        empty = [o for o in scene.objects if o.get(GROUP_KEY) and o not in full
+        empty = [o for o in scene.objects if o.get(GROUP_KEY) and o not in full and not _choice(o)
                  and (only is None or o.name in only)]
         if not empty:
             return n
@@ -218,7 +226,7 @@ class SURFCORE_OT_ungroup(bpy.types.Operator):
         from .picking import object_group, owner, picked_units, top_group
         gs, inside = {}, []
         for o in map(owner, _picked(context)):
-            if o.get(FILE_KEY) or _file_of(o) is not None:
+            if o.get(FILE_KEY) or SWITCH_KEY in o or _file_of(o) is not None:
                 inside.append(o)
                 continue
             g = o if o.get(GROUP_KEY) else top_group(o)
@@ -228,7 +236,11 @@ class SURFCORE_OT_ungroup(bpy.types.Operator):
             g = u if u.get(GROUP_KEY) else object_group(u, False)
             if g is not None:
                 gs[g] = True
-        gs = list(gs)
+        gs, states = [g for g in gs if not _choice(g)], [g for g in gs if _choice(g)]
+        if states:                                          # (its members would be a state each, one of them visible)
+            self.report({'WARNING'}, f"Ungroup: {states[0].name} is a state of the switch {states[0].parent.name}; take it out of the switch first (Variants)")
+            if not gs:
+                return {'CANCELLED'}
         if not gs:
             self.report({'INFO'}, "Ungroup: pick objects of a group")
             return {'CANCELLED'}

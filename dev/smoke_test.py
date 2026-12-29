@@ -17863,6 +17863,289 @@ def t_object_groups():
             bpy.data.objects.remove(o)
 
 
+def _switch_things():
+    """What the switch checks share: (switches, variants, a plate, a curve, names of the plates and curves in the view, clean)."""
+    sw, va, cs = (sys.modules[M + n] for n in (".switches", ".variants", ".cadshare"))
+    ce, before = sys.modules[M + ".curveedit"], {o.name for o in bpy.data.objects}
+
+    def plate(n, i, group=None):
+        o = root.create_cage("SMOKE_vrd_" + n, (1, 1, [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 1.0, 1.0], 2, 2,
+                                               [((14000 + 100 * i + x) * k, y * k, 0.0) for x in (0, 60) for y in (0, 60)], None), [ctx.collection])
+        root.rebuild_display(o)
+        if group is not None:
+            cs._parent(o, group)
+        return o
+
+    def curve(n, y, group=None):
+        o = ce.new_curve(ctx, "SMOKE_vrd_" + n, (3, [0.0] * 4 + [1.0] * 4, [((14000 + 30 * i) * k, y * k, (8 if i in (1, 2) else 0) * k) for i in range(4)], None))
+        if group is not None:
+            cs._parent(o, group)
+        return o
+
+    def seen():
+        ctx.view_layer.update()
+        return " ".join(sorted(o.name[10:] for o in bpy.data.objects if o.name.startswith("SMOKE_vrd_") and o.type == 'MESH' and not o.get("sc_display")
+                               and all(x.visible_get() for x in root.with_display(o))))
+
+    def clean():
+        for o in [o for o in bpy.data.objects if o.name not in before]:
+            bpy.data.objects.remove(o)
+        for x in (ctx.scene.surfcore_variants.sets, ctx.scene.surfcore_variants.groups):
+            for i in reversed(range(len(x))):
+                if x[i].name.startswith("SMOKE"):
+                    x.remove(i)
+        ctx.window_manager.surfcore_variants_panel = False
+        ctx.view_layer.update()
+    return sw, va, plate, curve, seen, clean
+
+
+def _switch_to(name, state):
+    o = bpy.data.objects.get("SMOKE_vrd_" + state)
+    r = bpy.ops.surfcore.variant_show(switch=name, state=o["surfcore_switch_state"] if o is not None else state)
+    ctx.view_layer.update()
+    return r
+
+
+def t_switch():
+    """Switch nodes (VRED's; user, 2026-12-29): one child at a time in the view and in renders, the global states, hidden by hand stays, Blender's reveal,
+    joining and leaving by the parent, order, nested, Pick Object, groups, removed and deleted."""
+    sw, _va, plate, _curve, seen, clean = _switch_things()
+    cs, pk = sys.modules[M + ".cadshare"], sys.modules[M + ".picking"]
+    d = sw.record                                           # (its state logic, without objects)
+    s = dict(sw.empty(), order=["a", "b", "c"], show="b")
+    steps = [sw.stepped(dict(s, show=x), y) for x, y in (("b", "!Next"), ("c", "!Next"), ("c", "!Next(Loop)"), ("a", "!Previous"), ("a", "!Previous(Loop)"),
+                                                         ("b", "!All"), ("b", "!None"), ("b", "c"), ("b", "gone"))]
+    check("Switch: !Next and !Previous stop at the ends, (Loop) goes round, an unknown state is refused", steps == ["c", "c", "a", "a", "c", "!All", "!None", "c", None], steps)
+    try:
+        v1, v2 = cs.new_group(ctx, "SMOKE_vrd_V1"), cs.new_group(ctx, "SMOKE_vrd_V2")
+        P = {n: plate(n, i, g) for i, (n, g) in enumerate((("a", v1), ("b", v1), ("c", v2), ("e", v2), ("f", None)))}
+        pick([P["a"], P["b"], P["c"], P["e"]])
+        r = bpy.ops.surfcore.switch_create(switch_name="SMOKE_vrd")
+        s = bpy.data.objects["SMOKE_vrd"]
+        kids = [c.name for c in sw.children_of(s)]
+        check("Create Switch: each picked group is a state, the first one is shown, the rest is hidden and not picked", r == {'FINISHED'}
+              and kids == ["SMOKE_vrd_V1", "SMOKE_vrd_V2"] and seen() == "a b f" and {o.name for o in ctx.selected_objects if not o.get("sc_display")}
+              <= {"SMOKE_vrd", *kids, "SMOKE_vrd_a", "SMOKE_vrd_b"}, (kids, seen(), [o.name for o in ctx.selected_objects]))
+        got = []
+        for state in ("V2", "!Next", "!Next(Loop)", "!All", "!None", "!Previous(Loop)", "V1"):
+            _switch_to("SMOKE_vrd", state)
+            render = " ".join(sorted(n for n, o in P.items() if not any(x.hide_render for x in root.with_display(o))))
+            got.append(seen() if render == seen() else (seen(), render))
+        check("   its states show the same in the view and in renders", got == ["c e f", "c e f", "a b f", "a b c e f", "f", "c e f", "a b f"], got)
+        root.hide_object(P["b"])
+        _switch_to("SMOKE_vrd", "V2")
+        _switch_to("SMOKE_vrd", "V1")
+        one = seen()
+        bpy.ops.surfcore.visibility(action="SHOW_ALL")
+        check("   hidden by hand in a version: still so when it comes back; Visible brings that one, not the other version", one == "a f" and seen() == "a b f", (one, seen()))
+        for o in ctx.view_layer.objects:
+            if o.name.startswith("SMOKE_vrd"):
+                o.hide_set(False)
+        check("   Blender's Show Hidden Objects leaves one version visible", seen() == "a b f", seen())
+        g = plate("g", 6)
+        g.parent = s
+        a = seen()
+        kid = [c.name for c in sw.children_of(s)]
+        g.parent = None
+        check("   put under the switch by Blender: a hidden state; taken out: visible again", a == "a b f" and "SMOKE_vrd_g" in kid and seen() == "a b f g"
+              and "SMOKE_vrd_g" not in [c.name for c in sw.children_of(s)], (a, kid, seen()))
+        idn = v2[sw.CHILD]
+        bpy.ops.surfcore.variant_state(switch="SMOKE_vrd", state=idn, action="UP")
+        v1.name = "SMOKE_vrd_Z"
+        ctx.view_layer.update()
+        order = [c.name[10:] for c in sw.children_of(s)]
+        bpy.ops.surfcore.variant_state(switch="SMOKE_vrd", state=idn, action="DOWN")
+        check("   Move Up; the order does not hang on names", order == ["V2", "Z"] and [c.name[10:] for c in sw.children_of(s)] == ["Z", "V2"], order)
+        v1.name = "SMOKE_vrd_V1"
+        ctx.view_layer.update()
+        pick([P["a"]])
+        r = bpy.ops.surfcore.ungroup()
+        check("   Pick Object takes the version, not the switch; Ungroup does not take a version apart", pk.object_group(P["a"]).name == "SMOKE_vrd_V1"
+              and P["a"].parent == v1 and v1.parent == s, (pk.object_group(P["a"]), r))
+        car = bpy.data.objects.new("x", None)
+        bpy.data.objects.remove(car)
+        pick([])
+        bpy.ops.surfcore.switch_create(switch_name="SMOKE_vrd_car")
+        car = bpy.data.objects["SMOKE_vrd_car"]
+        s.parent = car
+        ctx.view_layer.update()
+        P["f"].parent = car
+        got = [seen()]
+        _switch_to("SMOKE_vrd_car", "f")
+        got.append(seen())
+        _switch_to("SMOKE_vrd", "V2")
+        got.append(seen())
+        _switch_to("SMOKE_vrd_car", "!Previous")
+        got.append(seen())
+        check("   a switch in a switch: visible only when both show it", got == ["a b g", "f g", "f g", "c e g"], got)
+        bpy.data.objects.remove(v2)
+        gone = seen()
+        bpy.ops.surfcore.variant_switch(switch="SMOKE_vrd", action="REMOVE")
+        bpy.data.objects.remove(car)
+        check("   a deleted version hands on to its neighbour; Remove Switch and a deleted switch leave everything visible, unmarked", "a b" in gone and seen() == "a b c e f g"
+              and "SMOKE_vrd" not in bpy.data.objects and not any(key in o for o in bpy.data.objects for key in (sw.OFF, sw.CHILD)), (gone, seen()))
+    finally:
+        clean()
+
+
+def t_switch_history():
+    """New Version (Surfcore's own): the copy's history works on the copies, both ways, also in the hidden version; what a tool makes from one version
+    stays in it; pictures and exports of hidden versions."""
+    sw, _va, plate, curve, seen, clean = _switch_things()
+    cs, cv, ce, sd = (sys.modules[M + n] for n in (".cadshare", ".curves", ".curveedit", ".symmdisp"))
+    folder = tempfile.mkdtemp()
+
+    def top(n):
+        o = bpy.data.objects["SMOKE_vrd_" + n]
+        return round(max(p[2] for p in (root.surface_tuple(o, world=True)[6] if root.is_surface(o) else cv.curve_tuple(o, world=True)[2])) / k, 3)
+
+    def lift(n, dz):
+        o = bpy.data.objects["SMOKE_vrd_" + n]
+        t = cv.curve_tuple(o, world=True)
+        ce.replace_curve(o, (t[0], t[1], [(x, y, z + dz * k) for x, y, z in t[2]], t[3]))
+        ctx.view_layer.update()
+    try:
+        v1 = cs.new_group(ctx, "SMOKE_vrd_V1")
+        A, B, C = curve("A", 0, v1), curve("B", 60, v1), curve("C", 120)
+        pick([A, B])
+        bpy.ops.surfcore.switch_create(switch_name="SMOKE_vrd")
+        old = {o.name for o in bpy.data.objects}
+
+        def made(name, *obs):
+            pick(list(obs))
+            bpy.ops.surfcore.skin('EXEC_DEFAULT')
+            o = next(o for o in bpy.data.objects if o.name not in old and root.is_surface(o))
+            o.name = "SMOKE_vrd_" + name
+            ctx.view_layer.update()
+            old.update(x.name for x in root.with_display(o))
+            return o
+        inside, across = made("skin", A, B), made("across", B, C)
+        check("Switch: a skin between two curves of a version goes into it, one with a curve from outside does not", inside.parent == v1 and across.parent is None,
+              (inside.parent, across.parent))
+        r = bpy.ops.surfcore.switch_new_version(switch="SMOKE_vrd")
+        names = sorted(o.name for o in bpy.data.objects["SMOKE_vrd_V2"].children)
+        check("New Version: a copy of the shown version with its next number, shown", r == {'FINISHED'} and names == ["SMOKE_vrd_A#2", "SMOKE_vrd_B#2", "SMOKE_vrd_skin#2"]
+              and seen() == "A#2 B#2 C across skin#2" and json.loads(bpy.data.objects["SMOKE_vrd_skin#2"]["sc_build"])["curves"] == names[:2], (names, seen()))
+        z = [top("skin"), top("skin#2")]
+        lift("A#2", 20)
+        z += [top("skin"), top("skin#2")]
+        lift("A", 35)
+        z += [top("skin"), top("skin#2")]
+        shown = np.array([(root.display_child(inside).matrix_world @ v.co)[2] for v in root.display_child(inside).data.vertices]).max() / k
+        check("   a curve in one version changes that version's skin only, also in the hidden one", z[0] == z[1] == z[2] and abs(z[3] - z[0] - 20) < 1e-3
+              and abs(z[4] - z[0] - 35) < 1e-3 and z[5] == z[3] and shown > 30 and seen() == "A#2 B#2 C across skin#2", (z, shown, seen()))
+        # ---- its picture (Mirror Display) goes with it
+        S2 = bpy.data.objects["SMOKE_vrd_skin#2"]
+        pick([S2])
+        bpy.ops.surfcore.mirror_display()
+        pic = sd.pictures(ctx.scene)[S2.session_uid]
+        there = [pic.visible_get()]
+        for v in ("V1", "V2"):
+            _switch_to("SMOKE_vrd", v)
+            there.append(sd.pictures(ctx.scene)[S2.session_uid].visible_get())
+        check("   Mirror Display's picture hides with its version", there == [True, False, True], there)
+        # ---- files
+        got = {}
+        for ext, op in (("step", bpy.ops.surfcore.export_step), ("igs", bpy.ops.surfcore.export_iges)):
+            for scope in ("VISIBLE", "ALL"):
+                path = os.path.join(folder, f"{scope}.{ext}")
+                op('EXEC_DEFAULT', filepath=path, scope=scope)
+                text = open(path, errors="replace").read()
+                got[ext, scope] = "SMOKE_vrd_skin#2" in text, bool(re.search(r"SMOKE_vrd_skin(?!#)", text))
+        check("   STEP and IGES: Visible leaves the hidden version out, All writes both", got == {(e, s): (True, s == "ALL") for e in ("step", "igs") for s in ("VISIBLE", "ALL")}, got)
+        bpy.ops.object.select_all(action='SELECT')
+        check("   Select All picks nothing hidden", not any(sw.OFF in o for o in ctx.selected_objects), [o.name for o in ctx.selected_objects if sw.OFF in o])
+        bpy.ops.object.select_all(action='DESELECT')
+    finally:
+        clean()
+        shutil.rmtree(folder, ignore_errors=True)
+
+
+def t_switch_sets():
+    """Variant Sets (VRED's): a state for every switch, global states, materials, Update, Duplicate, groups, renamed things; hotkeys in the keymap."""
+    sw, va, plate, _curve, seen, clean = _switch_things()
+    sl, mats = sys.modules[M + ".shaderlib"], []
+    v, go = ctx.scene.surfcore_variants, bpy.ops.surfcore
+    n0 = len(v.sets)
+    try:
+        P = {n: plate(n, i) for i, n in enumerate("abcd")}
+        for name, two in (("SMOKE_vrd_1", "ab"), ("SMOKE_vrd_2", "cd")):
+            pick([P[n] for n in two])
+            go.switch_create(switch_name=name)
+        go.variant_set_new()
+        v.sets[n0].name = "SMOKE one"
+        _switch_to("SMOKE_vrd_1", "b")
+        _switch_to("SMOKE_vrd_2", "d")
+        go.variant_set_new()
+        v.sets[n0 + 1].name = "SMOKE two"
+        got = [seen()]
+        for i in (0, 1):
+            go.variant_play(index=n0 + i)
+            got.append(seen())
+        at = {i: sw.record(s) for i, s in va.by_id(ctx.scene).items()}
+        on = [va.is_playing(x, at) for x in list(v.sets)[n0:]]
+        check("Variant Sets: New Set keeps the present states of all switches, a click brings them back, the played one is marked", got == ["b d", "a c", "b d"] and on == [False, True],
+              (got, on))
+        idn = sw.record(bpy.data.objects["SMOKE_vrd_2"])["id"]
+        go.variant_set_state(index=n0, switch=idn, state="!All")
+        go.variant_play(index=n0)
+        got = [seen()]
+        go.variant_set_state(index=n0, switch=idn, state="!Next(Loop)")
+        _switch_to("SMOKE_vrd_2", "d")
+        for _i in (0, 1):
+            go.variant_play(index=n0)
+            got.append(seen())
+        go.variant_set_state(index=n0, switch=idn, state="")
+        _switch_to("SMOKE_vrd_1", "b")
+        go.variant_play(index=n0)
+        got.append(seen())
+        check("   a set with !All, with !Next(Loop), without this switch", got == ["a c d", "a c", "a d", "a d"], got)
+        mats += [bpy.data.materials.new("SMOKE_vrd_red"), bpy.data.materials.new("SMOKE_vrd_blue")]
+        sl.assign([P["a"]], mats[0])
+        pick([P["a"]])
+        go.variant_set(index=n0, action="MATERIALS")
+        sl.assign([P["a"]], mats[1])
+        P["a"].name = "SMOKE_vrd_z"
+        bpy.data.objects["SMOKE_vrd_1"].name = "SMOKE_vrd_9"
+        ctx.view_layer.update()
+        _switch_to("SMOKE_vrd_9", "b")
+        go.variant_play(index=n0)
+        check("   the materials of picked objects come back with the set, after renaming the object and the switch too", sl.shader_on(P["a"]) == mats[0] and seen() == "d z",
+              (sl.shader_on(P["a"]), seen(), [m.name for m in v.sets[n0].materials]))
+        go.variant_set(index=n0, action="DUPLICATE")
+        v.sets[n0 + 1].name = "SMOKE copy"
+        go.variant_group_new()
+        v.groups[len(v.groups) - 1].name = "SMOKE group"
+        go.variant_set_group(index=n0 + 1, group="SMOKE group")
+        same = [(e.switch, e.state) for e in v.sets[n0 + 1].states] == [(e.switch, e.state) for e in v.sets[n0].states] and len(v.sets[n0 + 1].materials) == 1
+        go.variant_group_delete(group="SMOKE group")
+        go.variant_set(index=n0 + 1, action="UPDATE")
+        full = len(v.sets[n0 + 1].states)
+        go.variant_set(index=n0 + 1, action="DELETE")
+        check("   Duplicate, groups, Update, Delete", same and full >= 2 and [x.name for x in list(v.sets)[n0:]] == ["SMOKE one", "SMOKE two"], (same, full, [x.name for x in v.sets]))
+        va.give_key(ctx.scene, "SET", n0 + 1, "", "Ctrl+Shift+Alt+F11")
+        va.give_key(ctx.scene, "STATE", "SMOKE_vrd_9", P["a"][sw.CHILD], "Shift+Alt+F11")
+        va.sync_keys()
+        there = {"Ctrl+Shift+Alt+F11", "Shift+Alt+F11"} <= set(va._keys["on"])
+        got = []
+        for key in ("Ctrl+Shift+Alt+F11", "Shift+Alt+F11"):
+            go.variant_key(key=key)
+            got.append(seen())
+        va.give_key(ctx.scene, "SET", n0 + 1, "", "")
+        go.switch_new_version(switch="SMOKE_vrd_9")
+        s = bpy.data.objects["SMOKE_vrd_9"]
+        keys = dict(sw.record(s)["keys"])
+        va.give_key(ctx.scene, "STATE", "SMOKE_vrd_9", P["a"][sw.CHILD], "")
+        va.sync_keys()
+        check("   hotkeys of a set and a state: in the keymap while they are given, gone after", there and got == ["b d", "d z"] and len(keys) == 1
+              and not {"Ctrl+Shift+Alt+F11", "Shift+Alt+F11"} & set(va._keys["on"]), (there, got, keys, va._keys["on"]))
+    finally:
+        clean()
+        va.sync_keys()
+        for m in mats:
+            bpy.data.materials.remove(m)
+
+
 def t_groups():
     """Group / Ungroup / Delete Null Nodes (Alias: Edit, Delete): two curves grouped (Pick Object then picks both),
     ungrouped in place; a nested empty group removed."""
@@ -63432,6 +63715,9 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Patch precision", t_patch_precision),
     ("Groups", t_groups),
     ("Pick Object and groups in a file", t_object_groups),
+    ("Switch", t_switch),
+    ("Switch, New Version", t_switch_history),
+    ("Variant Sets", t_switch_sets),
     ("Menu commands", t_menu_commands),
     ("Information Window spans", t_information_spans),
     ("Information Window", t_information_window),

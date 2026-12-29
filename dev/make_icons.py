@@ -2603,6 +2603,15 @@ def _(ic):
     ic.line([(12, 58), (52, 58)], DIM, 3, dash=(5, 4))
 
 
+@icon("Variants")
+def _(ic):
+    ic.line([(8, 32), (22, 32), (38, 12), (58, 12)], YEL, W)          # one way is on
+    for y in (32, 52):
+        ic.line([(38, y), (58, y)], DIM, W)
+    ic.line([(22, 32), (38, 52)], DIM, 3, dash=(5, 4))
+    ic.ring((22, 32), 5, FG, W)
+
+
 @icon("Curvature combs")
 def _(ic):
     _comb(ic)

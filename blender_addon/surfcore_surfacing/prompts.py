@@ -502,7 +502,7 @@ def new_tool(context):
 NOT_TOOLS = {"surfcore.toggle_cplane", "surfcore.visual_clip", "surfcore.mirror_display",   # display switches
              "surfcore.set_nonproportional", "surfcore.toggle_nonproportional",             # (the view a waiting tool's inputs are picked in)
              "surfcore.histviz_graph",      # (a window; chosen again it closes)
-             "surfcore.shader_library", "surfcore.shader_editor",       # (windows too)
+             "surfcore.shader_library", "surfcore.shader_editor", "surfcore.variants",      # (windows too)
              "surfcore.transformer_rig_pick_mask", "surfcore.transformer_rig_pick_mask_set"}                                      # (what the waiting tool picks)
 
 
@@ -960,7 +960,8 @@ def _remember_inputs(cls):
             edges = picked(context.scene)
             self.sc_input_edges = json.dumps({"edges": edges, "order": ordered(_pick_keys(context))}) if edges else ""
         from .shaderlib import for_new_geometry
-        with for_new_geometry(context, cls.bl_idname):
+        from .switches import keeps_versions
+        with for_new_geometry(context, cls.bl_idname), keeps_versions(context, self):
             r = orig(self, context)
         if 'FINISHED' in r:                   # edges that stay picked are no input of the next tool beside newly picked curves
             note_new()

@@ -98,6 +98,9 @@ def symmetry_on(scene, coll, plane=None):
     e.scale = _scale(plane)
     e.hide_select = True
     e.hide_viewport = bool(getattr(scene, "surfcore_symm_suspend", False))
+    from . import switches
+    if switches.any_here():                         # (the half shows no hidden versions)
+        switches.settle()
     return e
 
 
@@ -107,6 +110,9 @@ def symmetry_off(coll):
     e = half_of(coll)
     if e is not None:
         bpy.data.objects.remove(e)
+        from . import switches
+        if switches.any_here():
+            switches.settle()
 
 
 def is_symmetric(coll):
@@ -140,6 +146,8 @@ def create_geometry(context, coll):
             skipped += 1
             continue
         same_look(made[-1], o)
+        from .switches import take_in
+        take_in(context, [made[-1]], [o])
     symmetry_off(coll)
     return made, skipped
 
