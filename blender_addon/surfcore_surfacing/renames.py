@@ -159,6 +159,8 @@ def _in_session(names):
             s.discard(a)
             s.add(names[a])
     transformerrig._index["key"] = transformerrig._index["mkey"] = None
+    from . import autoalign
+    autoalign.renamed(names)
     from .meshselect import STEP
     if STEP["op"] is not None:                              # the tool running in the view: its picks, what it puts back at Esc
         try:

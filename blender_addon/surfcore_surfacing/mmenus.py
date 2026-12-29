@@ -139,7 +139,7 @@ def alias_table():
         # what Blender does itself
         "Undo": _cmd("Undo", "ed.undo"),
         "Redo": _cmd("Redo", "ed.redo"),
-        "ReInvokeFunction": _cmd("Reinvoke Last", "screen.repeat_last"),
+        "ReInvokeFunction": _cmd("Reinvoke Last", "surfcore.repeat_tool"),
         "Copy": _cmd("Copy", "view3d.copybuffer"),
         "Paste": _cmd("Paste", "view3d.pastebuffer"),
         "DelActive": _cmd("Delete Active", "object.delete"),

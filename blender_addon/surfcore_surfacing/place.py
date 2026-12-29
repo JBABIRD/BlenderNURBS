@@ -209,7 +209,7 @@ class SURFCORE_OT_place_key(bpy.types.Operator):
         st = _state(context.scene)
         if self.action == "RESET" or not st.get("src"):
             context.scene[STATE] = ""
-            return {'FINISHED'}
+            return {'FINISHED'} if self.action == "RESET" else {'CANCELLED', 'PASS_THROUGH'}         # (Enter: Repeat Last Tool)
         st["phase"] = "dst"
         context.scene[STATE] = json.dumps(st)
         self.report({'INFO'}, f"Place: now click {len(st['src'])} target point(s)")

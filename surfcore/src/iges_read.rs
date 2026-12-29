@@ -1874,7 +1874,14 @@ pub(crate) fn beside_pole(s: &NurbsSurface, (u, v): (f64, f64)) -> Vec<(f64, f64
 /// is tried from the places beside it as well: along such a side only rounding is left of the direction, and the search ran off with it (points
 /// on a dome near its tip came out up to 3.4 mm away).
 pub fn project_uv(s: &NurbsSurface, q: Vec3, guess: Option<(f64, f64)>) -> (f64, f64) {
-    let (start, mut best) = project_from(s, q, guess);
+    match guess {
+        Some(g) => project_from_place(s, q, g),
+        None => with_grid(s, |grid| grid.project(s, q)),
+    }
+}
+
+fn project_from_place(s: &NurbsSurface, q: Vec3, place: (f64, f64)) -> (f64, f64) {
+    let (start, mut best) = project_from(s, q, place);
     let mut beside = beside_pole(s, start);
     if beside.is_empty() {
         beside = beside_pole(s, best);              // (stopped at the tip on its way to the other side of the dome)
@@ -1892,47 +1899,125 @@ pub fn project_uv(s: &NurbsSurface, q: Vec3, guess: Option<(f64, f64)>) -> (f64,
     best
 }
 
-thread_local! {
-    /// The 25 x 25 points of the surfaces [`nearest_start`] was asked about last, the latest first.
-    static STARTS: std::cell::RefCell<Vec<(NurbsSurface, Vec<(f64, f64, Vec3)>)>> = const { std::cell::RefCell::new(Vec::new()) };
+/// The 25 x 25 points of a surface that a search without a guess starts from.
+pub(crate) struct StartGrid {
+    at: Vec<((f64, f64), Vec3)>,
+    /// The way to the farthest of the points around each.
+    way: Vec<f64>,
+    /// The surface has ridges (inner knots repeated degree times), where a search stops.
+    pub(crate) ridged: bool,
 }
 
-/// The nearest of 25 x 25 points of the surface. They are kept: a fillet asks for hundreds of places on the same four surfaces, and working the
-/// points out was nearly all of the time.
-fn nearest_start(s: &NurbsSurface, q: Vec3) -> (f64, f64) {
+const GRID: usize = 25;
+
+impl StartGrid {
+    pub(crate) fn new(s: &NurbsSurface) -> Self {
+        let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
+        let at = |i: usize, lo: f64, hi: f64| lo + (hi - lo) * i as f64 / (GRID - 1) as f64;
+        let ridge = |k: &[f64], d: usize| k[d + 1..k.len() - d - 1].windows(d).any(|w| w[0] == w[d - 1]);
+        let at: Vec<_> = (0..GRID * GRID).map(|k| (at(k / GRID, u0, u1), at(k % GRID, v0, v1))).map(|(u, v)| ((u, v), s.point(u, v))).collect();
+        StartGrid {
+            way: (0..at.len()).map(|k| Self::around(k).map(|n| at[n].1.distance(at[k].1)).fold(0.0, f64::max)).collect(),
+            at,
+            ridged: ridge(&s.knots_u, s.degree_u) || ridge(&s.knots_v, s.degree_v),
+        }
+    }
+
+    /// The numbers of the points beside point k, itself included.
+    fn around(k: usize) -> impl Iterator<Item = usize> {
+        let ends = |i: usize| i.max(1) - 1..=(i + 1).min(GRID - 1);
+        let across = ends(k % GRID);
+        ends(k / GRID).flat_map(move |a| across.clone().map(move |b| a * GRID + b))
+    }
+
+    fn distances(&self, q: Vec3) -> Vec<f64> {
+        self.at.iter().map(|(_, p)| p.distance(q)).collect()
+    }
+
+    /// project_uv without a guess.
+    pub(crate) fn project(&self, s: &NurbsSurface, q: Vec3) -> (f64, f64) {
+        let dist = self.distances(q);
+        let mut first = 0;
+        for (k, d) in dist.iter().enumerate() {
+            if *d < dist[first] {
+                first = k;
+            }
+        }
+        let best = project_from_place(s, q, self.at[first].0);
+        self.valleys(s, q, &dist, s.point(best.0, best.1).distance(q), Some(best), |_| true).unwrap_or(best)
+    }
+
+    /// The nearest place that `take` accepts and that is nearer than `near`, for a search whose own result is not accepted.
+    pub(crate) fn nearest_of(&self, s: &NurbsSurface, q: Vec3, near: f64, take: impl Fn((f64, f64)) -> bool) -> Option<(f64, f64)> {
+        self.valleys(s, q, &self.distances(q), near, None, take)
+    }
+
+    /// The search from every point that is nearer than its neighbours, where the surface around it may come nearer than `near`: of two
+    /// places at nearly the same distance the one with the nearer grid point need not be the nearer place. `known`: the place found already.
+    fn valleys(&self, s: &NurbsSurface, q: Vec3, dist: &[f64], mut near: f64, known: Option<(f64, f64)>, take: impl Fn((f64, f64)) -> bool) -> Option<(f64, f64)> {
+        let mut starts: Vec<(f64, usize)> = Vec::new();
+        for (k, d) in dist.iter().enumerate() {
+            // (the foot of q lies at most half way to the farthest neighbour; some more, and the height of an arc over it)
+            let way = self.way[k];
+            if *d >= near + 0.7 * way {
+                continue;
+            }
+            let bound = (d * d - 0.36 * way * way).max(0.0).sqrt() - 0.1 * way;
+            if bound >= near || Self::around(k).any(|n| dist[n] < *d) {
+                continue;
+            }
+            let ends = |i: usize| (i.max(1) - 1, (i + 1).min(GRID - 1));
+            let ((i0, i1), (j0, j1)) = (ends(k / GRID), ends(k % GRID));
+            let ((a, c), (b, e)) = (self.at[i0 * GRID + j0].0, self.at[i1 * GRID + j1].0);
+            if !known.is_some_and(|(u, v)| a <= u && u <= b && c <= v && v <= e) {
+                starts.push((bound, k));
+            }
+        }
+        if starts.is_empty() || near <= 1e-9 * s.points.iter().fold(0.0f64, |m, x| m.max(x.distance(s.points[0]))) {
+            return None;
+        }
+        starts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        starts.truncate(6);                                         // (a sphere's middle: every place is as near as the others)
+        let mut found = None;
+        for (bound, k) in starts {
+            if bound >= near {
+                break;
+            }
+            let w = project_down(s, q, self.at[k].0);
+            let d = s.point(w.0, w.1).distance(q);
+            if d < near * (1.0 - 1e-9) && take(w) {
+                near = d;
+                found = Some(w);
+            }
+        }
+        found
+    }
+}
+
+thread_local! {
+    /// The grids of the surfaces [`project_uv`] was asked about last, the latest first. They are kept: a fillet asks for hundreds of places on
+    /// the same four surfaces, and working the points out was nearly all of the time.
+    static STARTS: std::cell::RefCell<Vec<(NurbsSurface, StartGrid)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+pub(crate) fn with_grid<R>(s: &NurbsSurface, f: impl FnOnce(&StartGrid) -> R) -> R {
     STARTS.with_borrow_mut(|kept| {
         match kept.iter().position(|(k, _)| k == s) {
             Some(k) => kept[..=k].rotate_right(1),
             None => {
-                let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
-                let grid = (0..=24)
-                    .flat_map(|i| (0..=24).map(move |j| (u0 + (u1 - u0) * i as f64 / 24.0, v0 + (v1 - v0) * j as f64 / 24.0)))
-                    .map(|(u, v)| (u, v, s.point(u, v)))
-                    .collect();
                 kept.truncate(7);
-                kept.insert(0, (s.clone(), grid));
+                kept.insert(0, (s.clone(), StartGrid::new(s)));
             }
         }
-        let mut best = (s.domain_u().0, s.domain_v().0, f64::MAX);
-        for &(u, v, p) in &kept[0].1 {
-            let d = p.distance(q);
-            if d < best.2 {
-                best = (u, v, d);
-            }
-        }
-        (best.0, best.1)
+        f(&kept[0].1)
     })
 }
 
 /// The start and the end of project_uv's search from one place.
-fn project_from(s: &NurbsSurface, q: Vec3, guess: Option<(f64, f64)>) -> ((f64, f64), (f64, f64)) {
+fn project_from(s: &NurbsSurface, q: Vec3, start: (f64, f64)) -> ((f64, f64), (f64, f64)) {
     let (u0, u1) = s.domain_u();
     let (v0, v1) = s.domain_v();
-    let (mut u, mut v) = match guess {
-        Some(g) => g,
-        None => nearest_start(s, q),
-    };
-    let start = (u, v);
+    let (mut u, mut v) = start;
     let (mut first, mut last, mut converged) = (None, f64::MAX, false);
     // whether the search may stop here: no way nearer in the parameters that are free to go it
     let ended = |u: f64, v: f64, r: Vec3, su: Vec3, sv: Vec3| {
@@ -2010,7 +2095,9 @@ fn project_down(s: &NurbsSurface, q: Vec3, start: (f64, f64)) -> (f64, f64) {
 
 /// As project_down, on the part of the surface between the parameters given.
 pub(crate) fn project_down_in(s: &NurbsSurface, q: Vec3, start: (f64, f64), (u0, u1): (f64, f64), (v0, v1): (f64, f64)) -> (f64, f64) {
-    let (mut u, mut v) = (start.0.clamp(u0, u1), start.1.clamp(v0, v1));
+    // (a grid's last point can lie one rounding below the end: it is on the bound)
+    let onto = |x: f64, lo: f64, hi: f64| if x - lo <= 1e-14 * (hi - lo) { lo } else if hi - x <= 1e-14 * (hi - lo) { hi } else { x };
+    let (mut u, mut v) = (onto(start.0, u0, u1), onto(start.1, v0, v1));
     for _ in 0..60 {
         let d = s.derivs2(u, v, 2);
         let r = d[0][0] - q;
@@ -2018,6 +2105,7 @@ pub(crate) fn project_down_in(s: &NurbsSurface, q: Vec3, start: (f64, f64), (u0,
         let (f, g) = (r.dot(su), r.dot(sv));
         let (ea, eb, ec) = (su.dot(su), su.dot(sv), sv.dot(sv));
         let (a, b, c) = (ea + r.dot(d[2][0]), eb + r.dot(d[1][1]), ec + r.dot(d[0][2]));
+        let (whole_a, whole_c) = (a, c);
         let convex = a > 0.0 && c > 0.0 && a * c - b * b > 1e-6 * a * c;
         let (a, b, c) = if convex { (a, b, c) } else { (ea * (1.0 + 1e-6), eb, ec * (1.0 + 1e-6)) };
         // a parameter on its bound and pushed outwards is held there
@@ -2025,8 +2113,9 @@ pub(crate) fn project_down_in(s: &NurbsSurface, q: Vec3, start: (f64, f64), (u0,
         let hold_v = (v <= v0 && g > 0.0) || (v >= v1 && g < 0.0) || c <= 1e-300;
         let (mut du, mut dv) = match (hold_u, hold_v) {
             (true, true) => break,
-            (true, false) => (0.0, g / c),
-            (false, true) => (f / a, 0.0),
+            // (along the bound only its own curvature counts)
+            (true, false) => (0.0, g / if whole_c > 1e-3 * ec { whole_c } else { c }),
+            (false, true) => (f / if whole_a > 1e-3 * ea { whole_a } else { a }, 0.0),
             _ => {
                 let det = a * c - b * b;
                 ((c * f - b * g) / det, (a * g - b * f) / det)

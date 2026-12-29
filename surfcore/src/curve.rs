@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! NURBS curves: evaluation, derivatives, curvature, knot insertion, combs.
 
-use crate::basis::{basis_derivatives, bezier_knots, binomial, find_span, validate_knots};
+use crate::basis::{basis_derivatives, basis_small, bezier_knots, binomial, find_span, validate_knots, SMALL, SMALL_DERS};
 use crate::{Error, Vec3};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -82,6 +82,19 @@ impl NurbsCurve {
         let p = self.degree;
         let n = self.points.len();
         let span = find_span(&self.knots, p, n, u);
+        if p < SMALL && nder < SMALL_DERS {
+            let nd = basis_small(&self.knots, p, span, u, nder);
+            let (mut a, mut w) = ([Vec3::ZERO; SMALL_DERS], [0.0; SMALL_DERS]);
+            for k in 0..=nder {
+                for r in 0..=p {
+                    let i = span - p + r;
+                    let wi = self.weight(i);
+                    a[k] += self.points[i] * (nd[k][r] * wi);
+                    w[k] += nd[k][r] * wi;
+                }
+            }
+            return rational_curve_derivatives(&a[..=nder], &w[..=nder]);
+        }
         let nd = basis_derivatives(&self.knots, p, span, u, nder);
         let mut a = vec![Vec3::ZERO; nder + 1]; // weighted point derivatives
         let mut w = vec![0.0; nder + 1];
@@ -194,18 +207,30 @@ impl NurbsCurve {
 
     /// Parameter of the closest point to `target` (global sampling + Newton refinement).
     pub fn closest_param(&self, target: Vec3) -> f64 {
-        let params = self.sample_params(32);
-        let mut best = params[0];
-        let mut best_d = f64::INFINITY;
-        for &u in &params {
-            let d = self.point(u).distance(target);
-            if d < best_d {
-                best_d = d;
-                best = u;
+        SAMPLED.with_borrow_mut(|kept| {
+            match kept.iter().position(|(c, _)| c == self) {
+                Some(k) => kept[..=k].rotate_right(1),
+                None => {
+                    kept.truncate(7);
+                    kept.insert(0, (self.clone(), self.sample_params(32).into_iter().map(|u| (u, self.point(u))).collect()));
+                }
+            }
+            self.closest_param_from(target, &kept[0].1)
+        })
+    }
+
+    /// closest_param with its samples (sample_params(32)) worked out.
+    fn closest_param_from(&self, target: Vec3, at: &[(f64, Vec3)]) -> f64 {
+        let dist: Vec<f64> = at.iter().map(|(_, p)| p.distance(target)).collect();
+        let mut best = 0;
+        for (i, d) in dist.iter().enumerate() {
+            if *d < dist[best] {
+                best = i;
             }
         }
-        let u = self.closest_param_near(target, best);
+        let u = self.closest_param_near(target, at[best].0);
         let u = self.closest_on_spans(target, u).unwrap_or(u);
+        let u = self.closest_in_valleys(target, u, at, &dist).unwrap_or(u);
         // a closed curve: a search that stopped at the seam goes on from its other side
         let (lo, hi) = self.domain();
         if u == lo || u == hi {
@@ -220,6 +245,50 @@ impl NurbsCurve {
             }
         }
         u
+    }
+
+    /// The closest parameter looked for from the other samples that are nearer than their neighbours, where the curve beside them may come
+    /// nearer than the point at u: of two places at nearly the same distance the one with the nearer sample need not be the nearer place (a
+    /// deviation came out 0.7 mm too large, others up to 15 mm). None: nothing nearer.
+    fn closest_in_valleys(&self, target: Vec3, u: f64, at: &[(f64, Vec3)], dist: &[f64]) -> Option<f64> {
+        let mut near = self.point(u).distance(target);
+        let size = self.points.iter().fold(0.0f64, |m, x| m.max(x.distance(self.points[0])));
+        if near <= 1e-9 * size {
+            return None;
+        }
+        let n = at.len();
+        let mut found = None;
+        let mut starts: Vec<(f64, usize, usize)> = Vec::new();
+        for i in 0..n {
+            if (i > 0 && dist[i] > dist[i - 1]) || (i + 1 < n && dist[i] > dist[i + 1]) || (at[i.max(1) - 1].0 <= u && u <= at[(i + 1).min(n - 1)].0) {
+                continue;
+            }
+            for k in [i.max(1) - 1, i.min(n.max(2) - 2)] {
+                if k + 1 < n && (k == i || k + 1 == i) && at[k + 1].0 > at[k].0 {
+                    let bound = chord_bound(target, at[k].1, at[k + 1].1);
+                    if bound < near {
+                        starts.push((bound, i, k));
+                    }
+                }
+            }
+        }
+        starts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        starts.truncate(8);                                         // (a circle's middle: every place is as near as the others)
+        for (bound, i, k) in starts {
+            if bound >= near {
+                break;
+            }
+            let (a, b) = (at[k].0, at[k + 1].0);
+            // just inside: the derivatives at the far end are those of this span
+            let b = if b < self.domain().1 { b - 1e-13 * (b - a) } else { b };
+            let w = self.closest_param_down(target, at[i].0.clamp(a, b), a, b);
+            let d = self.point(w).distance(target);
+            if d < near * (1.0 - 1e-9) {
+                near = d;
+                found = Some(w);
+            }
+        }
+        found
     }
 
     /// The closest parameter looked for span by span, each on its own, where the CVs come nearer than the point at u
@@ -320,6 +389,21 @@ impl NurbsCurve {
         }
         u
     }
+}
+
+thread_local! {
+    /// The samples of the curves [`NurbsCurve::closest_param`] was asked about last, the latest first: one curve is mostly asked for many
+    /// points one after the other, and working the samples out was nearly all of the time.
+    static SAMPLED: std::cell::RefCell<Vec<(NurbsCurve, Vec<(f64, Vec3)>)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// How near a smooth piece of curve from a to b can come to q: the chord's distance less an arc's height over it (a tenth of the chord is
+/// an arc of 45 degrees; the samples stand closer than that).
+pub(crate) fn chord_bound(q: Vec3, a: Vec3, b: Vec3) -> f64 {
+    let d = b - a;
+    let l = d.norm2();
+    let t = if l > 0.0 { ((q - a).dot(d) / l).clamp(0.0, 1.0) } else { 0.0 };
+    (a + d * t).distance(q) - 0.1 * l.sqrt()
 }
 
 /// Turn homogeneous derivatives (A^(k), w^(k)) into Cartesian derivatives.

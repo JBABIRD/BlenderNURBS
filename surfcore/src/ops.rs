@@ -1800,7 +1800,7 @@ fn span_ends(knots: &[f64], deg: usize) -> Vec<f64> {
 /// The closest point looked for span by span, each on its own, where the CVs come nearer than dist: the search over the
 /// whole surface stops at an edge (knots repeated degree times) and can start on the wrong side of a thin shape (a
 /// bevelled profile: one point in thirty came out up to 8 mm off). None: nothing nearer.
-fn closest_on_parts(s: &NurbsSurface, p: Vec3, mut dist: f64) -> Option<(f64, f64, f64)> {
+pub(crate) fn closest_on_parts(s: &NurbsSurface, p: Vec3, mut dist: f64) -> Option<(f64, f64, f64)> {
     let (cu, cv) = (span_ends(&s.knots_u, s.degree_u), span_ends(&s.knots_v, s.degree_v));
     // the CVs a part depends on, along one direction
     let range = |knots: &[f64], deg: usize, n: usize, a: f64, b: f64| {

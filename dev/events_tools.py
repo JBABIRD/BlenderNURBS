@@ -514,6 +514,8 @@ def steps():
             yield 0.35
             if c.get("mode"):
                 bpy.context.scene.surfcore_pick_mode = c["mode"]
+            for x, v in c.get("set", {}).items():
+                setattr(bpy.context.window_manager.operator_properties_last(idname), x, v)
             ui(bpy.ops.ed.undo_push, message="before " + name)
             if c.get("handles"):                        # (the rigs' handles take every press in the view until Esc)
                 yield from key('ESC')
@@ -591,6 +593,12 @@ def steps():
                 unpick()
                 yield from press(other)
                 o2 = entry(other)[1][1]
+                late = 0.0                                  # (the tool that was left goes from Blender's list with its next event: under load that takes a moment)
+                while late < 2.0 and any(m.bl_idname == rna for m in win.modal_operators):
+                    late += 0.1
+                    yield 0.1
+                if late:
+                    print(f"     {label} left the list {late:.1f} s later")
                 ok("other", prompts.waiting["tool"] == o2 and not any(m.bl_idname == rna for m in win.modal_operators), f"{other} started: it ends",
                    (prompts.waiting["tool"], [m.bl_idname for m in win.modal_operators]))
                 yield from key('ESC')

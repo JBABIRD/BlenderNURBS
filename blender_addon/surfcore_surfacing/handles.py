@@ -502,6 +502,8 @@ class SURFCORE_OT_handle_key(bpy.types.Operator):
 
     def execute(self, context):
         if self.action == "DONE":
+            if handle_curve(context) is None:
+                return {'CANCELLED', 'PASS_THROUGH'}         # (Enter: Repeat Last Tool)
             clear_handles(context)
             self.report({'INFO'}, "Done")
             return {'FINISHED'}

@@ -56,14 +56,16 @@ fn solve(a: &mut [f64], b: &mut [Vec3], m: usize) -> bool {
 }
 
 /// `passes` least-squares fits of the samples `q`, first at the parameters `p`, before each further one `newton` steps
-/// of the parameters toward the closest points of the last fit. Returns the CVs (the ends are the first and the last
-/// sample), or None when a system is singular.
+/// of the parameters toward the closest points of the last fit. `gauss`: Gauss-Newton steps (without the curve's second
+/// derivative, no limit on a step), as Alias takes them. Returns the CVs (the ends are the first and the last sample), or
+/// None when a system is singular.
 pub fn free_passes(
     basis: &PolyBasis,
     q: &[Vec3],
     p: &[f64],
     passes: usize,
     newton: usize,
+    gauss: bool,
 ) -> Result<Option<Vec<Vec3>>, Error> {
     let (d, n, spans) = (basis.degree, basis.n, basis.starts.len());
     if d < 1 || n < 3 || spans < 1 || q.len() < 2 || p.len() != q.len() || basis.coef.len() != spans * n * (d + 1) {
@@ -104,6 +106,12 @@ pub fn free_passes(
                     }
                     let r = c0 - *q;
                     let h = c1.dot(c1);
+                    if gauss {
+                        if h > 0.0 {
+                            *u = (*u - r.dot(c1) / h).clamp(0.0, 1.0);
+                        }
+                        continue;
+                    }
                     let mut e = h + 2.0 * r.dot(c2);
                     if !(e > 1e-9 * h) {
                         e = h + 1e-300;

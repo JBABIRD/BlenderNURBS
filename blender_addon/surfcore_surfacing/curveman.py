@@ -113,7 +113,7 @@ class Fit(Range):
         self.src = fit_sources(spec)[0]
         super().__init__(ob, {"range": spec.get("range", (0.0, 1.0))}, fit_target(self.src))
         self.name, self.key, self.owner = ob.name, fit_key(self.src), owner or self         # (owner: what meshman.py has as the model)
-        self.how, self.slow = (spec["degree"], spec["spans"]), False
+        self.how, self.rule, self.slow = (spec["degree"], spec["spans"]), (spec.get("fit_rule", ""), spec.get("fit_tol")), False
         self.wait = 0.0                                 # until then no new fit: they take half of the time at most
         self.shows = next(_deviations(self.key[0], ob.name), None) is not None        # (the option Deviation)
         self.new = self.far = None                      # while dragging: the fit and (point on the target, on the fit, distance)
@@ -169,7 +169,7 @@ class Fit(Range):
         if self.slow:
             return
         t = time.perf_counter()
-        self.new = fit_from_curves([self.src], *self.how, tuple(self.r))[0]
+        self.new = fit_from_curves([self.src], *self.how, tuple(self.r), *self.rule)[0]
         self.far = self.farthest(self.new)
         took = time.perf_counter() - t
         self.slow, self.wait = took > self.SLOW, t + 2.0 * took

@@ -326,6 +326,8 @@ def run(op, context, slave, master, surface=None, edge=""):
                 se, me, *at = json.loads(op.sc_ends)
                 if attach is None or not op.properties.is_property_set("attach"):
                     attach = at[0] if at else 1.0 if me == "end" else 0.0
+                elif at and abs(attach - at[0]) < 1e-6:             # (the option is in single precision: Query Edit refused the result, "differs in made")
+                    attach = at[0]
             else:                                       # at the master's point nearest to the curve's end, wherever the master was clicked
                 if where is not None:                   # (Alias 2027.1, alias_check/ANSWERS_2027-12-28.md)
                     se = near_end(S, where)

@@ -395,6 +395,11 @@ def satisfied(op, context):
 
 def prompt_text(label, op, context):
     n = need_of(op)
+    if op == "surfcore.align" and waiting["tool"] == op:
+        from .autoalign import prompt
+        text = prompt(context)
+        if text:
+            return text
     if n is None:
         return label
     c, s = input_counts(op, context)
@@ -508,12 +513,14 @@ def starts_tool(cls):
     an operator has an invoke, so none can be added now)."""
     if cls.__dict__.get("_sc_starts_tool"):
         return
+    from . import repeattool
     if hasattr(cls, "invoke"):
         orig = cls.invoke
 
         def invoke(self, context, event):
             if not _internal[0]:
                 new_tool(context)
+                repeattool.note(self)
             return orig(self, context, event)
         invoke.__doc__ = orig.__doc__
         cls.invoke = invoke
@@ -523,9 +530,20 @@ def starts_tool(cls):
         def execute(self, context):
             if not _internal[0] and self.options.is_invoke and not self.options.is_repeat:
                 new_tool(context)
+                repeattool.note(self)
             return orig(self, context)
         execute.__doc__ = orig.__doc__
         cls.execute = execute
+    if "modal" in cls.__dict__ and cls.bl_idname in repeattool.table():       # a tool with its own step in the view: done, its picks are old ones
+        step = cls.modal
+
+        def modal(self, context, event):
+            r = step(self, context, event)
+            if 'FINISHED' in r:
+                from .surftools import note_new
+                note_new()
+            return r
+        cls.modal = modal
     cls._sc_starts_tool = True
 
 
@@ -623,6 +641,9 @@ class SURFCORE_OT_palette_tool(bpy.types.Operator):
 
     def invoke(self, context, event):
         new_tool(context)                         # a palette button: the running tool ends (Alias)
+        if self.op == "surfcore.alias_dispatch":
+            from .repeattool import note_entry
+            note_entry(self.label)
         t = self._target(context)
         op = t[0] if t else self.op
         self.real_op = op
@@ -1311,6 +1332,8 @@ def _prepare(cls):
         again = getattr(self, "sc_next", False)
         self._sc_took = False                   # a click or a box added an input
         self._sc_held, self._sc_reruns = [], _reruns[0]
+        if hasattr(self, "sc_begin"):           # (Align: Auto Detect starts with the click)
+            self.sc_begin(context)
         ok = not again and satisfied(idn, context)[0]
         self._sc_first = None
         self._sc_slots = _pick_keys(context) if self.sc_repick else None      # the inputs there are, waiting for others
@@ -1340,6 +1363,10 @@ def _prepare(cls):
     def _modal(self, context, event):
         if getattr(self, "_sc_sid", None) != _session["id"]:    # another tool was started
             return {'CANCELLED'}
+        if hasattr(self, "sc_step"):            # (Align: a result is shown, the event is its own)
+            r = self.sc_step(context, event)
+            if r is not None:
+                return r
         if event.type == 'ESC' and event.value == 'PRESS':
             set_status(context, None)
             return {'CANCELLED'}
@@ -1383,6 +1410,9 @@ def _prepare(cls):
                 _one_for_one(context, n, self._sc_slots)
             if pairs and set(_pick_keys(context)) - had:
                 self._sc_took = True
+            r = self.sc_clicked(context, event) if hasattr(self, "sc_clicked") else None
+            if r is not None:
+                return r
             set_status(context, prompt_text(self.bl_label, idn, context))
             _redraw_views(context)
             return {'RUNNING_MODAL'}
@@ -1411,6 +1441,8 @@ def _prepare(cls):
             if getattr(self, "sc_next", False):
                 _newest_options(self, context)
             _take_options(self, context)
+            if hasattr(self, "sc_ready"):
+                self.sc_ready(context)
             r = self.execute(context)
             if pairs and 'FINISHED' in r:
                 _wait_again(idn)
@@ -1581,6 +1613,11 @@ def _update_status():
                     from . import cos
                     with bpy.context.temp_override(window=win):
                         text = cos.prompt(bpy.context)
+            if bpy.context.mode == 'OBJECT':
+                from .repeattool import hint
+                with bpy.context.temp_override(window=win):
+                    again = hint(bpy.context)
+                text = "   ".join(t for t in (text, again) if t) or None
             if text != _shown["text"]:
                 from .meshselect import STEP
                 if STEP["op"] is None:         # a picking step on a mesh shows its own prompt
@@ -1636,6 +1673,8 @@ def register():
 
 
 def unregister():
+    from . import autoalign
+    autoalign.forget()
     if _keep_handle[0] is not None:
         bpy.types.SpaceView3D.draw_handler_remove(_keep_handle[0], 'WINDOW')
         _keep_handle[0] = None

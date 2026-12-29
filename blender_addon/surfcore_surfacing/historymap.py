@@ -326,8 +326,10 @@ def _align(ln):
     mode = ln.get("mode", "EDGE")
     if ln.get("rule") == "ALIAS":
         o = ln["opts"]
-        return [{"continuity": ln["level"], "tangent_scale": ln.get("tangent_scale", 1.0), "slave_edge": ln["slave_edge"], "alignment_type": "EDGE",
-                 "master_edge": "AUTO" if mode == "COS" else ln["master_edge"], "explicit_control": not ln.get("refine_tol"),
+        auto = {"stretch": {"kind": "EDGE", "se": ln["slave_edge"], "me": ln.get("stretch")},
+                "CURVE": {"kind": "CURVE", "se": ln["slave_edge"]}}.get("stretch" if ln.get("stretch") else mode)
+        return [{**({"sc_auto": json.dumps(auto)} if auto else {}), "continuity": ln["level"], "tangent_scale": ln.get("tangent_scale", 1.0), "slave_edge": ln["slave_edge"], "alignment_type": "EDGE",
+                 "master_edge": "AUTO" if mode in ("COS", "CURVE") else ln["master_edge"], "explicit_control": not ln.get("refine_tol"),
                  "lock_position": o["lock_position"], "tangent_balance": o["tangent_balance"], "partial": o["partial"],
                  "use_influence": True, "influence": o["influence"], "blending": o["blend_rows"] > 0, "blend_rows": o["blend_rows"],
                  "blend_factor": o["blend_factor"], "start_mode": ln["ends"][0], "end_mode": ln["ends"][1],
@@ -365,7 +367,8 @@ SPECIAL = {
                            "per_face": bool(sp.get("each")), "faces": json.dumps({sp["meshes"][0]: sp["faces"]}) if sp.get("faces") else ""}],
     "MESHPROJCURVE": lambda sp: [{"direction": "VIEW", "sc_view": [s * x for x in sp["dir"]]} for s in (-1.0, 1.0)],
     "FIT": lambda sp: [{"start": sp.get("range", [0.0, 1.0])[0], "end": sp.get("range", [0.0, 1.0])[1],
-                        "join": len(sp["curves"]) > 1}],
+                        "join": len(sp["curves"]) > 1, "fit_rule": sp.get("fit_rule", "")}],
+    "PROJECT": lambda sp: [{"fit_rule": sp.get("fit_rule", "") if sp.get("create") == "CURVES" and sp.get("curve_method") == "FIT" else "ALIAS2027"}],
     "GEOMAP": lambda sp: [{"surface_u": "XYZ"[sp["iu"]], "surface_v": "XYZ"[sp["iv"]], "mapping_type": sp["type"],
                            "map_min_u": sp["min"][0], "map_min_v": sp["min"][1], "map_max_u": sp["max"][0],
                            "map_max_v": sp["max"][1]}],

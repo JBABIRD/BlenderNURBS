@@ -94,7 +94,7 @@ def pieces(spec):
         c, s = _object(spec["curves"][0], "curve"), _object(spec["surfaces"][0], "surface")
         d = tuple(spec["dir"]) if spec.get("dir") else None
         return project_pieces(world(c), sworld(s), d, spec["create"], spec["curve_method"], spec["degree"], spec["spans"],
-                              spec["samples"], single_options(spec))
+                              spec["samples"], single_options(spec), spec.get("fit_rule", ""), spec.get("fit_tol"))
     a, b = (_object(n, "surface") for n in spec["surfaces"])
     Sa, Sb = sworld(a), sworld(b)
     loops = spec.get("loops") or {}

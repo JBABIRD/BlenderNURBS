@@ -201,6 +201,9 @@ class SURFCORE_OT_cos_key(bpy.types.Operator):
     def execute(self, context):
         ob = building(context)
         if self.action == "NEXT":
+            if ob is None:
+                finish(context)
+                return {'CANCELLED', 'PASS_THROUGH'}         # (Enter: Repeat Last Tool)
             finish(context)
             return {'FINISHED'}
         if ob is None:

@@ -64,7 +64,7 @@ from . import extendfree
 from . import navigate
 from . import nonprop
 from . import zebra as zebra_shade
-from . import accelsurf, angdev, ballcorner, bendman, blendedit, cornerblend, cos, curvealign, curveedit, diagnose, edges, editpoints, evaluate, fflange, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, refmove, shellbool, sketch, srfsubdiv, stitchseam, subdalign, subdsettle, subdsurf, filletradius, profileman, varoffman, twistman, latticerig, transformerrig, rigmask, conformrig, surfedit, symfillet, transformcv, trimtool, tuboffset, units
+from . import accelsurf, angdev, autoalign, ballcorner, bendman, blendedit, cornerblend, cos, curvealign, curveedit, diagnose, edges, editpoints, evaluate, fflange, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, refmove, repeattool, shellbool, sketch, srfsubdiv, stitchseam, subdalign, subdsettle, subdsurf, filletradius, profileman, varoffman, twistman, latticerig, transformerrig, rigmask, conformrig, surfedit, symfillet, transformcv, trimtool, tuboffset, units
 from . import fdesign, featuremod, featman, gextrap, objoffset, trimedge, objeditor, objeditman
 from . import handchange, softmod, symmodel, wrapcv, conformman, rigrecord, tubeman, draftman
 from . import planeman
@@ -667,7 +667,9 @@ def do_align_alias(slave, master, link):
     for slaves with more than four CVs along the edge; links without them keep their shape) and write the slave; `link` gets the slave's CVs
     from before and after, so that the next update starts from the same ones. Returns (betas, far, contact uv, gap)."""
     from .surfedit import polynomial_surface
-    M, loops, data, edge = polynomial_surface(surface_tuple(master, True)), [], [], link["master_edge"]
+    curve = link.get("mode") == "CURVE"
+    M = polynomial_surface(autoalign.ribbon(master) if curve else surface_tuple(master, True))
+    loops, data, edge = [], [], "V0" if curve else link["master_edge"]
     if link.get("mode") == "COS":
         c = object_named(link.get("cos", ""))
         if c is None or "sc_cos" not in c:
@@ -678,6 +680,10 @@ def do_align_alias(slave, master, link):
         if not loops:
             raise ValueError("the master is not trimmed")
         edge, data = "TRIM", loops[min(link.get("loop", 0), len(loops) - 1)]
+        if link.get("stretch"):                  # one edge of the loop (Auto Detect, a click)
+            from .trimedge import find, is_trim
+            e, uv = find(master, link["stretch"])
+            edge, data = ("TRIM", [tuple(q) for q in uv]) if is_trim(e) else (e, [])
     S = align_start(slave, link)
     o = dict(link.get("opts") or {})
     o["steps"] = 0.0065 / mm_per_unit(bpy.context.scene) if o.get("steps") else 0.0      # (Alias: a second round over 0.0065 mm)
@@ -705,6 +711,10 @@ def check_alias(slave, master, link, scene):
     if link.get("opts", {}).get("lock_position"):
         slave[REPORT_KEY] = text = "Lock Position Row: the edge row stays where it was"
         return "", text
+    if link.get("mode") == "CURVE":
+        lv, text = autoalign.check_curve(slave, master, link["slave_edge"], scene)
+        slave[REPORT_KEY] = text
+        return lv, text
     lv, text = check_face(slave, master, link["slave_edge"], scene)
     if lv == "G2" and link["level"] == "G3":      # (the third order is not measured here; it is built in)
         text = slave[REPORT_KEY] = text + "  (G3 not measured)"
@@ -1449,7 +1459,7 @@ def refresh(ob, depth=0, used=None, touched=None):
     link = json.loads(ob[LINK_KEY]) if LINK_KEY in ob else None
     if link and ob.mode != 'EDIT' and not history.held(ob):        # (Suspend Selected: it keeps its shape)
         master = object_named(link["master"])
-        if is_surface(master):
+        if is_surface(master) or link.get("mode") == "CURVE" and curves.is_sc_curve(master):
             try:
                 if link.get("rule") == "ALIAS":
                     do_align_alias(ob, master, link)
@@ -2029,6 +2039,9 @@ def follow(curves, surfaces, used, built=()):
             for n in curves:
                 history.defer(n)
         else:
+            for n in curves:
+                for s in _slaves_of(n) if _may_use(used, LINK_KEY, n) else ():       # (surfaces aligned to a curve)
+                    refresh(s, 1, used, touched)
             touched += update_blends_from(curves)
         names = surftools.news([n for n in dict.fromkeys((surfaces if first else []) + touched) if n in used])
         names = [n for n in names if again(n)]
@@ -2562,7 +2575,24 @@ class SURFCORE_OT_align(bpy.types.Operator):
                                       "the curve's end, as in Alias")
     sc_ends: bpy.props.StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'})
     sc_master: bpy.props.StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'})       # what a curve was aligned to
+    auto_detect: BoolProperty(name="Auto Detect", default=True,
+                              description="Surfcore's own, not in Alias: one click near an edge (or a curve's end) looks for the best master beside it and shows "
+                                          "the result. Tab: the next master, a click: another one, Enter: accept. Off: pick both, as in Alias")
+    sc_auto: bpy.props.StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'})         # the edges the clicks chose (autoalign.py)
+    sc_stored: bpy.props.StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'})       # options this run needed otherwise than stored
     META_KEEP = ("attach",)
+
+    def sc_begin(self, context):
+        autoalign.begin(self, context)
+
+    def sc_clicked(self, context, event):
+        return autoalign.clicked(self, context, event)
+
+    def sc_step(self, context, event):
+        return autoalign.step(self, context, event)
+
+    def sc_ready(self, context):
+        autoalign.by_hand(self, context)
 
     @classmethod
     def poll(cls, context):
@@ -2570,6 +2600,8 @@ class SURFCORE_OT_align(bpy.types.Operator):
 
     def draw(self, context):
         lay = self.layout
+        if not self.sc_inputs or prompts.waiting["tool"] == "surfcore.align":      # (of no use on a result)
+            lay.prop(self, "auto_detect")
         lay.prop(self, "continuity", expand=True)
         surfs, edge = not self.sc_ends, self.alignment_type == "EDGE"
         if surfs:
@@ -2626,6 +2658,9 @@ class SURFCORE_OT_align(bpy.types.Operator):
     def execute(self, context):
         from . import curvealign
         from .curveedit import picked_curves
+        auto = json.loads(self.sc_auto) if self.sc_auto else {}
+        if "kind" in auto:                                      # what Auto Detect found, or the edge that was clicked
+            return autoalign.again(self, context, auto)
         cs = picked_curves(context)
         got = curvealign.masters(context, cs)
         if got is not None:
@@ -2640,7 +2675,7 @@ class SURFCORE_OT_align(bpy.types.Operator):
             if not is_surface(host) or host == surfs[0]:
                 self.report({'WARNING'}, "Align: the curve on surface must lie on another surface")
                 return {'CANCELLED'}
-            se = self.slave_edge if self.slave_edge != "AUTO" else self._nearest_cos_edge(surfs[0], host, coss[0])
+            se = self.slave_edge if self.slave_edge != "AUTO" else auto.get("se") or self._nearest_cos_edge(surfs[0], host, coss[0])
             return self._run_face(context, host, surfs[0], ("COS", 0, se), cos=coss[0].name)
         sel = [o for o in context.selected_objects if is_surface(o)]
         if len(sel) != 2:
@@ -2654,6 +2689,8 @@ class SURFCORE_OT_align(bpy.types.Operator):
         if rv3d is not None and not any(self.sc_view):
             v = rv3d.view_rotation.to_matrix().col[2]
             self.sc_view = (-v[0], -v[1], -v[2])
+        if auto:                                                # (the click on the slave says its edge)
+            return autoalign.run(self, context, {"kind": "EDGE", **auto}, slave, master)
         face = self._face_mode(master, slave)
         if face is not None:
             return self._run_face(context, master, slave, face)
@@ -2712,7 +2749,7 @@ class SURFCORE_OT_align(bpy.types.Operator):
             return {'CANCELLED'}
         finally:
             _busy = False
-        at = {"TRIM": "the trim edge", "COS": f"the curve on surface {where.get('cos')}"}.get(where["mode"], where["master_edge"])
+        at = {"TRIM": "the trim edge", "COS": f"the curve on surface {where.get('cos')}", "CURVE": "the curve"}.get(where["mode"], where["master_edge"])
         msg = f"Align {self.continuity} ({at} of {master.name} -> {where['slave_edge']}): {text}"
         if self.explicit_control and lv == "none":
             msg += "  [the slave's spans do not follow the edge; Explicit Control off adds spans]"
@@ -3138,6 +3175,7 @@ def register():
     navigate.register()
     nonprop.register()
     mmenus.register()
+    repeattool.register()
     prompts.hook_tools()                    # choosing a tool ends the running one (Alias); after all registrations
     bpy.types.VIEW3D_MT_surface_add.append(menu_add)
     if on_depsgraph_update not in bpy.app.handlers.depsgraph_update_post:
@@ -3175,6 +3213,7 @@ def unregister():
         for h in [h for h in hl if getattr(h, "__name__", "") == "_after_undo"]:
             hl.remove(h)
     bpy.types.VIEW3D_MT_surface_add.remove(menu_add)
+    repeattool.unregister()
     mmenus.unregister()
     nonprop.unregister()
     navigate.unregister()

@@ -4,7 +4,7 @@
 //! diagnosis), curvature of plane sections, closest points between two curves.
 
 use crate::curve::NurbsCurve;
-use crate::iges_read::project_uv;
+use crate::iges_read::{project_uv, with_grid, StartGrid};
 use crate::surface::NurbsSurface;
 use crate::Vec3;
 
@@ -84,7 +84,25 @@ impl<'a> Face<'a> {
 
     /// Closest point of the trimmed face to p. `guess`: start (u, v) for Newton (None: grid search).
     pub fn closest(&self, p: Vec3, guess: Option<(f64, f64)>) -> Closest {
-        let (u, v) = project_uv(self.surface, p, guess);
+        match guess {
+            Some(_) => self.within(p, project_uv(self.surface, p, guess), None),
+            None => with_grid(self.surface, |grid| self.closest_on(p, grid)),
+        }
+    }
+
+    /// [`Face::closest`] without a guess, the surface's grid given.
+    fn closest_on(&self, p: Vec3, grid: &StartGrid) -> Closest {
+        let mut at = grid.project(self.surface, p);
+        if grid.ridged {
+            if let Some((u, v, _)) = crate::ops::closest_on_parts(self.surface, p, self.surface.point(at.0, at.1).distance(p)) {
+                at = (u, v);
+            }
+        }
+        self.within(p, at, Some(grid))
+    }
+
+    /// The closest point of the trimmed face, `(u, v)` being that of the whole surface.
+    fn within(&self, p: Vec3, (u, v): (f64, f64), grid: Option<&StartGrid>) -> Closest {
         let free = self.at(u, v, p, false);
         if self.boundary.is_empty() || inside_loops(self.loops, (u, v)) {
             return free;
@@ -128,39 +146,11 @@ impl<'a> Face<'a> {
                 cand = r;
             }
         }
+        // (the surface's closest point is cut away: another place of the face, farther than that one, can still be nearer than its border)
+        if let Some((u, v)) = grid.and_then(|g| g.nearest_of(self.surface, p, cand.1, |uv| inside_loops(self.loops, uv))) {
+            return self.at(u, v, p, false);
+        }
         self.at(cand.0 .0, cand.0 .1, p, true)
-    }
-}
-
-/// The points project_uv looks at for its start (25 x 25 over the domain), kept for many queries of one surface.
-struct SearchGrid {
-    start: (f64, f64),
-    at: Vec<((f64, f64), Vec3)>,
-}
-
-impl SearchGrid {
-    fn new(s: &NurbsSurface) -> Self {
-        let ((u0, u1), (v0, v1)) = (s.domain_u(), s.domain_v());
-        let mut at = Vec::with_capacity(625);
-        for i in 0..=24 {
-            for j in 0..=24 {
-                let (u, v) = (u0 + (u1 - u0) * i as f64 / 24.0, v0 + (v1 - v0) * j as f64 / 24.0);
-                at.push(((u, v), s.point(u, v)));
-            }
-        }
-        SearchGrid { start: (u0, v0), at }
-    }
-
-    /// The same (u, v) as project_uv's own search.
-    fn nearest(&self, p: Vec3) -> (f64, f64) {
-        let mut best = (self.start, f64::MAX);
-        for &(uv, q) in &self.at {
-            let d = q.distance(p);
-            if d < best.1 {
-                best = (uv, d);
-            }
-        }
-        best.0
     }
 }
 
@@ -169,8 +159,8 @@ impl SearchGrid {
 pub fn face_closest_many(face: &Face, pts: &[Vec3]) -> Vec<Closest> {
     let many = pts.len() > 64;
     // (a few points: project_uv's own search, which keeps the grid; a deviation's minimum is searched for point by point on the same surface)
-    let grid = many.then(|| SearchGrid::new(face.surface));
-    let fresh = crate::par::map_if(many, pts, 16, |&p| face.closest(p, grid.as_ref().map(|g| g.nearest(p))));
+    let grid = many.then(|| StartGrid::new(face.surface));
+    let fresh = crate::par::map_if(many, pts, 16, |&p| grid.as_ref().map_or_else(|| face.closest(p, None), |g| face.closest_on(p, g)));
     // nearly always the point before keeps its fresh result: started from that on all cores, again where it did not
     let at: Vec<usize> = (1..pts.len()).collect();
     let next = crate::par::map_if(many, &at, 16, |&i| face.closest(pts[i], Some((fresh[i - 1].u, fresh[i - 1].v))));
@@ -325,16 +315,45 @@ pub fn section_curvature(s: &NurbsSurface, uv: (f64, f64), plane_normal: Vec3) -
 /// Closest pair between two curves: (ua, ub, distance). Coarse sampling of a, closest on b,
 /// then alternating refinement.
 pub fn curve_curve_closest(a: &NurbsCurve, b: &NurbsCurve) -> (f64, f64, f64) {
-    let mut best = (0.0, 0.0, f64::MAX);
-    for u in a.sample_params(16) {
+    let at: Vec<(f64, Vec3, f64, f64)> = a.sample_params(16).into_iter().map(|u| {
         let p = a.point(u);
         let w = b.closest_param(p);
-        let d = b.point(w).distance(p);
-        if d < best.2 {
-            best = (u, w, d);
+        (u, p, w, b.point(w).distance(p))
+    }).collect();
+    let mut first = 0;
+    for (i, s) in at.iter().enumerate() {
+        if s.3 < at[first].3 {
+            first = i;
         }
     }
-    let (mut ua, mut ub) = (best.0, best.1);
+    let mut best = pair_near(a, b, at[first].0, at[first].2);
+    // the other samples that are nearer than their neighbours, where the curve beside them may come nearer still
+    let n = at.len();
+    let mut starts: Vec<(f64, usize)> = Vec::new();
+    for i in 0..n {
+        let (l, r) = (i.max(1) - 1, (i + 1).min(n - 1));
+        if i == first || at[i].3 > at[l].3 || at[i].3 > at[r].3 || (at[l].0 <= best.0 && best.0 <= at[r].0) {
+            continue;
+        }
+        // (from place to place the distance changes at most by the way between them)
+        let bound = at[i].3 - at[i].1.distance(at[l].1).max(at[i].1.distance(at[r].1));
+        if bound < best.2 {
+            starts.push((at[i].3, i));
+        }
+    }
+    starts.sort_by(|x, y| x.0.total_cmp(&y.0));
+    starts.truncate(8);
+    for (_, i) in starts {
+        let w = pair_near(a, b, at[i].0, at[i].2);
+        if w.2 < best.2 * (1.0 - 1e-9) {
+            best = w;
+        }
+    }
+    best
+}
+
+/// The closest pair of two curves from a start on each, going to and fro between them.
+fn pair_near(a: &NurbsCurve, b: &NurbsCurve, mut ua: f64, mut ub: f64) -> (f64, f64, f64) {
     for _ in 0..50 {
         let na = a.closest_param_near(b.point(ub), ua);
         let nb = b.closest_param_near(a.point(na), ub);

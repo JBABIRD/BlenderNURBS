@@ -73,6 +73,7 @@ def checks():
 
 
 def main(args):
+    sys.stdout.reconfigure(errors="replace")        # (a status text with an arrow, written into a file on Windows)
     flags = {a for a in args if a in ("--mm", "--both", "--window", "--list", "--script", "--events")}
     words = [a for a in args if a not in flags]
     have = checks()

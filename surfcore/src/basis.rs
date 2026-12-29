@@ -118,6 +118,9 @@ pub fn find_span(knots: &[f64], degree: usize, n_points: usize, u: f64) -> usize
 /// for k = 0..=nder. Derivatives above the degree are zero.
 pub fn basis_derivatives(knots: &[f64], degree: usize, span: usize, u: f64, nder: usize) -> Vec<Vec<f64>> {
     let p = degree;
+    if p < SMALL && nder < SMALL_DERS {
+        return basis_small(knots, p, span, u, nder)[..=nder].iter().map(|r| r[..=p].to_vec()).collect();
+    }
     // tri[d][r] = N_{span-d+r, d}(u), r = 0..=d
     let mut tri: Vec<Vec<f64>> = Vec::with_capacity(p + 1);
     tri.push(vec![1.0]);
@@ -182,6 +185,70 @@ pub fn basis_derivatives(knots: &[f64], degree: usize, span: usize, u: f64, nder
     ders
 }
 
+pub(crate) const SMALL: usize = 10;
+pub(crate) const SMALL_DERS: usize = 4;
+
+/// [`basis_derivatives`] for degrees below SMALL and fewer than SMALL_DERS derivatives, without allocating: the same arithmetic, the same
+/// numbers.
+pub(crate) fn basis_small(knots: &[f64], p: usize, span: usize, u: f64, nder: usize) -> [[f64; SMALL]; SMALL_DERS] {
+    let mut tri = [[0.0f64; SMALL]; SMALL];                         // tri[d][r] = N_{span-d+r, d}(u), r = 0..=d
+    tri[0][0] = 1.0;
+    for d in 1..=p {
+        let (done, rest) = tri.split_at_mut(d);
+        let (prev, row) = (&done[d - 1], &mut rest[0]);
+        for (r, slot) in row.iter_mut().enumerate().take(d + 1) {
+            let i = span + r - d;
+            let a = if r >= 1 { prev[r - 1] } else { 0.0 };
+            let b = if r < d { prev[r] } else { 0.0 };
+            let mut v = 0.0;
+            let den1 = knots[i + d] - knots[i];
+            if a != 0.0 && den1 > 0.0 {
+                v += (u - knots[i]) / den1 * a;
+            }
+            let den2 = knots[i + d + 1] - knots[i + 1];
+            if b != 0.0 && den2 > 0.0 {
+                v += (knots[i + d + 1] - u) / den2 * b;
+            }
+            *slot = v;
+        }
+    }
+    let mut ders = [[0.0; SMALL]; SMALL_DERS];
+    ders[0] = tri[p];
+    for k in 1..=nder.min(p) {
+        for r in 0..=p {
+            let first = span - p + r;
+            let mut c = [0.0; SMALL_DERS + 1];                      // of the functions first, first + 1, ...
+            c[0] = 1.0;
+            for step in 0..k {
+                let d = p - step;
+                let mut next = [0.0; SMALL_DERS + 1];
+                for (j, c) in c.iter().enumerate().take(step + 1) {
+                    let i = first + j;
+                    let den1 = knots[i + d] - knots[i];
+                    if den1 > 0.0 {
+                        next[j] += c * d as f64 / den1;
+                    }
+                    let den2 = knots[i + d + 1] - knots[i + 1];
+                    if den2 > 0.0 {
+                        next[j + 1] += -c * d as f64 / den2;
+                    }
+                }
+                c = next;
+            }
+            let d = p - k;
+            let mut v = 0.0;
+            for (j, c) in c.iter().enumerate().take(k + 1) {
+                let i = first + j;
+                if i + d >= span && i <= span {
+                    v += c * tri[d][i + d - span];
+                }
+            }
+            ders[k][r] = v;
+        }
+    }
+    ders
+}
+
 fn add_coeff(v: &mut Vec<(usize, f64)>, i: usize, c: f64) {
     if let Some(e) = v.iter_mut().find(|e| e.0 == i) {
         e.1 += c;
@@ -205,6 +272,39 @@ pub fn binomial(n: usize, k: usize) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The functions and their derivatives against the recursion N' = d (N1 / den1 - N2 / den2), evaluated plainly, also with repeated knots.
+    #[test]
+    fn small_basis_is_the_general_one() {
+        fn n(k: &[f64], i: usize, d: usize, u: f64, der: usize, span: usize) -> f64 {
+            let (a, b) = (k[i + d] - k[i], k[i + d + 1] - k[i + 1]);
+            if d == 0 {
+                return if der == 0 && i == span { 1.0 } else { 0.0 };
+            }
+            let part = |den: f64, x: f64| if den > 0.0 { x / den } else { 0.0 };
+            if der > 0 {
+                return d as f64 * (part(a, n(k, i, d - 1, u, der - 1, span)) - part(b, n(k, i + 1, d - 1, u, der - 1, span)));
+            }
+            part(a, (u - k[i]) * n(k, i, d - 1, u, 0, span)) + part(b, (k[i + d + 1] - u) * n(k, i + 1, d - 1, u, 0, span))
+        }
+        for p in 1..=6 {
+            let mut k = vec![0.0; p + 1];
+            k.extend([0.7, 1.5]);
+            k.extend(vec![2.0; p]);
+            k.extend(vec![3.0; p + 1]);
+            let count = k.len() - p - 1;
+            for u in [0.0, 0.3, 0.7, 1.1, 1.99, 2.0, 2.4, 3.0] {
+                let s = find_span(&k, p, count, u);
+                let got = basis_derivatives(&k, p, s, u, 3);
+                for (der, row) in got.iter().enumerate() {
+                    for (r, x) in row.iter().enumerate() {
+                        let y = n(&k, s - p + r, p, u, der, s);
+                        assert!((x - y).abs() <= 1e-11 * (1.0 + y.abs()), "p {p} u {u} der {der} r {r}: {x} {y}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn partition_of_unity_and_bernstein() {

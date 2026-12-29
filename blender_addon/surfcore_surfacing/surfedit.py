@@ -718,11 +718,14 @@ def project_match_original(sc, src, S, d):
     return out
 
 
-def project_pieces(src, S, d, create="COS", method="MATCH", degree=3, spans=1, samples=120, single=None):
+def project_pieces(src, S, d, create="COS", method="MATCH", degree=3, spans=1, samples=120, single=None, fit_rule=None, fit_mm=None):
     """What Project makes of one curve (world tuple) on one surface: [("COS", points, uv) or ("CURVE", curve)], in the
     tool's order (also its history, curvehist.py). single (Curves on Surface): {"tol", "degree", "most"}, curves of one span each
-    (cosspan.py): ("COS", points, uv, curve, largest distance of the whole line from its curves)."""
-    from .curveedit import project_curve_fit
+    (cosspan.py): ("COS", points, uv, curve, largest distance of the whole line from its curves). fit_rule: the history's (Curve Fit;
+    "" without it), None: the present rule; fit_mm: its "fit_tol", None: the scene's tolerance."""
+    from .curveedit import fit_tolerance, project_curve_fit
+    from .curvefit import RULE
+    fit_rule = RULE if fit_rule is None else fit_rule
     if create != "COS":
         single = None
     if single:                                          # (enough points for every span of the source)
@@ -739,7 +742,7 @@ def project_pieces(src, S, d, create="COS", method="MATCH", degree=3, spans=1, s
         if len(pts) < 4:
             continue
         if fit:     # the fitter of Fit Curve, as Alias 2027.1 (alias_check/PROJECT_2027.md)
-            crv, _far = project_curve_fit([tuple(map(float, q)) for q in pts], degree, spans, uv=uv)
+            crv, _far = project_curve_fit([tuple(map(float, q)) for q in pts], degree, spans, fit_tolerance(fit_rule, fit_mm), uv, fit_rule)
             out.append(("CURVE", crv))
             continue
         if create == "COS":
@@ -787,6 +790,8 @@ class SURFCORE_OT_project(bpy.types.Operator):
     samples: IntProperty(name="Samples", default=120, min=8, max=2000)
     history: BoolProperty(name="Create History", default=True,
                           description="The projections follow when the curve or the surface changes (Alias: on)")
+    fit_rule: bpy.props.StringProperty(default="ALIAS2027", options={'HIDDEN', 'SKIP_SAVE'})      # ("": fits made before 2026-12-29, curvefit.RULE)
+    META_KEEP = ("fit_rule",)
     sc_view: bpy.props.FloatVectorProperty(size=3, default=(0.0, 0.0, 0.0), options={'HIDDEN', 'SKIP_SAVE'})
 
     def draw(self, context):
@@ -809,7 +814,7 @@ class SURFCORE_OT_project(bpy.types.Operator):
         lay.prop(self, "history")
 
     def execute(self, context):
-        from .curveedit import new_curve, picked_curves, world
+        from .curveedit import fit_keys, new_curve, picked_curves, world
         from .curvehist import single_options, write_spec
         cs, ss = picked_curves(context), picked_surfaces(context)
         if not cs or not ss:
@@ -835,9 +840,10 @@ class SURFCORE_OT_project(bpy.types.Operator):
         one = {"single": {"degree": self.single_degree, "most": self.single_most}} if self.single_span and self.create == "COS" else {}
         # ("meshes": the inputs that are neither curve nor surface, the depsgraph handler tells of their changes)
         vec = {"picked_vector": self.picked_vector, "meshes": [self.picked_vector]} if self.direction == "PICKED" else {}
+        rule = fit_keys(self.fit_rule) if self.create == "CURVES" and self.curve_method == "FIT" else {}
         for c in cs:
             for s in ss:
-                got = project_pieces(world(c), sworld(s), d, self.create, self.curve_method, self.degree, self.spans, self.samples, single_options(one))
+                got = project_pieces(world(c), sworld(s), d, self.create, self.curve_method, self.degree, self.spans, self.samples, single_options(one), self.fit_rule)
                 if one and got:
                     e = max(g[4] for g in got)
                     far = max(far, e)
@@ -848,7 +854,7 @@ class SURFCORE_OT_project(bpy.types.Operator):
                 if self.history:            # Alias: Create History (on): the pieces follow the curve and the surface
                     write_spec(obs, {"tool": "PROJECT", "curves": [c.name], "surfaces": [s.name], "part": s.name,
                                      "dir": list(d) if d else None, "create": self.create, "curve_method": self.curve_method,
-                                     "degree": self.degree, "spans": self.spans, "samples": self.samples, **one, **vec})
+                                     "degree": self.degree, "spans": self.spans, "samples": self.samples, **one, **vec, **rule})
                 made += obs
         _select(context, made)
         msg = f"Project: {len(made)} " + ("curve(s) on surface" if self.create == "COS" else "curve(s)")

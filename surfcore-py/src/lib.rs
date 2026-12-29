@@ -1608,8 +1608,10 @@ fn curve_curve_closest(a: CurveT, b: CurveT) -> PyResult<(f64, f64, f64)> {
 }
 
 /// Alias' curve fitter's loop (curvefit.py): `passes` free least-squares fits with `newton` closest-point steps between
-/// them. starts / coef: the basis functions' polynomials per span; q: samples; p: their parameters. None: singular.
+/// them. starts / coef: the basis functions' polynomials per span; q: samples; p: their parameters. gauss: Gauss-Newton
+/// steps. None: singular.
 #[pyfunction]
+#[pyo3(signature = (degree, n, starts, coef, q, p, passes, newton, gauss=false))]
 #[allow(clippy::too_many_arguments)]
 fn curve_free_passes(
     py: Python<'_>,
@@ -1621,11 +1623,36 @@ fn curve_free_passes(
     p: Vec<f64>,
     passes: usize,
     newton: usize,
+    gauss: bool,
 ) -> PyResult<Option<Vec<P3>>> {
     let q: Vec<Vec3> = q.into_iter().map(Vec3::from_array).collect();
     let basis = surfcore::curve_passes::PolyBasis { degree, n, starts: &starts, coef: &coef };
-    let r = py.detach(|| surfcore::curve_passes::free_passes(&basis, &q, &p, passes, newton)).map_err(err)?;
+    let r = py.detach(|| surfcore::curve_passes::free_passes(&basis, &q, &p, passes, newton, gauss)).map_err(err)?;
     Ok(r.map(|f| f.iter().map(|c| c.to_array()).collect()))
+}
+
+/// Alias' curve fit as a whole (surfcore::curve_alias_fit): (CVs, largest distance of the samples), or None when the add-on's own
+/// version has to do it. coef: x, y, z, w of every span's powers, one after the other.
+#[pyfunction]
+#[pyo3(signature = (starts, coef, powers, rational, degree, spans, tol, blocks, by_arc))]
+#[allow(clippy::too_many_arguments)]
+fn curve_alias_fit(
+    py: Python<'_>,
+    starts: Vec<f64>,
+    coef: Vec<f64>,
+    powers: usize,
+    rational: bool,
+    degree: usize,
+    spans: usize,
+    tol: f64,
+    blocks: usize,
+    by_arc: bool,
+) -> Option<(Vec<P3>, f64)> {
+    use surfcore::curve_alias_fit::{alias_fit, Source};
+    let coef = coef.chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect();
+    let src = Source::new(starts, coef, powers, rational)?;
+    let (f, e) = py.detach(|| alias_fit(src, degree, spans, tol, blocks, by_arc))?;
+    Some((f.iter().map(|c| (*c).into()).collect(), e))
 }
 
 #[pymodule]
@@ -1732,6 +1759,7 @@ fn surfcore_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(curve_curve_closest, m)?)?;
     meshops_py::register(m)?;
     m.add_function(wrap_pyfunction!(curve_free_passes, m)?)?;
+    m.add_function(wrap_pyfunction!(curve_alias_fit, m)?)?;
     m.add_function(wrap_pyfunction!(iges_param_section, m)?)?;
     m.add_function(wrap_pyfunction!(dense_loops, m)?)?;
     m.add_function(wrap_pyfunction!(visible_meshes, m)?)?;

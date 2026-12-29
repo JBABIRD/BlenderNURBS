@@ -51,6 +51,8 @@ def steps():
         root.remember_selection(bpy.context.view_layer)
 
     def start(tool="align", *mode, **kw):
+        if tool == "align":                             # (both picked by hand; Auto Detect: dev/events_align_auto.py)
+            kw.setdefault("auto_detect", False)
         with bpy.context.temp_override(window=win, area=area, region=region):
             getattr(bpy.ops.surfcore, tool)(*(mode or ('INVOKE_DEFAULT',)), **kw)
 

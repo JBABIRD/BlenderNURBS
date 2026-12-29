@@ -153,8 +153,7 @@ _cache = {}                 # surface name: (what it was made from, its stretche
 
 def stretches(ob, S=None):
     """The edges of a surface with its trims: [(edge name, uv polyline of the loop)]; () without trims."""
-    from . import is_surface, sc, surface_tuple
-    from .curveedit import trim_edges
+    from . import is_surface, surface_tuple
     from .importing import TRIM_KEY
     if not is_surface(ob) or TRIM_KEY not in ob:
         return []
@@ -163,8 +162,19 @@ def stretches(ob, S=None):
     key = (hash(ob[TRIM_KEY]), hash(tuple(map(tuple, S[6]))), hash(tuple(S[2])), hash(tuple(S[3])))
     if _cache.get(ob.name, (None,))[0] == key:
         return _cache[ob.name][1]
+    out, old = split(S, loops_of(ob))
+    if len(_cache) > 64:
+        _cache.clear()
+    _cache[ob.name] = (key, out, [q for q in old if q[0] not in [e for e, _uv in out]])
+    return out
+
+
+def split(S, loops):
+    """(the loops cut at their corners: [(edge name, uv polyline)], the names from before for edges that end in a point)."""
+    from . import sc
+    from .curveedit import trim_edges
     out, old = [], []
-    for lp in loops_of(ob):
+    for lp in loops:
         uv, tips = _clean_at(sc, S, lp)
         if len(uv) < 3:
             continue
@@ -173,14 +183,9 @@ def stretches(ob, S=None):
             old += [(name_of(S, seg), seg) for seg in segs]
             segs = [[tips.get(seg[0], (0, seg[0]))[1], *seg[1:-1], tips.get(seg[-1], (seg[-1],))[0]]
                     for seg in trim_edges(sc, S, uv, also=lambda q: q in tips or _corner(S, q))]
-        for seg in segs:
-            P = np.array(sc.surface_eval(S, seg)[0])
-            if np.linalg.norm(np.diff(P, axis=0), axis=1).sum() > 0.0:
-                out.append((name_of(S, seg), seg))
-    if len(_cache) > 64:
-        _cache.clear()
-    _cache[ob.name] = (key, out, [q for q in old if q[0] not in [e for e, _uv in out]])
-    return out
+        out += segs
+    P, at = np.array(sc.surface_eval(S, [q for seg in out for q in seg])[0]).reshape(-1, 3), np.cumsum([0] + [len(seg) for seg in out])
+    return [(name_of(S, seg), seg) for seg, i, j in zip(out, at, at[1:]) if np.linalg.norm(np.diff(P[i:j], axis=0), axis=1).sum() > 0.0], old
 
 
 def edges_of(ob, S=None):

@@ -4,26 +4,31 @@
 
 The fit has fixed end points and uniform knots. Stages, each on 25 samples of the source:
  A  least squares with the end tangents of the source fixed (only their lengths free), then 10 passes of
-    "parameters to the closest points, least squares again";
+    "one Gauss-Newton step of the parameters toward the closest points, least squares again";
  B  10 passes of a pull: at the peak of every inner basis function (rounded to 0.01 span) the curve is compared with
     the closest source point and the CV moves by 0.5 / (basis value) times the difference;
  A and B run from three sets of start parameters: the source's own, its arc length, and an arc length weighted with
  the turning (only for a source that turns by a degree or more). The result with the smallest largest distance wins, measured
  from the closest points that two Newton steps find from the samples' even parameters (far_seen).
- When the last start's result is farther than the tolerance (0.1 mm), blocks of 500 passes with all inner CVs free
- follow from the best B result, each followed by a B, until the distance is within the tolerance or a block lowers it
- by less than 0.005 %."""
+ When the last start's result is farther than the tolerance (Construction Options > Curve Fit Distance, 0.01 mm; the true
+ largest distance, not that of the samples), blocks
+ of 500 such passes with all inner CVs free follow from the best B result, each followed by a B, until the distance is within the
+ tolerance, a block lowers it by less than 0.005 % or 500 blocks are done.
+Fits made before the rule of 2026-12-29 ("" instead of RULE) went to the closest points in every pass, had one pass less in a block
+and compared the samples' distance with the tolerance; their histories keep that."""
 import math
 
 import numpy as np
 
 SAMPLES = 25                    # measured up to 7 inner CVs; more CVs get 4 samples each (not measured)
 PASSES = 10
-BLOCK = 500
+BLOCK = 500                     # passes of a block (with the older rule its first least squares is one of them)
+RULE = "ALIAS2027"              # what new histories hold (key "fit_rule"); missing or "": the rule before 2026-12-29
 GAIN = 5e-5                     # a block must lower the largest distance by this fraction
 TURN = 0.1                      # weight of one degree of turning against the whole parameter range
 MIN_TURN = 1.0                  # degrees of turning from which the weighted start is tried
-NATIVE = True                   # use the Rust core's curve_free_passes when it is there: the same passes, 100 times faster
+WHOLE = True                    # the present rule's whole fit by the Rust core (curve_alias_fit) when it is there; None: here, in numpy
+NATIVE = True                   # for fits made here: the Rust core's curve_free_passes when it is there, the same passes, 100 times faster
 
 
 def _native():
@@ -35,6 +40,20 @@ def _native():
     except ImportError:
         return None
     return getattr(sc, "curve_free_passes", None)
+
+
+_done = {}                      # the core's last fits by all that they depend on
+
+
+def _whole():
+    """The Rust core's fit as a whole (present rule; the same results but for rounding), or None: this module's own, the reference."""
+    if WHOLE is not True:
+        return WHOLE or None
+    try:
+        from . import sc
+    except ImportError:
+        return None
+    return getattr(sc, "curve_alias_fit", None)
 
 
 class Basis:
@@ -88,6 +107,45 @@ class Basis:
         return R
 
 
+class _Pieces:
+    """A curve as polynomials per span (`starts`, C: span, power of (u - start), coordinate): value, first and half the second
+    derivative at once, for the many small evaluations of the present rule."""
+
+    def __init__(self, starts, C):
+        self.a, self.C = starts, C
+
+    def __call__(self, u):
+        if len(self.a) == 1:
+            x, C = (u - self.a[0])[:, None], self.C[0]
+            row = C.__getitem__
+        else:
+            s = np.maximum(self.a.searchsorted(u, side='right') - 1, 0)
+            x, C = (u - self.a[s])[:, None], self.C[s]
+            row = lambda p: C[:, p]                     # noqa: E731
+        c0 = row(-1)
+        c1 = c2 = 0.0
+        for p in range(self.C.shape[1] - 2, -1, -1):
+            c2 = c2 * x + c1
+            c1 = c1 * x + c0
+            c0 = c0 * x + row(p)
+        return c0, c1, c2
+
+    def nearest(self, q, u, steps, low=0.0, high=1.0):
+        """Newton steps from u toward the points closest to q, ended when nothing changes any more. Returns (u, points)."""
+        for _ in range(steps):
+            c0, c1, c2 = self(u)
+            r = c0 - q
+            h = (c1 * c1).sum(1)
+            e = h + 2.0 * (r * c2).sum(1)
+            e = np.where(e > 1e-9 * h, e, h + 1e-300)
+            v = np.minimum(np.maximum(u - np.minimum(np.maximum((r * c1).sum(1) / e, -0.2), 0.2), low), high)
+            still = np.abs(v - u).max() < 1e-15
+            u = v
+            if still:
+                break
+        return u, self(u)[0]
+
+
 class CurveSource:
     """A NURBS curve (degree, knots, points, weights) or a part of it as the fit's source, parameter 0 .. 1."""
 
@@ -112,6 +170,21 @@ class CurveSource:
             return c
         c1 = (h[1][:, :-1] - h[1][:, -1:] * c) / w
         return c1 if der == 1 else (h[2][:, :-1] - 2.0 * h[1][:, -1:] * c1 - h[2][:, -1:] * c) / w
+
+
+    def pieces(self):
+        """The source as _Pieces in the parameter 0 .. 1, or None (rational)."""
+        if self.w is not None or not self.f > 0.0:
+            return None
+        C = np.einsum('sip,ij->spj', self.B.C[0], self.P) * (self.f ** np.arange(self.B.C[0].shape[2]))[None, :, None]
+        return _Pieces((self.B.a - self.a) / self.f, C)
+
+    def table(self):
+        """(starts, coefficients: span, power, x y z w; rational) for the Rust core."""
+        w = np.ones(len(self.P)) if self.w is None else self.w
+        H = np.concatenate([self.P * w[:, None], np.zeros((len(self.P), 3 - self.P.shape[1])), w[:, None]], 1)
+        C = np.einsum('sip,ij->spj', self.B.C[0], H) * (self.f ** np.arange(self.B.C[0].shape[2]))[None, :, None]
+        return (self.B.a - self.a) / self.f, C, self.w is not None
 
 
 class PointSource:
@@ -165,19 +238,30 @@ class PointSource:
             return (P1 - P0) / h + ((3.0 * b * b - 1.0) * M1 - (3.0 * a * a - 1.0) * M0) * h / 6.0
         return a * M0 + b * M1
 
+    def pieces(self):
+        """The spline as _Pieces."""
+        h, P0, P1, M0, M1 = self.h[:, None], self.P[:-1], self.P[1:], self.M[:-1], self.M[1:]
+        return _Pieces(self.x[:-1], np.stack([P0, (P1 - P0) / h - (2.0 * M0 + M1) * h / 6.0, 0.5 * M0, (M1 - M0) / (6.0 * h)], 1))
+
+    def table(self):
+        """(starts, coefficients: span, power, x y z w; rational) for the Rust core."""
+        p = self.pieces()
+        return p.a, np.pad(p.C, ((0, 0), (0, 0), (0, 4 - p.C.shape[2]))), False
+
 
 def _unit(v):
     return v / max(float(np.linalg.norm(v)), 1e-300)
 
 
 class _Fitter:
-    def __init__(self, src, degree, spans, by_arc):
-        self.src, self.d, self.s = src, degree, spans
+    def __init__(self, src, degree, spans, by_arc, rule=RULE):
+        self.src, self.d, self.s, self.rule = src, degree, spans, rule
         self.k = [0.0] * (degree + 1) + [i / spans for i in range(1, spans)] + [1.0] * (degree + 1)
         self.B = Basis(degree, self.k)
         n = self.n = self.B.n
         self.T = np.linspace(0.0, 1.0, 2001)
         self.D = src(self.T)
+        self.DD = (self.D ** 2).sum(1)
         arc = np.r_[0.0, np.cumsum(np.linalg.norm(np.diff(self.D, axis=0), axis=1))]
         self.length = float(arc[-1])
         self.arc = arc / max(self.length, 1e-300)
@@ -200,6 +284,8 @@ class _Fitter:
             u[i - 1], u[n - 2 - i] = v, spans - v
         self.U = self.B(u / spans)
         self.pull = 0.5 / np.diag(self.U[:, 1:-1])
+        self.pieces = src.pieces() if rule and hasattr(src, "pieces") else None
+        self.last = None                        # the fit whose closest points were sought last, and those
 
     # ---- closest points
     def feet(self, F, p, passes):
@@ -214,13 +300,40 @@ class _Fitter:
             p = np.clip(p - np.clip(g / e, -0.2, 0.2), 0.0, 1.0)
         return p
 
+    def gauss(self, F, p):
+        """One Gauss-Newton step of the parameters p toward the closest points on F, as Alias in every pass."""
+        r = self.B(p) @ F - self.Q
+        a = self.B(p, 1) @ F
+        h = (a * a).sum(1)
+        return np.clip(p - (r * a).sum(1) / np.where(h > 0.0, h, 1e300), 0.0, 1.0)
+
     def closest(self, F):
+        if self.rule:
+            if self.last is None or self.last[0] is not F:
+                C = self.BG @ F
+                d = (self.Q ** 2).sum(1)[:, None] - 2.0 * self.Q @ C.T + (C ** 2).sum(1)
+                C = _Pieces(self.B.a, np.einsum('sip,ij->spj', self.B.C[0], F))
+                self.last = F, *C.nearest(self.Q, self.G[d.argmin(1)], 6)
+            return self.last[1]
         C = self.BG @ F
         d = ((self.Q[:, None] - C[None]) ** 2).sum(-1)
         return self.feet(F, self.G[d.argmin(1)], 6)
 
     def far(self, F):
+        if self.rule:
+            self.closest(F)
+            return float(np.sqrt(((self.last[2] - self.Q) ** 2).sum(1).max()))
         return float(np.linalg.norm(self.B(self.closest(F)) @ F - self.Q, axis=1).max())
+
+    def far_true(self, F):
+        """The largest distance of the fit from the source, also between the samples."""
+        u = np.linspace(0.0, 1.0, 201)
+        for _ in range(3):
+            c = self.B(u) @ F
+            d = np.linalg.norm(self.on_source(c) - c, axis=1)
+            i = int(d.argmax())
+            u = np.linspace(u[max(i - 1, 0)], u[min(i + 1, len(u) - 1)], 21)
+        return float(d.max())
 
     def far_seen(self, F):
         """The largest distance as Alias takes it to choose between the starts (2026-12-17): the closest points are looked for by two
@@ -229,6 +342,8 @@ class _Fitter:
 
     def on_source(self, c):
         """The source points closest to the points c."""
+        if self.pieces is not None:
+            return self.pieces.nearest(c, self.T[(self.DD - 2.0 * c @ self.D.T).argmin(1)], 6)[1]
         t = self.T[((self.D[None] - c[:, None]) ** 2).sum(-1).argmin(1)]
         for _ in range(6):
             r = self.src(t) - c
@@ -276,7 +391,7 @@ class _Fitter:
     def stage_a(self, p):
         F = self.solve_tangent(p)
         for _ in range(PASSES):
-            p = self.feet(F, p, 6)
+            p = self.gauss(F, p) if self.rule else self.feet(F, p, 6)
             F = self.solve_tangent(p)
         return F
 
@@ -289,29 +404,36 @@ class _Fitter:
 
     def block(self, F):
         p = self.closest(F)
-        dim, native = self.Q.shape[1], _native()
+        dim, native, passes = self.Q.shape[1], _native(), BLOCK + bool(self.rule)         # (least squares)
         if native is not None and dim <= 3:
             Q = np.pad(self.Q, ((0, 0), (0, 3 - dim)))
-            X = native(self.d, self.n, self.B.a.tolist(), self.B.C[0].ravel().tolist(), Q.tolist(), p.tolist(), BLOCK, 2)
+            args = self.d, self.n, self.B.a.tolist(), self.B.C[0].ravel().tolist(), Q.tolist(), p.tolist(), passes
+            X = native(*args, 1, True) if self.rule else native(*args, 2)
             if X is not None:                   # None: a singular system, solved below by lstsq
                 return np.array(X)[:, :dim]
         if self.s == 1:
-            return self._block_one_span(p)
+            return self._block_one_span(p, passes)
         F = self.solve_free(p)
-        for _ in range(BLOCK - 1):
-            p = self.feet(F, p, 2)
+        for _ in range(passes - 1):
+            p = self.gauss(F, p) if self.rule else self.feet(F, p, 2)
             F = self.solve_free(p)
         return F
 
-    def _block_one_span(self, p):
+    def _block_one_span(self, p, passes):
         """block for one span: the same passes on the polynomial's coefficients (several times faster)."""
         Q, C, d = self.Q, self.B.C[0][0], self.d               # C: basis function, power
         pw, dot = np.arange(1.0, d + 1), np.einsum
         Cin, e0, e1 = C[1:-1].T, np.outer(C[0], Q[0]), np.outer(C[-1], Q[-1])
         ends = e0 + e1
         x = None
-        for i in range(BLOCK):
-            if i:
+        for i in range(passes):
+            if i and self.rule:
+                V = np.vander(p, d + 1, increasing=True)
+                r = V @ c - Q
+                a = V[:, :d] @ c1
+                h = dot('ij,ij->i', a, a)
+                p = np.clip(p - dot('ij,ij->i', r, a) / np.where(h > 0.0, h, 1e300), 0.0, 1.0)
+            elif i:
                 for _ in range(2):
                     V = np.vander(p, d + 1, increasing=True)
                     r = V @ c - Q
@@ -372,10 +494,12 @@ class _Fitter:
             x = e if one else self.far_seen(F)
             if pulled is None or x < seen:
                 pulled, seen = (F, e), x
+        if self.rule and e <= tol:              # (bracketed by two recordings: 0.1000008 mm ended here, 0.1000037 went on)
+            e = self.far_true(F) / (1.0 + 2e-5)
         if e <= tol or blocks <= 0:             # e: the last start's result after B, as Alias (not the best one)
             return best
         F, d = pulled
-        if one:                                 # slow along the tangents: up to 216 blocks seen in Alias
+        if one and not self.rule:               # slow along the tangents: up to 216 blocks seen in Alias
             blocks *= 2
         for _ in range(blocks if self.n <= 9 else min(blocks, 5)):              # many CVs: bounded time
             X = self.block(F)
@@ -396,12 +520,25 @@ class _Fitter:
         return (F, d) if d < best[1] else best
 
 
-def fit(src, degree, spans, tol, blocks=200, by_arc=False):
+def fit(src, degree, spans, tol, blocks=500, by_arc=False, rule=RULE):
     """Alias' fit of a source (CurveSource / PointSource) with one curve of the given degree and uniform spans.
-    tol: Alias' 0.1 mm in the source's units; blocks: how many blocks of 500 free passes at most; by_arc: samples at
-    equal arc lengths (Project) instead of equal parameters (Fit Curve). Returns (curve with knots 0 .. 1, largest
+    tol: Alias' Curve Fit Distance in the source's units; blocks: how many blocks of 500 free passes at most (Alias: 500);
+    by_arc: samples at equal arc lengths (Project) instead of equal parameters (Fit Curve); rule: "" for histories without it. Returns (curve with knots 0 .. 1, largest
     distance of the samples)."""
-    f = _Fitter(src, int(degree), int(spans), by_arc)
+    whole = _whole() if rule and hasattr(src, "table") else None
+    if whole is not None:
+        a, C, rational = src.table()
+        key = (a.tobytes(), C.tobytes(), rational, int(degree), int(spans), float(tol), int(blocks), bool(by_arc))
+        r = _done.pop(key) if key in _done else whole(a.tolist(), C.ravel().tolist(), C.shape[1], *key[2:])
+        _done[key] = r                                       # (the same fit is often asked for again: leaving Edit Mode, the options window)
+        while len(_done) > 32:
+            del _done[next(iter(_done))]
+        if r is not None:
+            n = src.P.shape[1]
+            k = [0.0] * (int(degree) + 1) + [i / int(spans) for i in range(1, int(spans))] + [1.0] * (int(degree) + 1)
+            return (int(degree), k, [tuple(q[:n]) for q in r[0]], None), r[1]
+    f = _Fitter(src, int(degree), int(spans), by_arc, rule)
+    blocks = blocks if rule else min(blocks, 200)
     if f.length <= 0.0:
         raise ValueError("the curve to fit has no length")
     if f.n < 3:

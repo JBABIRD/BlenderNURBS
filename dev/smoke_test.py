@@ -11953,6 +11953,210 @@ def t_cad_more_import():
             bpy.data.collections.remove(c)
 
 
+def t_align_auto_detect():
+    """Align's Auto Detect (Surfcore's own, user request 2026-12-29): the masters found beside an edge and their order. Lengths in mm."""
+    import importlib
+    from mathutils import Matrix
+    aa = importlib.import_module(M + ".autoalign")
+    ce_ = importlib.import_module(M + ".curveedit")
+    kn = [0.0] * 4 + [1.0] * 4
+    made = []
+
+    def plate(name, x, y, z=lambda x, y: 0.0, at=None):
+        pts = [(x[0] + (x[1] - x[0]) * i / 3.0, y[0] + (y[1] - y[0]) * j / 3.0) for i in range(4) for j in range(4)]
+        S = (3, 3, kn, kn, 4, 4, [(a * k, b * k, z(a, b) * k) for a, b in pts], None)
+        ob = root.create_cage("SMOKE_ad_" + name, S, [ctx.collection])
+        if at is not None:                              # the same place, on an object that is moved, turned and scaled
+            W = root.surface_tuple(ob, True)[6]
+            ob.matrix_world = at
+            ctx.view_layer.update()
+            root.set_cage_points(ob, root.to_local(ob, W))
+        root.rebuild_display(ob)
+        made.append(ob)
+        return ob
+
+    def line(name, pts):
+        c = ce_.new_curve(ctx, "SMOKE_ad_" + name, (3, kn, [tuple(q * k for q in p) for p in pts], None))
+        made.append(c)
+        return c
+
+    def look(ob, edge=None, click=None, vector="VIEW", project=False, limit=30.0):
+        ctx.view_layer.update()
+        me = aa.line_of(ob, edge, None if click is None else tuple(q * k for q in click))
+        hint = {"project": project, "vector": vector, "view": (0.0, 0.0, -1.0), "picked": None}
+        got, info = aa.find(ctx, me, hint, limit)
+        return got, [(c["kind"], c["name"].replace("SMOKE_ad_", ""), c["edge"][:2] if c["edge"][:1] != "T" else "T") for c in got], info
+
+    def clear():
+        while made:
+            o = made.pop()
+            for c in list(o.children):
+                bpy.data.objects.remove(c)
+            bpy.data.objects.remove(o)
+        ctx.view_layer.update()
+
+    for o in [o for o in ctx.scene.objects if not o.hide_viewport and o.name not in before]:
+        o.location.x += 1e5 * k                         # (what earlier checks left is out of reach)
+    a = plate("a", (0, 100), (0, 200))
+    b = plate("b", (103, 200), (0, 200), at=Matrix.Translation((40 * k, -30 * k, 7 * k)) @ Matrix.Rotation(0.7, 4, 'Z') @ Matrix.Diagonal((2.0, 2.0, 2.0, 1.0)))
+    plate("far", (400, 500), (0, 200))
+    got, names, info = look(a, "U1")
+    check("Auto Detect: a gap of 3 mm between two panels: the neighbour's edge along it comes first (its object is moved, turned and scaled), 3 mm away",
+          names[:1] == [("EDGE", "b", "U0")] and abs(got[0]["gap"] / k - 3.0) < 1e-3 and not got[0]["touch"], str(names))
+    check("Auto Detect: a panel farther away than half the edge's length is no master", not any(n[1] == "far" for n in names), str(names))
+    got, names, _i = look(a, "U0")
+    check("Auto Detect: nothing near the edge: nothing is proposed", got == [], str(names))
+    # a T: the neighbour's edge runs on past the slave's
+    clear()
+    s = plate("s", (0, 100), (40, 90))
+    plate("wide", (102, 200), (-100, 250))
+    got, names, _i = look(s, "U1")
+    check("Auto Detect: a T, the neighbour's edge is much longer: it is the first, all of the slave's edge is beside it", names[:1] == [("EDGE", "wide", "U0")] and got[0]["cover"] == 1.0, str(names))
+    # a trim edge nearer than the natural one
+    clear()
+    s = plate("s", (0, 100), (0, 100))
+    m = plate("cut", (90, 300), (0, 100), z=lambda x, y: 8.0)
+    m["sc_trim"] = json.dumps({"loops": [[[0.07, 0], [1, 0], [1, 1], [0.07, 1]]]})        # (its natural edge at x 90 is cut away, up to x 104.7)
+    root.rebuild_display(m)
+    got, names, _i = look(s, "U1")
+    check("Auto Detect: a trimmed neighbour: its trim edge, not the natural edge that is cut away", names[:1] == [("EDGE", "cut", "T")] and ("EDGE", "cut", "U0") not in names, str(names))
+    # a curve beside the edge; with an edge as near as it the edge goes first
+    clear()
+    s = plate("s", (0, 100), (0, 100))
+    line("c", [(104, 0, 0), (104, 33, 0), (104, 66, 0), (104, 100, 0)])
+    got, names, _i = look(s, "U1")
+    check("Auto Detect: a curve beside the edge", names[:1] == [("CURVE", "c", "")] and abs(got[0]["gap"] / k - 4.0) < 1e-3, str(names))
+    plate("b", (104, 200), (0, 100))
+    _g, names, _i = look(s, "U1")
+    check("Auto Detect: a curve on an edge, both as near: the edge first, the curve next (Tab)", names[:2] == [("EDGE", "b", "U0"), ("CURVE", "c", "")], str(names))
+    # a surface below: projected
+    clear()
+    s = plate("s", (0, 100), (0, 100), z=lambda x, y: 10.0)
+    plate("floor", (-300, 500), (-300, 500), z=lambda x, y: 1e-4 * x * x)
+    got, names, _i = look(s, "U1", vector="Y")
+    check("Auto Detect: only a surface below: the edge is projected onto it; the stored Vector Y leads past it, another direction is taken",
+          names == [("SURFACE", "floor", "")] and got[0]["vector"] in ("NORMAL", "VIEW", "Z"), str((names, [c.get("vector") for c in got])))
+    got, names, _i = look(s, "U1", vector="Z")
+    check("Auto Detect: the stored Vector Z leads there: it is taken", names == [("SURFACE", "floor", "")] and got[0]["vector"] == "Z", str([c.get("vector") for c in got]))
+    # two layers
+    clear()
+    s = plate("s", (0, 100), (0, 100))
+    plate("A", (102, 200), (0, 100))
+    plate("B", (102, 200), (0, 100), z=lambda x, y: -3.0)
+    plate("A2", (102, 200), (0, 100))
+    runs = [look(s, "U1")[1] for _ in range(3)]
+    check("Auto Detect: two layers and a copy on top: always the same order, the nearer layer first, Tab reaches each",
+          runs[0] == runs[1] == runs[2] and [n[1] for n in runs[0][:3]] == ["A", "A2", "B"], str(runs[0]))
+    # two neighbours, one beside each half: the one where the click was
+    clear()
+    s = plate("s", (0, 100), (0, 100))
+    plate("low", (102, 200), (0, 50))
+    plate("high", (102, 200), (50, 100))
+    _g, one, _i = look(s, "U1", click=(100, 5, 0))
+    _g, two, _i = look(s, "U1", click=(100, 95, 0))
+    check("Auto Detect: two masters beside one half of the edge each: the one at the click, the other next",
+          [n[1] for n in one[:2]] == ["low", "high"] and [n[1] for n in two[:2]] == ["high", "low"], str((one, two)))
+    # circles in the history
+    clear()
+    s = plate("s", (0, 100), (0, 100))
+    m = plate("m", (103, 200), (0, 100))
+    pick([m, s])
+    ctx.view_layer.objects.active = s
+    bpy.ops.surfcore.align('EXEC_DEFAULT', continuity="G0")
+    _g, names, _i = look(s, "U1")
+    _g, back, _i = look(m, "U0")
+    check("Auto Detect: a neighbour that is itself aligned to this surface is no master (no circle); the other way round it is",
+          "sc_align" in m and names == [] and back[:1] == [("EDGE", "s", "U1")], str((names, back)))
+    # hidden, templated; a curve on the surface itself
+    clear()
+    s = plate("s", (0, 100), (0, 100))
+    root.hide_object(plate("hid", (101, 200), (0, 100)), True)
+    plate("tem", (101, 200), (0, 100))["sc_template"] = True
+    plate("b", (103, 200), (0, 100))
+    _g, names, _i = look(s, "U1")
+    check("Auto Detect: hidden and templated surfaces are no masters", {n[1] for n in names} == {"b"}, str(names))
+    # a curve to change: its end
+    clear()
+    c = line("c", [(0, 50, 5), (-30, 55, 5), (-60, 60, 20), (-90, 60, 30)])
+    plate("b", (2, 100), (0, 100), z=lambda x, y: 5.0)
+    _g, names, _i = look(c, None, (0, 50, 5))
+    _g, none, _i = look(c, None, (-90, 60, 30))
+    check("Auto Detect: a curve clicked near its end: the edge beside that end; its other end has none", names[:1] == [("EDGE", "b", "U0")] and none == [], str((names, none)))
+    # Query Edit of a curve met inside the master
+    clear()
+    c = line("c", [(-10, 33, 5), (-40, 35, 5), (-70, 40, 20), (-100, 40, 30)])
+    m = line("m", [(0, 0, 0), (3, 30, 0), (-2, 70, 5), (0, 100, 10)])
+    pick([c, m])
+    ctx.view_layer.objects.active = m
+    bpy.ops.surfcore.align('EXEC_DEFAULT', continuity="G1")
+    was = np.array(ce_.world(c)[2])
+    hist_ = importlib.import_module(M + ".history")
+    opened = hist_.reopen(ctx, c)
+    check("Query Edit opens a curve that Align joined to the inside of its master (Attach Point 0.33: refused before, the option is rounded)",
+          opened and 0.05 < json.loads(c["sc_build"])["attach"] < 0.95 and np.abs(np.array(ce_.world(c)[2]) - was).max() < 1e-6 * k, str(hist_._last))
+    # a surface that nearly closes: its own other edge only when there is nothing else
+    clear()
+    ring = [(50 * math.cos(x), 50 * math.sin(x)) for x in np.linspace(0.05, 2 * math.pi - 0.05, 12)]
+    S = (3, 3, [0.0] * 4 + [i / 9.0 for i in range(1, 9)] + [1.0] * 4, kn, 12, 4, [(x * k, y * k, 40.0 * j * k) for x, y in ring for j in range(4)], None)
+    r = root.create_cage("SMOKE_ad_ring", S, [ctx.collection])
+    root.rebuild_display(r)
+    made.append(r)
+    got, names, _i = look(r, "U0")
+    check("Auto Detect: a nearly closed surface alone: its own opposite edge", names == [("EDGE", "ring", "U1")] and got[0].get("own"), str(names))
+    pick([r])
+    ctx.view_layer.objects.active = r
+    was = bpy.ops.surfcore.align('EXEC_DEFAULT', continuity="G0", sc_auto=json.dumps({"kind": "EDGE", "se": "U0", "me": "U1", "own": True}))
+    P = np.array(root.surface_tuple(r, True)[6]).reshape(12, 4, 3) / k
+    check("Align a surface's edge to its own opposite edge: closed, without history", was == {'FINISHED'} and np.abs(P[0] - P[-1]).max() < 1e-6 and "sc_align" not in r, str(was))
+    # a curve on the neighbour
+    s = plate("s", (0, 100), (200, 300))
+    h = plate("host", (120, 300), (150, 350))
+    se_ = importlib.import_module(M + ".surfedit")
+    uv = [(0.05, 0.25 + 0.5 * i / 20.0) for i in range(21)]
+    c = se_._make_cos(ctx, "SMOKE_ad_cos", sc.surface_eval(root.surface_tuple(h, True), uv)[0], uv, h)
+    got, names, _i = look(s, "U1")
+    pick([s, c])
+    ctx.view_layer.objects.active = c
+    was = bpy.ops.surfcore.align('EXEC_DEFAULT', continuity="G1", sc_auto=json.dumps({"kind": "COS", "se": "U1"}))
+    E = np.array(root.surface_tuple(s, True)[6]).reshape(4, 4, 3)[-1] / k
+    check("Auto Detect: a curve on the neighbouring surface is a master, G1 with that surface", ("COS", c.name.replace("SMOKE_ad_", ""), "") in names and was == {'FINISHED'}
+          and np.abs(E[:, 0] - 129).max() < 1e-3 and json.loads(s["sc_align"])["mode"] == "COS", str((names, E.round(2).tolist())))
+    bpy.data.objects.remove(c)
+    # the time limit
+    got, _n, info = look(r, "U0", limit=0.0)
+    check("Auto Detect: the time limit ends the search", info["cut"], str(info))
+    # the click says the edge
+    clear()
+    s = plate("s", (0, 100), (0, 100))
+    m = plate("m", (104, 200), (0, 100))
+    was = np.array(root.surface_tuple(s, True)[6]) / k
+    pick([s, m])
+    ctx.view_layer.objects.active = m
+    r = bpy.ops.surfcore.align('EXEC_DEFAULT', continuity="G0", sc_auto=json.dumps({"se": "V1"}))
+    now = np.array(root.surface_tuple(s, True)[6]) / k
+    E = now.reshape(4, 4, 3)[:, 3]
+    check("Align with a click on the slave: the clicked edge V1 is changed, although U1 is nearer to the master", r == {'FINISHED'} and json.loads(s["sc_align"])["slave_edge"] == "V1"
+          and np.abs(E[:, 0] - 104).max() < 1e-3 and np.abs((now - was).reshape(4, 4, 3)[:, :2]).max() < 1e-6, str(E.round(2).tolist()))
+    # a curve as the master of a surface, with history
+    clear()
+    s = plate("s", (0, 100), (0, 100))
+    c = line("c", [(104, 0, 0), (110, 33, 0), (110, 66, 5), (104, 100, 0)])
+    pick([s, c])
+    ctx.view_layer.objects.active = c
+    r = bpy.ops.surfcore.align('EXEC_DEFAULT', continuity="G1", sc_auto=json.dumps({"kind": "CURVE", "se": "U1"}))
+    off = lambda: max(np.linalg.norm(np.array(sc.curve_closest(ce_.world(c), tuple(p))[1]) - p) for p in root._edge_points(root.surface_tuple(s, True), "U1", 21)) / k
+    d0 = off()
+    P = [(x, y, z + 6 * k) for x, y, z in ce_.world(c)[2]]
+    ce_.replace_curve(c, (3, kn, P, None))
+    ctx.view_layer.update()
+    d1 = off()
+    c.location.z -= 9 * k
+    ctx.view_layer.update()
+    check("Align a surface's edge to a free curve (G0 whatever is set): on the curve within 0.02 mm, again after a tool changed the curve and after it was moved",
+          r == {'FINISHED'} and json.loads(s["sc_align"])["mode"] == "CURVE" and max(d0, d1, off()) < 0.02, f"{r} {d0:.4f} {d1:.4f} {off():.4f}")
+    clear()
+
+
 def t_align_options():
     """Align's options as Alias 2027.1 (alias_check/ALIGN_OPTIONS_2027.md): the aligned CVs; history and Query Edit start from the slave as
     it was before."""
@@ -50367,7 +50571,7 @@ def t_fit_curve_old_history():
         info = [r, names]
         if ok:
             F = F[0]
-            want = np.array(ce.world(F)[2]) / k
+            want = np.array(ce.fit_from_curves([A], 3, 1, rule="")[0][2]) / k          # (its fitter is the one of then)
             spec = json.loads(F["sc_build"])
             old = {"tool": "FIT", "curves": spec["curves"], "surfaces": [], "degree": 3, "spans": 1, "iterations": 20}
             F["sc_build"] = json.dumps(old)
@@ -50389,29 +50593,41 @@ def t_fit_curve_old_history():
 
 
 def t_curve_passes_native():
-    """The fitter's loop in the Rust core (surfcore/src/curve_passes.rs) gives the same CVs as the numpy fallback: one span
-    (a recorded Fit Curve source that needs blocks of 500 passes) and three spans."""
+    """The fitter in the Rust core (surfcore/src/curve_passes.rs: the passes; curve_alias_fit.rs: the present rule's whole fit) gives the same
+    CVs as the numpy one: one span (a recorded Fit Curve source that needs blocks of 500 passes), three spans, a rational source, points."""
     cf = sys.modules[M + ".curvefit"]
-    old = cf.NATIVE
+    old, whole = cf.NATIVE, cf.WHOLE
     one = (3, [0, 0, 0, 0, 1, 2, 3, 3, 3, 3], [(0, 0.585, 0), (91.429, 32.289, 3), (187.609, 52.238, -8), (253.534, 56.219, 0),
                                                (313.49, 40.016, 5), (447.474, -0.585, 0)], None)
     three = (7, [0] * 8 + [1] * 8, [(i * 300 / 7, h, i) for i, h in enumerate((0, 3, 8, 2, -4, 5, 9, 0))], None)
+    bent = one[:3] + ([1, 1, 2.5, 0.6, 1, 1],)
+    t = np.linspace(0, 1, 400)
+    pts = np.stack([300 * t, 20 * np.sin(5 * t), 8 * t * t], 1)
     try:
-        info, ok = [], callable(getattr(sys.modules[M].sc, "curve_free_passes", None))
-        for crv, spans, arc, blocks in ((one, 1, False, 12), (three, 3, True, 2)):
+        info, ok = [], all(callable(getattr(sys.modules[M].sc, n, None)) for n in ("curve_free_passes", "curve_alias_fit"))
+        for src, degree, spans, arc, blocks in ((cf.CurveSource(one), 3, 1, False, 12), (cf.CurveSource(three), 3, 3, True, 2), (cf.CurveSource(three, (0.2, 0.9)), 5, 2, False, 4),
+                                                (cf.CurveSource(bent), 4, 1, False, 3), (cf.PointSource(pts), 3, 2, True, 3), (cf.PointSource(pts[:, :2]), 2, 1, False, 3)):
+            F = []
+            for n in (True, None):
+                cf.WHOLE = n
+                F.append(cf.fit(src, degree, spans, 0.01, blocks=blocks, by_arc=arc))
+            info.append((float(np.abs(np.array(F[0][0][2]) - np.array(F[1][0][2])).max()), abs(F[0][1] - F[1][1])))
+            ok = ok and max(info[-1]) < 1e-7 and F[0][0][:2] == F[1][0][:2]
+        cf.WHOLE = None
+        for crv, spans, arc, blocks, rule in ((one, 1, False, 12, cf.RULE), (three, 3, True, 2, cf.RULE), (one, 1, False, 12, ""), (three, 3, True, 2, "")):
             F = []
             for n in (True, None):
                 cf.NATIVE = n
-                F.append(np.array(cf.fit(cf.CurveSource(crv), 3, spans, 0.1, blocks=blocks, by_arc=arc)[0][2]))
-            f = cf._Fitter(cf.CurveSource(crv), 3, spans, arc)      # one block alone: always runs, whatever fit needed
+                F.append(np.array(cf.fit(cf.CurveSource(crv), 3, spans, 0.1, blocks=blocks, by_arc=arc, rule=rule)[0][2]))
+            f = cf._Fitter(cf.CurveSource(crv), 3, spans, arc, rule)      # one block alone: always runs, whatever fit needed
             cf.NATIVE = True
             G = f.block(f.solve_free(f.t))
             cf.NATIVE = None
             info.append((float(np.abs(F[0] - F[1]).max()), float(np.abs(G - f.block(f.solve_free(f.t))).max())))
             ok = ok and max(info[-1]) < 1e-7
     finally:
-        cf.NATIVE = old
-    check("Fit Curve: the core's passes equal the numpy ones (one and three spans)", ok, info)
+        cf.NATIVE, cf.WHOLE = old, whole
+    check("Fit Curve: the core's fit equals the numpy one (whole fits; the passes alone, both rules)", ok, info)
 
 
 def t_fit_curve_alias_rule():
@@ -50447,6 +50663,123 @@ def t_fit_curve_alias_rule():
                 bpy.data.objects.remove(o, do_unlink=True)
 
 
+def at_fit_distance(mm):
+    """A check whose results were recorded in Alias with another Curve Fit Distance (Construction Options; the scene's position tolerance)."""
+    import functools
+
+    def wrap(f):
+        @functools.wraps(f)
+        def run():
+            sc_ = bpy.context.scene
+            old, sc_.surfcore_tol_position = sc_.surfcore_tol_position, mm * k
+            try:
+                return f()
+            finally:
+                sc_.surfcore_tol_position = old
+        return run
+    return wrap
+
+
+def t_fit_curve_fit_distance():
+    """Fit Curve and Project's Curve Fit end at Alias' Construction Options > Curve Fit Distance, here the scene's position tolerance (0.01 mm;
+    alias_check/fit_curve_gentle2_2027.json source 14, fit_curve_blind_2027.json case 27; 20.4 and 10 mm off with the fixed 0.1 mm before). A
+    history keeps the distance it was made with when the tolerance is changed afterwards."""
+    made, names, info, ok = [], [], [], True
+    sc_ = bpy.context.scene
+    old = sc_.surfcore_tol_position
+    try:
+        A = mk("fit_gentle", [(0, 0.014, 0), (53.038, 0.896, 0), (127.381, 0.576, 0), (255.156, 1.42, 0), (349.276, 0.579, 0), (364.955, 0.134, 0)])
+        pts = [(100 * i / 7 * k, (6900 + 200 * j) * k, z * k) for i, z in enumerate([0.0, 3.77, -0.68, 5.1, -0.26, -1.48, 5.19, 0.0]) for j in range(2)]
+        srf = sys.modules[M].create_cage("fd_strip", (7, 1, [0.0] * 8 + [1.0] * 8, [0.0, 0.0, 1.0, 1.0], 8, 2, pts, None), [bpy.context.collection])
+        sys.modules[M].rebuild_display(srf)
+        line = mk("fd_line", [(100 * i / 3, 7000, 50) for i in range(4)])
+        made += [A, srf, line]
+        gentle = np.array([(0, 0.014), (33.5782792, 0.8858561), (325.0345784, 1.7026253), (364.955, 0.134)])
+        strip = np.array([[0.0, 0.0], [12.215353, 3.2700112], [78.5369458, -0.820675], [90.0867531, 3.2149771], [100.0, 0.0]])
+        for src, op, kw, want, ax in (([A], bpy.ops.surfcore.curve_fit, {}, gentle, [0, 1]),
+                                      ([line, srf], bpy.ops.surfcore.project, dict(direction="Z", create="CURVES", curve_method="FIT", degree=3, spans=2),
+                                       strip, [0, 2])):
+            far = []
+            for mm in (0.01, 0.1):
+                sc_.surfcore_tol_position = mm * k
+                seen = {o.name for o in bpy.data.objects}
+                pick(src)
+                op('EXEC_DEFAULT', **kw)
+                new = [o for o in bpy.data.objects if o.name not in seen]
+                made += new
+                F = [o for o in new if "sc_curve" in o][0]
+                off = lambda F: float(np.abs(np.array(ce.world(F)[2])[:, ax] / k - want).max())
+                far.append((round(off(F), 4), json.loads(F["sc_build"]).get("fit_tol")))
+                if mm == 0.01:
+                    first = F
+            src[0].location.z += 7 * k                          # (rebuilds both, now with 0.1 mm in the scene)
+            ctx.view_layer.update()
+            far.append(round(float(np.abs((np.array(ce.world(first)[2])[:, ax] / k - want)[:, 0]).max()), 4))
+            info.append(far)
+            ok = ok and far[0][0] < 0.006 and far[0][1] == 0.01 and far[1][0] > 5.0 and far[1][1] == 0.1 and far[2] < 0.006
+        names = [o.name for o in made]
+        check("Fit Curve / Project Curve Fit end at the position tolerance (Alias' Curve Fit Distance), histories keep theirs", ok, info)
+    finally:
+        sc_.surfcore_tol_position = old
+        for n in names or [o.name for o in made]:
+            o = bpy.data.objects.get(n)
+            if o is not None:
+                for ch in list(o.children):
+                    bpy.data.objects.remove(ch, do_unlink=True)
+                bpy.data.objects.remove(o, do_unlink=True)
+
+
+@at_fit_distance(0.1)
+def t_fit_curve_gauss_newton():
+    """Fit Curve and Project's Curve Fit with Alias' one Gauss-Newton step per pass (alias_check/FIT_CURVE_2027.md, 2026-12-29):
+    recorded source 11 is 0.41 mm off with the older rule, a strip whose first fit goes 0.1000037 mm from it 0.21 mm. A history
+    without the key "fit_rule" (saved before) keeps the older CVs on a rebuild and in Query Edit."""
+    hi = sys.modules[M + ".history"]
+    made, names = [], []
+    was = [(0, 35.292, 0), (85.582, -15.408, 0), (171.931, -34.786, 0), (207.834, -35.874, 0), (266.894, -31.699, 0), (378.658, -35.292, 0)]
+    want = np.array([(0, 35.292, 0), (175.34317, -65.407122, 0), (182.289436, -24.173862, 0), (378.658, -35.292, 0)])
+    try:
+        A = mk("fit_gn", was)
+        pts = [(100 * i / 7 * k, (5900 + 200 * j) * k, (0.9508300781249999 if i == 2 else 0.0) * k) for i in range(8) for j in range(2)]
+        srf = sys.modules[M].create_cage("gn_strip", (7, 1, [0.0] * 8 + [1.0] * 8, [0.0, 0.0, 1.0, 1.0], 8, 2, pts, None), [bpy.context.collection])
+        sys.modules[M].rebuild_display(srf)
+        line = mk("gn_line", [(100 * i / 3, 6000, 50) for i in range(4)])
+        made += [A, srf, line]
+        strip = np.array([(0, 0), (33.498779764, 0.69190658), (66.458477998, -0.215952923), (100, 0)])
+        info, ok = [], True
+        for src, op, kw, W, ax, idn in (([A], bpy.ops.surfcore.curve_fit, {}, want, [0, 1, 2], "surfcore.curve_fit"),
+                                        ([line, srf], bpy.ops.surfcore.project, dict(direction="Z", create="CURVES", curve_method="FIT", degree=3, spans=1),
+                                         strip, [0, 2], "surfcore.project")):
+            seen = {o.name for o in bpy.data.objects}
+            pick(src)
+            op('EXEC_DEFAULT', **kw)
+            new = [o for o in bpy.data.objects if o.name not in seen]
+            made += new
+            F = [o for o in new if "sc_curve" in o][0]
+            cvs = lambda: np.array(ce.world(F)[2])[:, ax] / k
+            err, spec = float(np.abs(cvs() - W).max()), json.loads(F["sc_build"])
+            kept = spec.pop("fit_rule", None)
+            rec = json.loads(F[hi.TOOL_KEY])                    # as an older version wrote both
+            rec["options"].pop("fit_rule", None)
+            F["sc_build"], F[hi.TOOL_KEY] = json.dumps(spec), json.dumps(rec)
+            src[0].location.z += 7 * k
+            ctx.view_layer.update()
+            far = float(np.abs((cvs() - W)[:, 0]).max())
+            opts = [x[1].get("fit_rule") for x in hi.candidates(F) if x[0] == idn]
+            info.append((idn, round(err, 5), kept, round(far, 4), opts))
+            ok = ok and err < 0.004 and kept == "ALIAS2027" and 0.1 < far < 0.5 and opts and set(opts) == {""}
+        names = [o.name for o in made]
+        check("Fit Curve / Project Curve Fit: Alias' passes (0.004 mm), an older history keeps its CVs", ok, info)
+    finally:
+        for n in names or [o.name for o in made]:
+            o = bpy.data.objects.get(n)
+            if o is not None:
+                for ch in list(o.children):
+                    bpy.data.objects.remove(ch, do_unlink=True)
+                bpy.data.objects.remove(o, do_unlink=True)
+
+
+@at_fit_distance(0.1)
 def t_project_curve_fit_tool():
     """Project with Create Curves, Curve Fit, run as the tool: a straight curve along -z onto a strip
     z = 1 mm x Bernstein(7, 2) gives Alias 2027.1's CVs (alias_check/project_curve_fit_2027.json)."""
@@ -50482,6 +50815,7 @@ def t_project_curve_fit_tool():
                 bpy.data.objects.remove(o, do_unlink=True)
 
 
+@at_fit_distance(0.1)
 def t_project_fit_degree_two():
     """Project > Curve Fit, degree 2, as Alias 2027.1 (alias_check/project_curve_fit_2027.json): a straight line onto
     a strip of degree 7 (its curve on surface is a line: samples at equal steps in x), one free CV."""
@@ -50513,6 +50847,7 @@ def t_project_fit_degree_two():
                 bpy.data.objects.remove(o, do_unlink=True)
 
 
+@at_fit_distance(0.1)
 def t_project_curve_fit_rule():
     """Project > Create Curves > Curve Fit's fitter (curveedit.project_curve_fit) as Alias 2027.1
     (alias_check/project_curve_fit_2027.json): a projected curve x 0 .. 100, z = 1 mm x Bernstein(7, 2): degree 3 with
@@ -50860,8 +51195,14 @@ def t_fit_curve_manipulators():
         mo = lambda: mm_._state["model"]
 
         def far(crv, r):
-            """The largest distance of the target's part r from the curve (mm), at 20001 points."""
-            return max(float(np.linalg.norm(np.array(sc.curve_closest(crv, tuple(map(float, p)))[1]) - p)) for p in map(at, np.linspace(*r, 20001))) / k
+            """The largest distance of the target's part r from the curve (mm), at 4001 points and then around the largest: where two places of
+            the curve are equally far the distance has a sharp peak (between 20001 points it was missed by 0.014 mm)."""
+            t = np.linspace(*r, 4001)
+            for _ in range(3):
+                d = [float(np.linalg.norm(np.array(sc.curve_closest(crv, tuple(map(float, p)))[1]) - p)) for p in map(at, t)]
+                i = int(np.argmax(d))
+                t = np.linspace(t[max(i - 1, 0)], t[min(i + 1, len(t) - 1)], 401)
+            return max(d) / k
 
         def state():
             """(range, the fit's ends off the target's points mm, its knots' range, the locator's max, the measured one)"""
@@ -50913,7 +51254,7 @@ def t_fit_curve_manipulators():
         check("Fit Curve's Deviation while an arrow is dragged: the new fit and its largest distance shown (the curve itself changes at the end), the locator "
               "then measures the dragged part; one arrowhead at the target's ends, two elsewhere",
               live[0] is not False and live[0] < 1e-6 and abs(live[1] - live[2]) < 0.002 and live[3] == [0, 1] and live[4] and len(live[5]) == 1
-              and all(abs(x[3] - x[4]) < 0.01 for x in info) and n_heads == [2, 3, 4, 3], (live, info, n_heads))
+              and all(abs(x[3] - x[4]) < 0.001 for x in info) and n_heads == [2, 3, 4, 3], (live, info, n_heads))
         mm_.stop()
         opened = hi.reopen(ctx, c)
         F = [o for o in bpy.data.objects if o.name.startswith("SMOKE_fitman") and "sc_build" in o]
@@ -62452,6 +62793,8 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Project curve fit tool", t_project_curve_fit_tool),
     ("Fit curve alias rule", t_fit_curve_alias_rule),
     ("Curve passes native", t_curve_passes_native),
+    ("Fit curve fit distance", t_fit_curve_fit_distance),
+    ("Fit curve Gauss-Newton", t_fit_curve_gauss_newton),
     ("Fit curve old history", t_fit_curve_old_history),
     ("Intersect alias", t_intersect_alias),
     ("Smooth alias", t_smooth_alias),
@@ -63339,6 +63682,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Option changed twice", t_option_changed_twice),
     ("Fit Scan net", t_fit_scan_net),
     ("Trim gaps told", t_trim_names_gap),
+    ("Align Auto Detect", t_align_auto_detect),
 ):
     if SMOKE_ONLY and name not in SMOKE_ONLY:      # a runner may pass SMOKE_ONLY = [names] to run some checks
         continue

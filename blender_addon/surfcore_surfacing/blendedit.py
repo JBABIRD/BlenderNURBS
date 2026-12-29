@@ -637,13 +637,14 @@ class SURFCORE_OT_blend_edit_key(bpy.types.Operator):
 
     def execute(self, context):
         if self.action == "DONE":
+            idle = edited(context) is None
             context.scene[EDIT_PROP] = ""
             context.scene["surfcore_blend_handle"] = ""
             context.scene["surfcore_blend_edit_both"] = False
             context.scene["surfcore_blend_edit_more"] = "[]"
             context.scene[ADD_PROP] = False
             context.scene[APPEND_PROP] = ""
-            return {'FINISHED'}
+            return {'CANCELLED', 'PASS_THROUGH'} if idle else {'FINISHED'}         # (idle: Repeat Last Tool)
         ob = edited(context)
         if ob is None:
             return {'CANCELLED'}

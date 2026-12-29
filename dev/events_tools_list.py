@@ -10,6 +10,7 @@
     move    the input that is moved (else the first)         wrong  lists of names picked for the step `wrong` ("Lump": a mesh is made)
     skip    steps left out                                   known  {check: why it is right}
     eats    the inputs may go                                handles  the tool leaves handles in the view: Esc before the next step
+    set     {option: value} stored before it starts
     placed  options a click sets                             still   the inputs do not change        result  an input that is the result
 """
 import math
@@ -103,6 +104,16 @@ def floor_wall(s):
 def gap_pair(s):
     s.srf("A", lambda u, v: (100 * u, 100 * v, 12 * u * u))
     s.srf("B", lambda u, v: (150 + 100 * u, 100 * v + 10 * u, 40 + 30 * u))
+
+
+def near_pair(s):
+    s.srf("A", lambda u, v: (100 * u, 100 * v, 12 * u * u))
+    s.srf("B", lambda u, v: (110 + 100 * u, 100 * v + 10 * u, 20 + 30 * u))
+
+
+def near_curves(s):
+    s.crv("C1", [(0, 0, 0), (30, 0, 0), (60, 4, 0), (100, 0, 0)])
+    s.crv("C2", [(110, -30, 0), (112, 0, 0), (108, 30, 5), (110, 70, 10)])
 
 
 def touching_pair(s):
@@ -309,8 +320,12 @@ CASES = [
     {"tool": "Extend", "name": "Extend surface", "kind": S, "make": one_surface, "picks": [("A", (0.9, 0.5))], "enter": True, "new": 0,
      "change": [("length", "35mm"), ("edge", "V0")], "skip": NOHIST},
     {"tool": "Symmetric Modeling", "make": symmetric_half, "picks": ["A"], "new": 0, "change": [("plane", "X")], "skip": NOHIST},
-    {"tool": "Align", "name": "Align curves", "make": two_curves, "picks": [("C1", 0.9), ("C2", 0.1)], "new": 0, "change": [("continuity", "G2")], "move": "C2", "result": ["C1"]},
-    {"tool": "Align", "name": "Align surfaces", "make": gap_pair, "picks": [("A", (0.9, 0.5)), ("B", (0.1, 0.5))], "new": 0, "change": [("continuity", "G1")], "move": "B", "result": ["A"]},
+    {"tool": "Align", "name": "Align curves", "set": {"auto_detect": False}, "make": two_curves, "picks": [("C1", 0.9), ("C2", 0.1)], "new": 0, "change": [("continuity", "G2")], "move": "C2", "result": ["C1"]},
+    {"tool": "Align", "name": "Align surfaces", "set": {"auto_detect": False}, "make": gap_pair, "picks": [("A", (0.9, 0.5)), ("B", (0.1, 0.5))], "new": 0, "change": [("continuity", "G1")], "move": "B", "result": ["A"]},
+    {"tool": "Align", "name": "Align curve auto", "set": {"auto_detect": True}, "make": near_curves, "picks": [("C1", 0.9)], "enter": True, "new": 0,
+     "change": [("continuity", "G2")], "move": "C2", "result": ["C1"], "skip": ("again", "box", "wrong", "go")},
+    {"tool": "Align", "name": "Align surface auto", "set": {"auto_detect": True}, "make": near_pair, "picks": [("A", (0.9, 0.5))], "enter": True, "new": 0,
+     "change": [("continuity", "G1")], "move": "B", "result": ["A"], "skip": ("again", "box", "wrong", "go")},
     {"tool": "Symmetry Plane Align", "make": symmetric_half, "picks": [("A", (0.5, 0.08))], "new": 0, "change": [("edge", "V1")], "skip": ("move",), "result": ["A"]},
     {"tool": "Offset", "make": one_surface, "picks": ["A"], "enter": True, "change": [("distance", "9mm")]},
     {"tool": "Offset", "name": "Offset curve", "make": one_curve, "picks": ["C1"], "enter": True, "change": [("distance", "9mm")]},

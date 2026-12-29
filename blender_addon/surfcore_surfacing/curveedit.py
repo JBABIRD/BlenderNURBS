@@ -47,6 +47,8 @@ def replace_curve(ob, crv_world, tell=True):
     try:
         from .surftools import update_builds_using
         update_builds_using(ob.name)
+        from .autoalign import curve_changed
+        curve_changed(ob)
     except Exception as e:            # history must never break an edit
         print("Surfcore history:", e)
 
@@ -3163,7 +3165,8 @@ class SURFCORE_OT_curve_fit(bpy.types.Operator):
     # several curves: the ranges their arrows were dragged to, {"inputs": [["C", curve, start, end] | ["E", surface, edge, start, end]]};
     # Start and End are those of the curves not listed
     ranges: StringProperty(default="", options={'HIDDEN', 'SKIP_SAVE'})
-    META_KEEP = ("start", "end", "ranges")
+    fit_rule: bpy.props.StringProperty(default=curvefit.RULE, options={'HIDDEN', 'SKIP_SAVE'})      # ("": fits made before 2026-12-29)
+    META_KEEP = ("start", "end", "ranges", "fit_rule")
 
     def draw(self, context):
         L = self.layout
@@ -3204,7 +3207,7 @@ class SURFCORE_OT_curve_fit(bpy.types.Operator):
             for run in runs:
                 try:
                     rng = own.get(fit_key(run[0]), (t0, t1)) if len(run) == 1 else (0.0, 1.0)
-                    fits.append((run, rng, *fit_from_curves(run, self.degree, self.spans, rng)))
+                    fits.append((run, rng, *fit_from_curves(run, self.degree, self.spans, rng, self.fit_rule)))
                 except (ValueError, np.linalg.LinAlgError) as e:
                     bad.append(f"{fit_key(run[0])[0]}: {e}" if len(runs) > 1 else str(e))
             obs = []
@@ -3214,7 +3217,8 @@ class SURFCORE_OT_curve_fit(bpy.types.Operator):
                 if self.history and (len(run) == 1 or not n_edges):         # (joined edges: no history)
                     ob[BUILD_KEY] = json.dumps({"tool": "FIT", **({"curves": [], "surfaces": [run[0][0]], "edge": run[0][1]} if n_edges else
                                                                   {"curves": [o.name for o in run]}), "degree": self.degree,
-                                                "spans": self.spans, "range": list(rng) if len(run) == 1 else [t0, t1]})
+                                                "spans": self.spans, "range": list(rng) if len(run) == 1 else [t0, t1],
+                                                **fit_keys(self.fit_rule)})
                 fit_locators(context, ob, run, rng, self.deviation, self.curvature)
                 obs.append(ob)
             if not obs:
@@ -3246,7 +3250,7 @@ class SURFCORE_OT_curve_fit(bpy.types.Operator):
             self.report({'INFO'}, "Pick curves or surface edges (Pick > Edge), or a mesh with enough vertices (in order)")
             return {'CANCELLED'}
         try:
-            c, _far = curvefit.fit(curvefit.PointSource(pts), self.degree, self.spans, fit_tolerance())
+            c, _far = curvefit.fit(curvefit.PointSource(pts), self.degree, self.spans, fit_tolerance(self.fit_rule), rule=self.fit_rule)
         except (ValueError, np.linalg.LinAlgError) as e:
             self.report({'WARNING'}, str(e))
             return {'CANCELLED'}
@@ -3376,10 +3380,21 @@ def _range_points(crv, t0, t1, per_span=30):
     return [tuple(p) for p in dense.along(crv, [a + (b - a) * (t0 + (t1 - t0) * i / n) for i in range(n + 1)])[:, 0].tolist()]
 
 
-def fit_tolerance():
-    """Alias' curve fit tolerance (0.1 mm: within it the fitter stops) in scene units."""
+def fit_tolerance(rule="", mm=None):
+    """Alias' limit for Fit Curve and Project > Curve Fit (within it the fitter stops) in scene units: Construction Options >
+    Curve Fit Distance, here the scene's position tolerance (0.01 mm), or `mm`, the one a history was made with ("fit_tol").
+    rule: the history's "fit_rule"; "" (fits made before 2026-12-29): 0.1 mm (alias_check/FIT_CURVE_2027.md)."""
     from .units import mm_per_unit
-    return 0.1 / mm_per_unit(bpy.context.scene)
+    k = mm_per_unit(bpy.context.scene)
+    if not rule:
+        return 0.1 / k
+    return max(float(mm) if mm else float(getattr(bpy.context.scene, "surfcore_tol_position", 0.0)) * k, 0.001) / k
+
+
+def fit_keys(rule):
+    """What a history of Fit Curve or Curve Fit holds about its fitter ({} for one made before 2026-12-29)."""
+    from .units import mm_per_unit
+    return {"fit_rule": rule, "fit_tol": round(fit_tolerance(rule) * mm_per_unit(bpy.context.scene), 6)} if rule else {}
 
 
 def fit_beyond(src, rng, c):
@@ -3392,14 +3407,15 @@ def fit_beyond(src, rng, c):
     return float(np.sqrt(((P[:, None] - S[None]) ** 2).sum(-1).min(1)).max())
 
 
-def fit_from_curves(cs, degree, spans, rng=(0.0, 1.0)):
+def fit_from_curves(cs, degree, spans, rng=(0.0, 1.0), rule=curvefit.RULE, mm=None):
     """Fit Curve on curves with Alias' fitter (curvefit.py). With one curve the fit gets that curve's parameter range
     (Alias: fit_curve's knots 0 .. 3 for a 3-span source), or the part Start .. End of it (`rng`, fractions; the fit's
-    knots then span that part's parameters). Several curves are joined end to end in pick order (not compared).
+    knots then span that part's parameters). Several curves are joined end to end in pick order (not compared). rule: the
+    history's "fit_rule" ("" without it), mm: its "fit_tol" (None: the scene's tolerance).
     Returns (curve, largest distance of the source from it)."""
     if len(cs) == 1:
         w = fit_target(cs[0])
-        c, far = curvefit.fit(curvefit.CurveSource(w, rng), degree, spans, fit_tolerance())
+        c, far = curvefit.fit(curvefit.CurveSource(w, rng), degree, spans, fit_tolerance(rule, mm), rule=rule)
         pts = _range_points(w, *rng)
         a, b = _domain(w)
         c = _map_knots(c, a + (b - a) * rng[0], a + (b - a) * rng[1])
@@ -3410,15 +3426,15 @@ def fit_from_curves(cs, degree, spans, rng=(0.0, 1.0)):
             if pts and np.linalg.norm(np.array(p[0]) - np.array(pts[-1])) > np.linalg.norm(np.array(p[-1]) - np.array(pts[-1])):
                 p = list(reversed(p))
             pts += [tuple(q) for q in (p if not pts else p[1:])]
-        c, far = curvefit.fit(curvefit.PointSource(pts), degree, spans, fit_tolerance())
+        c, far = curvefit.fit(curvefit.PointSource(pts), degree, spans, fit_tolerance(rule, mm), rule=rule)
     dev = max(float(np.linalg.norm(np.array(q) - np.array(p))) for (_u, q), p in zip(_sc().curve_closest_many(c, [tuple(p) for p in pts]), pts))
     return c, max(dev, far)
 
 
-def project_curve_fit(pts, degree, spans, tol=None, uv=None):
+def project_curve_fit(pts, degree, spans, tol=None, uv=None, rule=curvefit.RULE):
     """Project > Create Curves > Curve Fit (Alias): the curve of the given degree and uniform spans through the points
     of the projected curve (dense and in order, in scene units), by the same fitter as Fit Curve with its samples at
-    equal arc lengths. tol: Alias' 0.1 mm unless given. uv: the points' surface parameters; where they run along one
+    equal arc lengths. tol: fit_tolerance unless given. uv: the points' surface parameters; where they run along one
     straight line (a straight curve on an extrusion, for instance) the samples are equal steps of it, as in Alias,
     whose curve on surface is then a line. Returns (curve with knots 0 .. length in cm, as Alias, largest
     distance)."""
@@ -3433,15 +3449,16 @@ def project_curve_fit(pts, degree, spans, tol=None, uv=None):
             off = np.abs((q - q[0]) @ np.array([-d[1], d[0]])).max() / size ** 2
             if off < 1e-6 and (np.diff(s) > 0.0).all():
                 at = s
-    c, far = curvefit.fit(curvefit.PointSource(pts, 2000, at), degree, spans, fit_tolerance() if tol is None else tol,
-                          by_arc=at is None)
+    c, far = curvefit.fit(curvefit.PointSource(pts, 2000, at), degree, spans, fit_tolerance(rule) if tol is None else tol,
+                          by_arc=at is None, rule=rule)
     P = np.asarray(pts, dtype=np.float64)
     length = float(np.linalg.norm(np.diff(P, axis=0), axis=1).sum()) * mm_per_unit(bpy.context.scene) / 10.0
     return _map_knots(c, 0.0, length), far
 
 
 def update_fit_build(ob, spec):
-    c, _dev = fit_from_curves(fit_sources(spec), spec["degree"], spec["spans"], tuple(spec.get("range", (0.0, 1.0))))
+    c, _dev = fit_from_curves(fit_sources(spec), spec["degree"], spec["spans"], tuple(spec.get("range", (0.0, 1.0))),
+                              spec.get("fit_rule", ""), spec.get("fit_tol"))
     replace_curve(ob, c)
     if spec.get("edge"):                                # (the locators were measured when the surface moved, before the fit followed)
         from .curveman import _deviations

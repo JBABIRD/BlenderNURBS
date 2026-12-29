@@ -96,6 +96,7 @@ cases: heights from 0.01 mm, degrees 2 to 7, 1 to 5 spans). Built in `curvefit.p
    farther than 0.1 mm, blocks of 500 passes (all inner CVs free, then closest points) follow from the best result
    of B, each followed by a B; a block counts only if it lowers the distance by more than 0.005 % (bracketed by ten
    cases between 0.00486 and 0.00503 %); the end is 0.1 mm or a block without gain.
+   (Corrected 2026-12-29, last section: a pass is one Gauss-Newton step, the end is Curve Fit Distance, 500 blocks at most.)
 The earlier impression of "a fit between L2 and L-infinity" comes from the slow convergence of plain parameter
 correction: 500 passes are far from converged for most sources.
 
@@ -179,3 +180,52 @@ No new round of searching; nothing in the fitter was changed. By the measure use
 
 So the CVs slide along nearly the same curve: a user sees the inner CVs of the fit up to 6 mm from where Alias puts them, the curve itself does not visibly change. Compared as curves, 28 of the 41 are within 0.001 mm of Alias', 38 within 0.01 and all
 within 0.055. This says nothing about sources unlike these (planar, one or two bends, degree 3, one span): the projections above differ by more.
+
+## The passes, the end distance and the number of blocks (2026-12-29)
+
+Three parts of the rule were wrong. New fits use the ones below (history keys "fit_rule" and "fit_tol"); a history without them keeps the older
+fitter, which gives the same CVs as before bit for bit (285 of 285 recorded fits).
+
+1. **A pass is one Gauss-Newton step** of every sample's parameter (no second-derivative term, no limit of the step), then least squares. Before, the closest
+   point was sought. A block is 501 least squares (the first and 500 passes).
+2. **The end distance is no constant.** Alias stops at Construction Options > Curve Fit Distance: 0.01 mm now. Project > Curve Fit stops at the same distance.
+   The recordings of early December ended at 0.1 mm (between 0.1000008, ended, and 0.1000037, went on). Source 33 fitted again today gives other CVs than on
+   2026-12-09 (423.729 against 418.574); the rule with 0.01 mm is 0.059 mm from today's, with 0.1 mm 5.05 mm. Object Edit > Offset had shown the same change
+   between 2026-12-16 and 2026-12-26 (OFFSET_2027.md). *That it is this setting is concluded from the value and from three tools changing together; the setting was not changed for a
+   test, and its value in early December was not written down.* Surfcore takes the scene's position tolerance (0.01 mm by default), as Offset does. The distance is the true largest one,
+   measured between the samples too; the gain of a block (0.005 %) is measured at the 25 samples.
+3. **500 blocks at most** (before: 200, for degree 2 twice that). Six gentle sources are met exactly at block 500 (0.0000 to 0.0021 mm), which goes on changing for up to 4000 blocks.
+
+Three sets were predicted and committed before they were recorded; "with 0.1 mm" = part 1 alone.
+
+| Largest CV difference | fits | within 0.003 mm | 0.1 | 5 | largest |
+|---|---|---|---|---|---|
+| 32 sources, bends, near ties (26 Fit Curve, 6 Project): before / with 0.1 mm / all three* | 32 | 2 / 10 / 10 | 8 / 13 / 18 | 28 / 28 / 31 | 213 / 150 / 128 mm |
+| 24 gentle sources: before / with 0.1 mm / all three* | 24 | 2 / 7 / 11 | 9 / 10 / 15 | 12 / 12 / 19 | 97 / 82 / 37 mm |
+| 20 more gentle sources: before / with 0.1 mm / all three | 20 | 0 / 2 / 10 | 3 / 4 / 13 | 5 / 5 / 15 | 74 / 74 / 15 mm |
+
+*) Parts 2 and 3 were found on these two sets, so only the last row is a blind test of them. The six Project cases: 1.1 to 26 mm before, 0.003 to 0.07 mm now, one 4.0.
+
+The 285 older recordings (scored with 0.1 mm, as they were made): Fit Curve within 0.003 mm 12 to 23 of 41, Project on strips 92 to 99 of 150, through a curve on surface 15 to 23 of 94; the largest differences
+are the same as before. Worse by more than 0.05 mm among those that were right: source 34 (0.023 to 0.101 mm) and a strip of degree 2 (0.091 to 0.234); both take very many slow blocks, where a
+difference of the start of 1e-4 grows.
+
+Time: since 2026-12-29 the Rust core makes the whole fit (`surfcore/src/curve_alias_fit.rs`; `curvefit.py` stays as the reference and for older histories). The 361 recorded sources, one after the other:
+0.007 s on average, 0.0014 s in the middle, 0.11 s at most (before 0.15, 0.021, 2.3). The CVs are the numpy version's within 1e-6 mm in 360 of 361 fits; the one other (strip 130, 3.9e-6 mm) moves as
+much in numpy when the source is changed by 1e-13 mm. What limits the slowest: 500 blocks are 250 000 least squares one after the other, each needs the one before; 0.2 us each with degree 3 and one span,
+0.7 us with degree 5 and three spans (0.2 s for such a fit that runs to the last block).
+
+Still open:
+- Sources 5, 8 and 25 are as before (5.96, 1.97, 2.50 mm). In 5 and 8 Alias goes on from the source's own parameters: from there our CVs are its CVs to 0.0003 and 0.003 mm. In 25 a block fewer is right.
+- What is left everywhere is **which start is taken**, and the start by arc length and the weighted one, which are not exact: they would have to change by 1e-5 to 3e-2 along one direction.
+- Excluded for the arc length start: chords, tables, cubic interpolation and quadrature of any order (whole, per span, between samples), a fixed mixture with the source's parameter, powers of the speed, terms in the turning,
+  a function on the Greville points, samples at equal arc lengths, 8 to 12 passes in stage A.
+- Excluded for the choice (139 clear cases, exact states): the true largest distance (9 wrong), the 25 samples' (10), rms, mean, from the fit to the source, after A, after each pull, after the blocks, steps from other
+  parameters, a fixed margin. The present measure stays the best (7 wrong).
+- A way to see the start without the slow passes: scale the source by 0.01. The fit then ends after stage B or the first block (`fit_curve_small_2027.json`: 67 sources at 0.01, 14 nearly straight lines, 6 at other scales).
+  Source 8 takes the arc length start there and the source's parameters at full size: the choice depends on the end distance too, in a way not found.
+
+- The setting's value, read from the preference file Alias saved on 2026-12-24 (`mo_tol_crv_fit`, mm): the Construction Options box holds 0.01, which agrees with part 2; the entry among the global symbols of the same
+  file holds 0.001, as one of the user's presets (it was 0.01 in the older copy of the file). Which of the two the running Alias uses cannot be read through its API without opening a window. The fits recorded end at 0.01.
+
+Data: `fit_curve_blind_2027.json`, `fit_curve_gentle_2027.json`, `fit_curve_gentle2_2027.json` (predictions and results), `fit_curve_small_2027.json`.

@@ -1337,6 +1337,9 @@ class SURFCORE_OT_curve_key(bpy.types.Operator):
     def execute(self, context):
         ob = building(context)
         if self.action == "NEXT":
+            if ob is None:
+                finish(context)
+                return {'CANCELLED', 'PASS_THROUGH'}         # (Enter: Repeat Last Tool)
             finish(context)
             self.report({'INFO'}, "Next curve")
             return {'FINISHED'}

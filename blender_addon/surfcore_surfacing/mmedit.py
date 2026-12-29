@@ -56,7 +56,7 @@ BLENDER_COMMANDS = [
     ("View: Top", "view3d.view_axis", {"type": "TOP"}),
     ("Edit: Undo", "ed.undo", {}),
     ("Edit: Redo", "ed.redo", {}),
-    ("Edit: Repeat Last", "screen.repeat_last", {}),
+    ("Edit: Repeat Last Tool", "surfcore.repeat_tool", {}),
     ("Edit: Delete", "object.delete", {}),
     ("Edit: Duplicate", "object.duplicate_move", {}),
     ("Search", "wm.search_menu", {}),

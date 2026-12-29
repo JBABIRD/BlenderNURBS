@@ -1240,7 +1240,8 @@ def candidates(ob):
         new = {"surfcore.draft": "side_rule", "surfcore.skin": "chain_rule", "surfcore.fillet_flange": "wall_rule",
                "surfcore.tube_flange": "wall_rule", "surfcore.round": "ball_rule",
                "surfcore.blend_surface": "flow_rule", "surfcore.curve_fillet": "space_rule",
-               "surfcore.tube": "end_rule", "surfcore.profile_blend": "span_rule"}.get(rec["op"])       # (older runs: without it)
+               "surfcore.tube": "end_rule", "surfcore.profile_blend": "span_rule",
+               "surfcore.curve_fit": "fit_rule"}.get(rec["op"])       # (older runs: without it)
         old = {new: ""} if new and new not in rec["options"] else {}
         if rec["op"] == "surfcore.draft" and "refit" not in rec["options"]:
             old["refit"] = False                        # (Radial had no Refit)
@@ -1248,6 +1249,9 @@ def candidates(ob):
             old = {"two_rule": ""}                      # (did nothing with two sides then)
         if rec["op"] == "surfcore.panel_gap" and "run_rule" not in rec["options"]:
             old = {"run_rule": "ALIAS2027" if (spec or {}).get("smooth") else ""}
+        if rec["op"] == "surfcore.project" and "fit_rule" not in rec["options"] and rec["options"].get("create") == "CURVES" and \
+                rec["options"].get("curve_method") == "FIT":
+            old["fit_rule"] = ""                        # (Curve Fit; another method picked now takes the present rule or none)
         if rec["op"] == "surfcore.skin" and "section_rule" not in rec["options"]:
             old["section_rule"] = ""                    # (one surface through three or more curves: its older parameters)
         if rec["op"] == "surfcore.tube" and "old_offsets" not in rec["options"]:
