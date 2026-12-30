@@ -7595,7 +7595,7 @@ def t_query_edit_tools():
 QE_OPENS = set("""feature_modifier fdesign accelerated_surface align array_tool ball_corner blend_surface bridge_fillet combine_curves combine_surfaces corner_blend
     contour curvature_curves curve_fillet curve_fit curve_offset curve_project_tangent curve_trim draft extrude fillet_flange fit_scan geometry_mapping highlights horizon intersect isoangle_curves
     mesh_collar mesh_project_curve mesh_project_normal
-    mirror multi_blend nurbs_to_subdiv object_offset panel_gap path_array profile profile_blend project rail refit_surfaces revolve round set_planar skin square
+    mirror multi_blend fill_surface nurbs_to_subdiv object_offset panel_gap path_array profile profile_blend project rail refit_surfaces revolve round set_planar skin square
     stitch_seam surface_array surface_fillet surface_from_mesh surface_from_subdiv subdiv_settle surface_offset symmetric_fillet_line trim tube tube_flange variable_offset""".split())
 # ... and those that leave nothing to open: they change an object in place, only look, or have no construction history in Surfcore
 QE_NOT = set("""bonnet_side_line pedestrian_lines helper_curves helper_remove car_setup pendulum_test lamp_visibility radar_area angular_deviation shader_default clean_up contact_analysis edit_comment lattice_center_pivot lattice_clear bend_rig object_editor bevel blend_constraint_dissociate blend_constraint_type blend_curve blend_curve_add_points blend_curve_knot_spacing
@@ -32380,6 +32380,104 @@ def t_multi_blend_five():
     inner = [sc.surface_continuity(patches[i], "U1", patches[(i + 1) % 5], "V1", 40)[2] for i in range(5)]
     check("Multi Blend five-sided (shuffled input): 5 patches, seams G1 within 0.1 deg", len(patches) == 5 and max(inner) < 0.1,
           str([round(x, 4) for x in inner]))
+
+
+def _fill_ring(corners, f, tag, w=60.0):
+    """One surface beyond each side of a hole, cut from the shape f(a, b) -> (x, y, z) in mm; their edges at the hole: V0."""
+    out, mid = [], np.mean(corners, axis=0)
+    for i, (p, q) in enumerate(zip(corners, corners[1:] + corners[:1])):
+        p, q = np.array(p, float), np.array(q, float)
+        n = np.array([q[1] - p[1], p[0] - q[0]]) / np.linalg.norm(q - p)
+        n = n if n @ (p - mid) > 0 else -n
+        t = np.linspace(0.0, 1.0, 17)
+        pts = [tuple(float(x) * k for x in f(*(p + (q - p) * a + n * w * b))) for b in t for a in t]
+        ob = sys.modules[M].create_cage(f"SMOKE_{tag}{i}", sc.surface_fit_grid(pts, 17, 17, 5, 5, 1, 1), [ctx.collection])
+        sys.modules[M].rebuild_display(ob)
+        out.append(ob)
+    ctx.view_layer.update()
+    te = sys.modules[M + ".trimedge"]
+    m = np.array(f(*mid)) * k
+    return out, [(o.name, min(te.NATURAL, key=lambda e: np.linalg.norm(np.mean(te.points(o.name, e, 9), axis=0) - m))) for o in out]
+
+
+def _fill_met(ob, around):
+    """The worst distance (mm), angle (degrees) and difference of curvature (share of the largest) between a filling's border and the nearest surface."""
+    fm, F = sys.modules[M + ".fillmath"], st.surface_world(ob.name)
+    t = np.linspace(0.03, 0.97, 12)
+    if "sc_trim" in ob:
+        L = np.array(json.loads(ob["sc_trim"])["loops"][0])[::29]
+    else:
+        L = np.concatenate([np.stack(x, 1) for x in ((t, 0 * t), (0 * t + 1, t), (t, 0 * t + 1), (0 * t, t))])
+    G = [st.surface_world(x.name) for x in around]
+    pos = tan = cur = 0.0
+    big = 1e-300
+    for u, v in L:
+        two = []
+        P = np.array(sc.surface_eval(F, [(float(u), float(v))])[0][0])
+        g = min(G, key=lambda g: sc.surface_closest(g, tuple(P))[2])
+        c = sc.surface_closest(g, tuple(P))
+        a, b = c[0] if isinstance(c[0], (tuple, list)) else c[:2]
+        for S_, x, y in ((F, u, v), (g, a, b)):
+            D = [[np.array(q) for q in row] for row in sc.surface_derivs(S_, float(x), float(y), 2)]
+            two.append((D[0][0], *fm.second_form(D[1][0], D[0][1], D[2][0], D[1][1], D[0][2])))
+        way = 1.0 if two[0][1] @ two[1][1] > 0 else -1.0
+        pos = max(pos, float(np.linalg.norm(two[0][0] - two[1][0])) / k)
+        tan = max(tan, float(np.degrees(np.arcsin(min(1.0, np.linalg.norm(np.cross(two[0][1], two[1][1])))))))
+        cur, big = max(cur, float(np.linalg.norm(way * two[0][2] - two[1][2], 2))), max(big, float(np.linalg.norm(two[1][2], 2)))
+    return pos, tan, cur / big
+
+
+def t_fill_surface():
+    """Fill Surface (fillsurface.py, Surfcore's own, 2026-12-30): one surface in holes of 5 and 4 sides and in a pipe, measured against the surfaces
+    round them; continuity of a single side; a trimmed hole from one picked edge; history; a missing edge."""
+    ed, te = sys.modules[M + ".edges"], sys.modules[M + ".trimedge"]
+    hill = lambda x, y: (x, y, 30 - 0.0022 * (x * x + 1.6 * y * y) + 0.0009 * x * y + 4e-6 * x ** 3 - 7e-6 * x * y * y)
+    pipe = lambda s, z: (50 * np.cos(s / 50), 50 * np.sin(s / 50), z)
+    for name, f, cs in (("five sides", hill, [(-60, -50), (50, -65), (85, 10), (20, 70), (-70, 40)]), ("four sides", hill, [(-60, -50), (70, -60), (75, 55), (-55, 60)]),
+                        ("a pipe, 160 degrees wide", pipe, [(-70, -40), (70, -40), (70, 40), (-70, 40)])):
+        obs, E = _fill_ring(cs, f, "fillr")
+        pick([])
+        ed.set_picked(ctx.scene, E)
+        r, new = _new_surface(bpy.ops.surfcore.fill_surface)
+        g = _fill_met(new[0], obs) if new else None
+        d = json.loads(new[0]["sc_surface"]) if new else {}
+        check(f"Fill Surface, {name}: one surface, G2 all round, 6 x 6 CVs, {'trimmed' if len(cs) == 5 else 'its own edges on the hole'}",
+              r == {'FINISHED'} and len(new) == 1 and g[0] < 0.011 and g[1] < 0.11 and g[2] < 0.06 and (d["nu"], d["nv"]) == (6, 6) and ("sc_trim" in new[0]) == (len(cs) == 5),
+              f"{g} {d.get('nu')}x{d.get('nv')} {new and new[0].get('sc_report')}")
+        if len(cs) == 5 and new:
+            was = np.array(st.surface_world(new[0].name)[6])
+            for o in obs:
+                o.location.z += 7 * k
+            ctx.view_layer.update()
+            st.update_builds_using({o.name for o in obs})
+            up = (np.array(st.surface_world(new[0].name)[6]) - was)[:, 2] / k
+            check("Fill Surface: the surfaces round the hole moved up 7 mm, the filling follows", abs(up - 7).max() < 0.01, str((up.min(), up.max())))
+            ed.set_picked(ctx.scene, E)
+            pick([])
+            r, two = _new_surface(bpy.ops.surfcore.fill_surface, continuity="G1", side_2="G0", create_history=False)
+            check("Fill Surface: G1 with one side G0, no history", bool(two) and json.loads(two[0]["sc_surface"])["nu"] <= 6 and "sc_build" not in two[0], str(r))
+            ed.set_picked(ctx.scene, E[:-1])
+            pick([])
+            r, no = _new_surface(bpy.ops.surfcore.fill_surface)
+            check("Fill Surface with an edge missing: nothing built", not no and r == {'CANCELLED'}, str(r))
+            bpy.data.batch_remove([c for o in two + no for c in (*o.children, o)])
+        ed.set_picked(ctx.scene, [])
+        bpy.data.batch_remove([c for o in new + obs for c in (*o.children, o)])
+    t = np.linspace(-150, 150, 25)
+    T = sys.modules[M].create_cage("SMOKE_fillt", sc.surface_fit_grid([tuple(float(q) * k for q in hill(a, b)) for b in t for a in t], 25, 25, 5, 5, 2, 2), [ctx.collection])
+    hole = [(0.3, 0.33), (0.67, 0.28), (0.78, 0.53), (0.57, 0.73), (0.27, 0.63)]
+    line = [[p[0] + (q[0] - p[0]) * i / 30, p[1] + (q[1] - p[1]) * i / 30] for p, q in zip(hole, hole[1:] + hole[:1]) for i in range(30)]
+    T["sc_trim"] = json.dumps({"loops": [[[0, 0], [1, 0], [1, 1], [0, 1]], line]})
+    sys.modules[M].rebuild_display(T)
+    ctx.view_layer.update()
+    pick([])
+    ed.set_picked(ctx.scene, [(T.name, next(e for e, _uv in te.stretches(T) if te.is_trim(e)))])
+    r, new = _new_surface(bpy.ops.surfcore.fill_surface)
+    g = _fill_met(new[0], [T]) if new else None
+    check("Fill Surface: one picked edge of a trimmed hole brings its five edges", bool(new) and len(json.loads(new[0]["sc_build"])["items"]) == 5 and g[0] < 0.011 and g[1] < 0.11
+          and g[2] < 0.06, f"{r} {g} {new and new[0].get('sc_report')}")
+    ed.set_picked(ctx.scene, [])
+    bpy.data.batch_remove([c for o in new + [T] for c in (*o.children, o)])
 
 
 def _tubular_plate():
@@ -64641,6 +64739,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Multi blend G2", t_multi_blend_g2),
     ("Multi blend three", t_multi_blend_three),
     ("Multi blend five", t_multi_blend_five),
+    ("Fill Surface", t_fill_surface),
     ("Multi blend star options", t_multi_blend_star_options),
     ("Bridge fillet", t_bridge_fillet),
     ("Bridge fillet range Alias", t_bridge_fillet_range_alias),

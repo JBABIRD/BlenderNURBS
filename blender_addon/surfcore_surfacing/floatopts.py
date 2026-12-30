@@ -47,7 +47,7 @@ CONTROL_WINDOWS = {"surfcore.transform_cv_tool"}      # tools whose settings ope
 CONTROL_TOOLS = set("""accelerated_surface align angular_deviation array_tool ball_corner bend_rig blend_surface bridge_fillet check_model
                     combine_surfaces conform_rig contact_analysis contour corner_blend curvature_curves curve_curvature curve_duplicate
                     curve_fillet curve_fit curve_offset curve_project_tangent curve_rebuild curve_smooth curve_trim dev_curve_curve
-                    deviation_map draft dynamic_section feature_modifier fillet_flange fit_scan gap_check highlights horizon lattice_rig
+                    deviation_map draft dynamic_section feature_modifier fill_surface fillet_flange fit_scan gap_check highlights horizon lattice_rig
                     mesh_collar mesh_edge_reconstruct mesh_hole_fill mesh_offset mesh_patch mesh_positioning mesh_reduce mesh_repair
                     mesh_smooth mesh_stitch mesh_subset mesh_theoretical multi_blend nurbs_to_subdiv object_offset object_to_plane panel_gap
                     path_array planarize_hull profile profile_blend project prop_mod rail refit_surfaces revolve round shell_stitch skin

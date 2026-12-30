@@ -1328,6 +1328,15 @@ def _(ic):
     ic.patch([(24, 20), (40, 20), (40, 44), (24, 44)], iso=1)
 
 
+@icon("Fill Surface")
+def _(ic):
+    hole = [(18, 10), (46, 6), (58, 30), (40, 54), (10, 44)]
+    ic.patch([(2, 2), (62, 2), (62, 62), (2, 62)], col=FG, iso=0, alpha=30, w=1.6)
+    ic.patch(hole, iso=0, w=3.0)
+    for p in hole:
+        ic.dot(p, 4.5, YEL)
+
+
 @icon("Surface Fillet")
 def _(ic):
     ic.patch([(4, 60), (24, 60), (24, 40), (4, 26)], col=FG, iso=0, alpha=30)

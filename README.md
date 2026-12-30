@@ -5,7 +5,7 @@ names, option defaults, picking and mouse behaviour, so that Class-A style model
 like in Alias. Alias is used only as a reference (results compared side by side); no Alias code or
 files are part of this project.
 
-Status: v0.496.0, Windows x64 and macOS (Apple silicon, built on Windows; a user reports that it works on a Mac). Many tools are compared with Alias 2027.1 result by result (CVs,
+Status: v0.497.0, Windows x64 and macOS (Apple silicon, built on Windows; a user reports that it works on a Mac). Many tools are compared with Alias 2027.1 result by result (CVs,
 knots, degrees and spans read from both programs; the reference values are in `alias_check/`).
 
 - **Curves:** CV / EP, keypoint curves (lines, arcs, circles, rectangles ...), sketch, text, curve
@@ -25,6 +25,8 @@ knots, degrees and spans read from both programs; the reference values are in `a
   deviation, deviation table, cross section editor, contour / horizon / highlight / curvature curves.
 - **Advanced switches and variants:** flip between versions of a part or whole models, and connect several switches to one
   button or key ([more below](#advanced-switches-and-variants)). **Shader Library:** 78 automotive materials to click or drag onto surfaces.
+- **Fill Surface:** one smooth surface for a hole with any number of sides, G0, G1 or G2 at each edge, with guide curves and as few CVs
+  as the tolerances allow.
 - **Finished parts:** pick the whole B-side of a part with one click, unify all normals of an object, and check it for gaps,
   kinks and curvature (G0 to G3), mini edges, duplicates and inversions (shallow hollows) against the limits of a phase.
 - **Design Helper:** the lines of the pedestrian rules on a car's front, live on the model: bonnet side line, wrap around distances,

@@ -78,6 +78,8 @@ NEEDS = {
     "surfcore.multi_blend": (None, 3, False, "surfaces filling a hole (2 or more sides), tangent to the surfaces around it",
                              "pick the surfaces around the hole (3 or more), or its edges (2 or more: Pick > Edge, curves on surface, curves); "
                              "Enter"),
+    "surfcore.fill_surface": (None, 1, False, "one smooth surface filling a hole, with G0, G1 or G2 at every edge",
+                              "pick the edges round the hole (Pick > Edge; one trim edge brings its whole loop), curves inside it as guides; Enter"),
     "surfcore.profile_blend": (1, 2, False, "a blend between two surfaces shaped by profile curves",
                                "pick the two surfaces (or their edges with Pick > Edge) and one or more profile curves"),
     "surfcore.symmetric_fillet_line": (1, 1, False, "a fillet along a tangent line on one surface, matching a second surface",
@@ -331,7 +333,7 @@ def need_of(op):
     return None
 
 
-EDGE_TOOLS = {"surfcore.draft", "surfcore.multi_blend", "surfcore.rail", "surfcore.curve_duplicate", "surfcore.square",
+EDGE_TOOLS = {"surfcore.draft", "surfcore.multi_blend", "surfcore.fill_surface", "surfcore.rail", "surfcore.curve_duplicate", "surfcore.square",
               "surfcore.mesh_project_curve", "surfcore.mesh_project_normal", "surfcore.skin", "surfcore.angular_deviation",
               "surfcore.fillet_flange", "surfcore.tube_flange", "surfcore.subdiv_align_surface",
               "surfcore.accelerated_surface", "surfcore.symmetric_fillet_line", "surfcore.set_planar", "surfcore.bevel", "surfcore.curve_fit",

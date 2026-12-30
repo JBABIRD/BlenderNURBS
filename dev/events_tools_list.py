@@ -351,6 +351,8 @@ CASES = [
     {"tool": "Profile", "make": along, "picks": ["C1", "Path"], "enter": True, "change": [("frame_travel", "PARALLEL")]},
     {"tool": "Square", "make": four_sides, "picks": ["B1", "B2", "B3", "B4"], "bend": True, "change": [("explicit_control", True), ("spans_u", 3)]},
     {"tool": "Multi Blend", "make": hole_four, "picks": ["N1", "N2", "N3", "N4"], "enter": True, "new": (1,), "change": [("shape_factor", 1.6)]},
+    {"tool": "Fill Surface", "op": "surfcore.fill_surface", "make": hole_four, "mode": "EDGE", "picks": ["N1|V1", "N2|U0", "N3|V0", "N4|U1"], "enter": True, "new": 1,
+     "change": [("continuity", "G0"), ("explicit_control", True)]},
     {"tool": "Surface Fillet", "make": floor_wall, "picks": [("Floor", (0.25, 0.3)), "ENTER", ("Wall", (0.85, 0.3))], "enter": True, "change": [("center_radius", "8mm")], "skip": ("box",)},
     {"tool": "Symmetric Fillet", "make": tangent_and_wall, "move": "Wall", "picks": ["Line", "Wall"], "enter": True, "change": [("form", 0.8)]},
     {"tool": "Bridge Fillet", "make": bridge_three, "picks": [("W1", (0.4, 0.5)), "Top", ("W2", (0.4, 0.5))], "skip": ()},

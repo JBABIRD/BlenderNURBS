@@ -3,6 +3,21 @@
 What changed in each published version, newest first. More detail, tool by tool: [alias-tool-catalogue.md](alias-tool-catalogue.md).
 A fixed security problem is named in the notes of the version that fixes it.
 
+## v0.497.0 (2026-12-30)
+
+**Fill Surface**
+
+- New tool Fill Surface (palette tab Surfaces, after Multi Blend): one smooth surface for a hole with any number of sides.
+- Pick the edges round the hole; one trimmed edge brings its whole loop. Curves inside the hole are guides.
+- G0, G1 or G2 for all sides, or for each side by itself.
+- Starts with as few CVs as possible and adds more only until the tolerances are kept; degree and spans can be limited, and the note tells what deviation is left.
+- Where the surroundings do not allow G2, the edges and tangents are kept and the note says so. What one surface cannot fill is refused.
+- With history and Query Edit.
+
+- Known: a deep dome filled from its rim alone comes out flatter; a guide curve gives it its height.
+
+- Tested on Blender 5.3 and 5.2: 0 failed.
+
 ## v0.496.0 (2026-12-30)
 
 **Design Helper: Pendulum Test, Lamp Visibility and Radar Area; parts lists and public builds**

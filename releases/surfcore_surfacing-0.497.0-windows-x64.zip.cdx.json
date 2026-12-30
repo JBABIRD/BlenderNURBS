@@ -1,20 +1,20 @@
 {
  "bomFormat": "CycloneDX",
  "specVersion": "1.6",
- "serialNumber": "urn:uuid:913ffe64-4be3-5e21-a5bb-c6216358580b",
+ "serialNumber": "urn:uuid:17cb4e1f-eae6-57d1-9b54-fd246833172a",
  "version": 1,
  "metadata": {
-  "timestamp": "2026-12-30T11:31:44Z",
+  "timestamp": "2026-12-30T22:47:43Z",
   "component": {
    "type": "application",
    "bom-ref": "package",
    "name": "Surfcore Surfacing",
-   "version": "0.496.0",
-   "description": "Blender extension, package for macos-arm64: surfcore_surfacing-0.496.0-macos-arm64.zip",
+   "version": "0.497.0",
+   "description": "Blender extension, package for windows-x64: surfcore_surfacing-0.497.0-windows-x64.zip",
    "hashes": [
     {
      "alg": "SHA-256",
-     "content": "f0920692fb2f4997c670acd013c834135c82dff96a4c0d24900704cf0c17da8d"
+     "content": "21038e22a04bc39fb1825edc91b9faef52d968e6b503b6329c052615e0312a26"
     }
    ],
    "licenses": [
@@ -401,11 +401,11 @@
   {
    "type": "file",
    "bom-ref": "native",
-   "name": "surfcore_py.abi3.so",
+   "name": "surfcore_py.pyd",
    "hashes": [
     {
      "alg": "SHA-256",
-     "content": "4552a7de9df8d83d490540d6e652a1caa3d822056318c11785353ec42c5f9573"
+     "content": "d4aedd765fc0c313c4af37f3cedeedf0b2729b7a283cdb06d15fcb2fe3ab8a86"
     }
    ],
    "licenses": [

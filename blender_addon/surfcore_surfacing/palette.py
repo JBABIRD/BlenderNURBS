@@ -239,6 +239,7 @@ SURFACES = [
     ("Square", "surfcore.square", {}),
     ("4 Point Surface", "surfcore.four_point_surface", {}),
     ("Multi Blend", "surfcore.multi_blend", {}),
+    ("Fill Surface", "surfcore.fill_surface", {}),                  # (Surfcore's own)
     ("-",),
     ("Surface Fillet", "surfcore.surface_fillet", {}),
     ("Symmetric Fillet", "surfcore.symmetric_fillet_line", {}),

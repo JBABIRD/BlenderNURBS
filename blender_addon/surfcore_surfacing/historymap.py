@@ -10,7 +10,7 @@ import math
 TOOLS = {
     "ACCEL": "accelerated_surface", "ALIGN": "curve_align", "BALLCORNER": "ball_corner", "BRIDGEFILLET": "bridge_fillet",
     "COMBINE": "combine_surfaces", "CURVEFILLET": "curve_fillet", "CORNERBLEND": "corner_blend", "DRAFT": "draft", "EXTRUDE": "extrude", "EXTRUDEPATH": "extrude",
-    "FILLET": "surface_fillet", "FILLETSET": "surface_fillet", "FILLETFLANGE": "fillet_flange", "FIT": "curve_fit",
+    "FILL": "fill_surface", "FILLET": "surface_fillet", "FILLETSET": "surface_fillet", "FILLETFLANGE": "fillet_flange", "FIT": "curve_fit",
     "FITSCAN": "fit_scan", "FLANGE": "flange", "GEOMAP": "geometry_mapping", "MESHCOLLAR": "mesh_collar",
     "MESHPROJCURVE": "mesh_project_curve", "MESHPROJNORMAL": "mesh_project_normal", "MIRROR": "mirror",
     "MULTIBLEND": "multi_blend", "MULTIBLEND3": "multi_blend", "OBJOFFSET": "object_offset", "OBJOFFSET_CURVE": "object_offset",

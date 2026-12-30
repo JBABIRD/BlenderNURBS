@@ -2384,6 +2384,9 @@ def _compute(spec):
         if gap > 1e-9:
             notes.insert(0, f"corner gap {gap:.3g}")
         return s, "; ".join(notes)
+    if tool == "FILL":                          # Fill Surface (fillsurface.py)
+        from .fillsurface import compute_build as fill_build
+        return fill_build(sc, spec)
     if tool == "MULTIBLEND3":
         from .multiblend_n import patches_of, sides_of
         from .trimedge import with_ribbons

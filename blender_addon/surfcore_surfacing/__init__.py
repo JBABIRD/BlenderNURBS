@@ -69,7 +69,7 @@ from . import navigate
 from . import nonprop
 from . import zebra as zebra_shade
 from . import accelsurf, angdev, autoalign, ballcorner, bendman, blendedit, cornerblend, cos, curvealign, curveedit, diagnose, edges, editpoints, evaluate, fflange, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, refmove, repeattool, shellbool, sketch, srfsubdiv, stitchseam, subdalign, subdsettle, subdsurf, filletradius, profileman, varoffman, twistman, latticerig, transformerrig, rigmask, conformrig, surfedit, symfillet, transformcv, trimtool, tuboffset, units
-from . import fdesign, featuremod, featman, gextrap, objoffset, trimedge, objeditor, objeditman
+from . import fdesign, featuremod, fillsurface, featman, gextrap, objoffset, trimedge, objeditor, objeditman
 from . import unifyobject
 from . import designhelper
 from . import pendulumtool
@@ -3152,6 +3152,7 @@ def register():
     objoffset.register()
     featuremod.register()
     fdesign.register()
+    fillsurface.register()
     featman.register()
     objeditor.register()
     objeditman.register()
@@ -3307,6 +3308,7 @@ def unregister():
     objeditman.unregister()
     objeditor.unregister()
     featman.unregister()
+    fillsurface.unregister()
     fdesign.unregister()
     featuremod.unregister()
     objoffset.unregister()
