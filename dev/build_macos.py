@@ -15,6 +15,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 TARGET = "aarch64-apple-darwin"
 OLDEST = "11.0"                   # (the first macOS on Apple Silicon; Blender 5.2 itself asks for a newer one)
+# cargo-zigbuild asks the first `python3` on the path for zig: another one than uv's where python3.exe exists (GitHub's Windows)
+RUN = ("import os, subprocess, sys; os.environ['CARGO_ZIGBUILD_PYTHON_PATH'] = sys.executable; "
+       "sys.exit(subprocess.call(['cargo-zigbuild'] + sys.argv[1:]))")
 OUT = ROOT / "blender_addon" / "surfcore_surfacing" / "surfcore_py.abi3.so"
 
 
@@ -28,7 +31,7 @@ def build(say=print):
     home = Path(os.environ.get("CARGO_HOME") or Path.home() / ".cargo")
     env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join(f"--remap-path-prefix={a}={b}" for a, b in (
         (Path.home(), "home"), (Path.home() / ".rustup", "rustup"), (home, "cargo"), (ROOT, "surfcore")))
-    cmd = [uv, "run", "-q", "--no-project", "--with", "cargo-zigbuild", "--with", "ziglang", "cargo-zigbuild", "zigbuild",
+    cmd = [uv, "run", "-q", "--no-project", "--with", "cargo-zigbuild", "--with", "ziglang", "python", "-c", RUN, "zigbuild",
            "--release", "--target", TARGET]
     r = subprocess.run(cmd, cwd=ROOT / "surfcore-py", env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if r.returncode:
