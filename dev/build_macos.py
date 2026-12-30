@@ -32,7 +32,10 @@ def build(say=print):
            "--release", "--target", TARGET]
     r = subprocess.run(cmd, cwd=ROOT / "surfcore-py", env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if r.returncode:
-        raise RuntimeError("the macOS build failed:\n" + r.stderr[-3000:])
+        text = (r.stdout + r.stderr).strip()[-3000:]
+        if os.environ.get("GITHUB_ACTIONS"):          # (shown on the run's page, which everybody can read; the log needs a login)
+            say("::error title=macOS build::" + text.replace("%", "%25").replace("\r", "").replace("\n", "%0A"))
+        raise RuntimeError("the macOS build failed:\n" + text)
     return ROOT / "surfcore-py" / "target" / TARGET / "release" / "libsurfcore_py.dylib"
 
 
