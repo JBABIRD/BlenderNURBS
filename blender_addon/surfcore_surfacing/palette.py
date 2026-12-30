@@ -400,12 +400,16 @@ QCHECK = [
 ]
 
 # Design Helper (user request 2026-12-30; Surfcore's own, no tab of Alias): requirements of the regulations for a car's outside, shown on the model.
-# Groups: the car, Front (Rear and Side to come), what is made of the lines
+# Groups: the car, front, front and rear, what is made of the lines
 DESIGN_HELPER = [
     ("Car Setup", "surfcore.car_setup", {}),
     ("-",),
     ("Bonnet Side Line", "surfcore.bonnet_side_line", {}),
     ("Pedestrian Lines", "surfcore.pedestrian_lines", {}),
+    ("-",),
+    ("Pendulum Test", "surfcore.pendulum_test", {}),
+    ("Lamp Visibility", "surfcore.lamp_visibility", {}),
+    ("Radar Area", "surfcore.radar_area", {}),
     ("-",),
     ("Create Helper Curves", "surfcore.helper_curves", {}),
     ("Remove Helpers", "surfcore.helper_remove", {}),
@@ -720,7 +724,7 @@ SHORT = {
     "Curve Curvature": "Crvcvtr", "Gap Check": "Gapchk", "Surface Continuity": "Srfcon", "Curve Continuity": "Crvcon", "Highlights": "Highlt",
     "Curvature": "Crvatr", "Contour": "Contur", "Horizon": "Hrzon", "Dynamic Section": "Dynsec", "Cross Section Editor": "Xsedit", "Min/Max Curvature": "Mxcrv", "Mass Properties": "Mass", "Check Model": "Ckmod", "Surface Checker": "Srfchk",
     "Deviation Map": "Dvmap", "Contact Analysis": "Cntct", "Dynamic Measurement": "Dynms", "Visual Clip": "Visclip", "Set Non Proportional View": "Set Np", "Toggle Non Proportional View": "Tg Np", "Apply Shaders": "Apshd", "Shader Editor": "Shded", "Shader Library": "Shdlib",
-    "Default Shader": "Defshd", "Car Setup": "Carset", "Bonnet Side Line": "Side 45", "Pedestrian Lines": "Pedln",
+    "Default Shader": "Defshd", "Car Setup": "Carset", "Bonnet Side Line": "Side 45", "Pedestrian Lines": "Pedln", "Pendulum Test": "Pendul", "Lamp Visibility": "Lampvis", "Radar Area": "Radar",
     "Create Helper Curves": "Mkcrv", "Remove Helpers": "Rmhlp", "Extend Free": "Extfree", "Revert Lattice Rig": "Revert",
     "Commit Lattice Rig": "Commit", "Mirror Display": "Mirdsp", "Wheel Instances": "Wheel", "Make Real Surfaces": "Mkreal", "Mirrored Copy": "Mircpy",
     "4 Point Surface": "4Ptsrf", "Transformer Rig": "Xfrig", "Add Flexible Targets": "Flex", "Add Rigid Targets": "Rigid",

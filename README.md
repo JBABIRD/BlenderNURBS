@@ -5,7 +5,7 @@ names, option defaults, picking and mouse behaviour, so that Class-A style model
 like in Alias. Alias is used only as a reference (results compared side by side); no Alias code or
 files are part of this project.
 
-Status: v0.495.0, Windows x64 and macOS (Apple silicon, built on Windows; a user reports that it works on a Mac). Many tools are compared with Alias 2027.1 result by result (CVs,
+Status: v0.496.0, Windows x64 and macOS (Apple silicon, built on Windows; a user reports that it works on a Mac). Many tools are compared with Alias 2027.1 result by result (CVs,
 knots, degrees and spans read from both programs; the reference values are in `alias_check/`).
 
 - **Curves:** CV / EP, keypoint curves (lines, arcs, circles, rectangles ...), sketch, text, curve
@@ -28,7 +28,8 @@ knots, degrees and spans read from both programs; the reference values are in `a
 - **Finished parts:** pick the whole B-side of a part with one click, unify all normals of an object, and check it for gaps,
   kinks and curvature (G0 to G3), mini edges, duplicates and inversions (shallow hollows) against the limits of a phase.
 - **Design Helper:** the lines of the pedestrian rules on a car's front, live on the model: bonnet side line, wrap around distances,
-  bumper lines and head areas. A design aid, no proof of approval.
+  bumper lines and head areas; the pendulum test (mm until it touches a lamp or the bonnet), the angles in which lamps have to be seen,
+  and areas that suit a corner radar. A design aid, no proof of approval.
 - **Mesh palette:** NURBS to mesh, cut, merge, project, collar, patch, bridge, edge
   reconstruction, positioning, cloud to mesh.
 - **Exchange:** IGES and STEP import and export with layers, groups, names, colours and shells. STEP (AP242 / AP214) keeps
@@ -82,7 +83,7 @@ bumper with 20 inch wheels.
 | `surfcore-wire/` | Import and export of Alias `.wire` files through an installed Alias; not part of the add-ons since v0.442.0 ([README](surfcore-wire/README.md)) | Apache-2.0 (helper program), GPL-3.0-or-later (Python) |
 | `dev/` | Smoke tests run inside Blender, trim-region tests, UI test drivers | GPL-3.0-or-later |
 | `alias_check/` | Reference values recorded in Alias, IGES test parts | |
-| `docs/` | Tool catalogue, gap analysis, security review | |
+| `docs/` | [Release notes](docs/release_notes.md), tool catalogue, gap analysis, security review | |
 
 ## Build
 
@@ -99,6 +100,9 @@ bumper with 20 inch wheels.
 
 ## Security
 
+Each package in `releases/` has its checksum (`.sha256`) and the list of its software parts (`.cdx.json`, SBOM in the CycloneDX format)
+beside it. GitHub also builds the packages from this source at every push (`.github/workflows/build.yml`).
+
 The add-on has no network access, runs no code from data, and checks imported files (the IGES / STEP
 readers are fuzz-tested). See [SECURITY.md](SECURITY.md) and the
 [security review](docs/security_review_2026-12-30.md). Please report vulnerabilities privately through
@@ -106,5 +110,5 @@ GitHub's "Report a vulnerability".
 
 ## Contributing
 
-Contributions are welcome. Every tool should behave like the Alias tool of the same name: compare in
-Alias where possible, keep Alias' option defaults, and add a check to `dev/smoke_test.py`.
+Questions, bug reports and ideas: [issues](https://github.com/JBABIRD/BlenderNURBS/issues), in English or German.
+Contributions are welcome; how changes, tests and pull requests work is in [CONTRIBUTING.md](CONTRIBUTING.md).

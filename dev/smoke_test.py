@@ -7598,7 +7598,7 @@ QE_OPENS = set("""feature_modifier fdesign accelerated_surface align array_tool 
     mirror multi_blend nurbs_to_subdiv object_offset panel_gap path_array profile profile_blend project rail refit_surfaces revolve round set_planar skin square
     stitch_seam surface_array surface_fillet surface_from_mesh surface_from_subdiv subdiv_settle surface_offset symmetric_fillet_line trim tube tube_flange variable_offset""".split())
 # ... and those that leave nothing to open: they change an object in place, only look, or have no construction history in Surfcore
-QE_NOT = set("""bonnet_side_line pedestrian_lines helper_curves helper_remove car_setup angular_deviation shader_default clean_up contact_analysis edit_comment lattice_center_pivot lattice_clear bend_rig object_editor bevel blend_constraint_dissociate blend_constraint_type blend_curve blend_curve_add_points blend_curve_knot_spacing
+QE_NOT = set("""bonnet_side_line pedestrian_lines helper_curves helper_remove car_setup pendulum_test lamp_visibility radar_area angular_deviation shader_default clean_up contact_analysis edit_comment lattice_center_pivot lattice_clear bend_rig object_editor bevel blend_constraint_dissociate blend_constraint_type blend_curve blend_curve_add_points blend_curve_knot_spacing
     blend_curve_planarize blend_curve_shape blend_pt_make_master break_inflections center_pivot check_model surface_checker cloud_to_mesh conform_rig
     curve_attach curve_break curve_break_keypoint curve_close curve_continuity curve_curvature curve_duplicate curve_extend
     curve_insert curve_join_keypoint curve_planarize curve_rebuild curve_reverse curve_section curve_smooth
@@ -58171,6 +58171,186 @@ def t_design_helper():
         clear()
 
 
+def t_design_helper_tools():
+    """Design Helper's Pendulum Test, Lamp Visibility and Radar Area on plates and a barrel whose distances and angles can be calculated, in the scene."""
+    dh, pt, lt, rt, ra = (importlib.import_module(M + "." + n) for n in ("designhelper", "pendulumtool", "lamptool", "radartool", "radararea"))
+    scene, rad = ctx.scene, math.radians
+    h, p, v, q = scene.surfcore_helper, scene.surfcore_pendulum, scene.surfcore_lampview, scene.surfcore_radar
+    have = {o.name for o in bpy.data.objects}
+    facing = [np.eye(3)]
+
+    def reset():
+        for g in (h, p, v, q):
+            for n in list(g.keys()):
+                del g[n]
+        h.skin = "NAMED"
+        dh.look_again()
+
+    def clear():
+        for o in [o for o in bpy.data.objects if o.name not in have]:
+            bpy.data.objects.remove(o, do_unlink=True)
+
+    def surface(name, net, role, deg=(1, 1), w=None):
+        P, (nu, nv) = np.asarray(net, float), np.shape(net)[:2]
+        kn = lambda d: [0.0] * (d + 1) + [1.0] * (d + 1)
+        o = root.create_cage("SMOKE_" + name, (*deg, kn(deg[0]), kn(deg[1]), nu, nv, [tuple(c) for c in (P.reshape(-1, 3) @ facing[0].T * k).tolist()], w), [ctx.collection])
+        root.rebuild_display(o)
+        o[dh.ROLE] = role
+        return o
+
+    def flat(name, a, b, c, d, role):
+        return surface(name, [[a, b], [c, d]], role)
+
+    def upright(name, x, y0, y1, z0, z1, role):
+        return flat(name, (x, y0, z0), (x, y0, z1), (x, y1, z0), (x, y1, z1), role)
+
+    def result(tool):
+        ctx.view_layer.update()
+        dh.update_now(scene)
+        return dh.tool_state(tool.KEY)["result"]
+    try:
+        # the pendulum: a flat bumper, a lamp 50 mm behind it
+        got = []
+        for turn, T in (("XN", np.eye(3)), ("YP", np.array([[0, 1.0, 0], [-1.0, 0, 0], [0, 0, 1.0]]))):
+            reset()
+            facing[0], h.front, p.on = T, turn, True
+            upright("Bumper", 0.0, -700.0, 700.0, 100.0, 700.0, "BUMPER")
+            lamp = upright("Lamp", 50.0, -600.0, 600.0, 400.0, 500.0, "LAMP")
+            r = result(pt)
+            got += [abs(t["rows"][0][0] - (50.0 if not t["hit"].side else 50.0 * math.sin(rad(60)) + 100.0 * math.cos(rad(60)))) if t["rows"] else 1e9 for t in r["tests"]]
+            clear()
+        check("Pendulum Test: the travel to a lamp 50 mm behind the bumper, straight and at both corners, two ways to face", len(got) == 6 and max(got) < 0.02, str(got))
+        reset()
+        facing[0], p.on, p.left, p.right = np.eye(3), True, False, False
+        upright("Bumper", 0.0, -700.0, 700.0, 100.0, 700.0, "BUMPER")
+        lamp = upright("Lamp", 50.0, -600.0, 600.0, 400.0, 500.0, "LAMP")
+        first = result(pt)["tests"][0]["rows"][0][0]
+        p.rule = "US"
+        us = result(pt)["tests"][0]
+        check("Pendulum Test: US Part 581 at 508 mm", abs(us["hit"].height - 508.0) < 1e-3 and us["rows"] and 50.0 <= us["rows"][0][0] < 80.0, f"{us['hit'].height} {us['rows'][:1]}")
+        p.rule = "UN"
+        result(pt)
+        lamp.matrix_world.translation.x += 30.0 * k
+        ctx.view_layer.update()
+        dh.STATE["took"], n = 0.0, 0
+        dh.look_again()
+        while dh._tick() is not None and n < 5000:
+            n += 1
+        now = dh.tool_state(pt.KEY)["result"]["tests"][0]["rows"][0][0]
+        check("Pendulum Test: the lamp moved back by 30 mm: the timer finds it", abs(first - 50.0) < 0.02 and abs(now - 80.0) < 0.02, f"{first} {now}")
+        clear()
+
+        # a lamp under a shelf: seen upwards to a calculated angle
+        got = {}
+        for far in (80.0, 40.0):
+            reset()
+            v.on = True
+            upright("Wall", 60.0, -800.0, 800.0, 300.0, 900.0, "SKIN")
+            lit = upright("Lit", 20.0, 500.0, 540.0, 600.0, 700.0, "LAMP")
+            lit[lt.LIT] = "FRONT_POSITION"
+            # (no wider than the lamp: a wide one is met sideways at 80 degrees even by the 15 upwards)
+            flat("Shelf", (-far, 500.0, 720.0), (-far, 540.0, 720.0), (20.0, 500.0, 720.0), (20.0, 540.0, 720.0), "SKIN")
+            r = result(lt)
+            L = r["lamps"]
+            got[far] = (len(L), lt.seen_ok(L[0]), L[0]["view"]["free"][2] - math.degrees(math.atan(20.0 / (far + 20.0)))) if L else None
+            clear()
+        check("Lamp Visibility: a shelf over a position lamp hides it from 11.3 degrees up, a shorter one from 18.4 (15 are asked for)", all(got.values())
+              and [g[:2] for g in got.values()] == [(1, False), (1, True)] and max(abs(g[2]) for g in got.values()) < 0.5, str(got))
+
+        # radar: plates turned any way in plan view (sizes come out up to three steps of 4 mm smaller, never larger)
+        def plate(turn, lean, size=(400.0, 300.0)):
+            a, b = rad(turn), rad(lean)
+            n = np.array([-math.cos(a) * math.cos(b), math.sin(a) * math.cos(b), math.sin(b)])
+            w = np.array([math.sin(a), math.cos(a), 0.0])
+            u = np.cross(w, n)
+            u = u if u[2] > 0 else -u
+            c = np.array([300.0, 700.0, 600.0])
+            surface("Skin", [[c + i * size[0] / 2 * w + j * size[1] / 2 * u for j in (-1, 1)] for i in (-1, 1)], "BUMPER")
+            upright("Nose", 0.0, -5.0, 5.0, 300.0, 310.0, "SKIN")
+        got = []
+        for turn, lean in ((25.0, 8.0), (75.0, 8.0), (75.0, 4.0)):
+            reset()
+            q.on, q.rear, q.left = True, False, False
+            plate(turn, lean)
+            r = result(rt)
+            A = r["corners"][0]["areas"]
+            got.append([(round(a["lean"], 3), 0.0 <= 300.0 * math.cos(rad(8.0)) - a["height"] <= 3.0 * 4.0, a["angle"]) for a in A])
+            text = [r["cone"], rt.verdict(r)]
+            if A:
+                bpy.ops.surfcore.radar_cone(do="ADD")
+                c = q.cones[0]
+                text.append(result(rt)["cone"])                         # (a sensor without its opening: still areas only)
+                c.out = c.into = rad(20.0)
+                c.up = c.down = rad(6.0)
+                c.width, c.height, c.gap = 60.0 * k, 50.0 * k, 30.0 * k
+                r = result(rt)
+                got[-1].append((r["cone"]["best"]["ok"], rt.verdict(r)[0][0][:10], abs(r["cone"]["best"]["plan"] - abs(turn - r["cone"]["angle"])) < 0.01))
+                c.up = c.down = rad(60.0)
+                c.gap = 150.0 * k
+                r = result(rt)
+                got[-1].append((r["cone"]["best"]["ok"], rt.verdict(r)[0][0][:9]))
+            got[-1].append(text == [None, []] + ([None] if A else []))
+            clear()
+        check("Radar Area: skin turned 25 and 75 degrees in plan view leaning by 8 is suggested and passes, by 4 nothing; without a cone areas only", got ==
+              [[(8.0, True, 45.0), (True, "Big enough", True), (False, "Too small"), True], [(8.0, True, 55.0), (True, "Big enough", True), (False, "Too small"), True], [True]], str(got))
+
+        def barrel(Rm):
+            """Radius Rm in the height, 500 in plan view at its widest: both exact arcs."""
+            def arc(a0, a1):
+                m, d = 0.5 * (a0 + a1), 0.5 * (a1 - a0)
+                return [(math.cos(t) * s, math.sin(t) * s, 1.0 / s) for t, s in ((a0, 1.0), (m, 1.0 / math.cos(d)), (a1, 1.0))]
+            net, w = [], []
+            for ca, sa, wa in arc(0.2, 1.5):
+                net.append([])
+                for cb, sb, wb in arc(-0.3, 0.3):
+                    R = 500.0 - Rm + Rm * cb
+                    net[-1].append((600.0 - R * ca, 300.0 + R * sa, 600.0 + Rm * sb))
+                    w.append(wa * wb)
+            surface("Skin", net, "BUMPER", (2, 2), w)
+        reset()
+        q.on, q.rear, q.left = True, False, False
+        barrel(900.0)
+        r = result(rt)
+        A = r["corners"][0]["areas"]
+        up = [a for a in A if a["way"] > 0]
+        want = 600.0 + 900.0 * math.sin(rad(5.0)), (500.0 - 900.0 + 900.0 * math.cos(0.3)) / math.cos(0.3)
+        check("Radar Area: a barrel: one area above, one below the upright belt; its lower end and its smallest radius (from the core)", sorted(a["way"] for a in A) == [-1, 1]
+              and 0.0 <= up[0]["low"] - want[0] < 4.2 and 0.0 <= up[0]["radius"] - want[1] < 1.5 and min(a["map"].P[a["mask"]][:, 1].min() for a in A) >= 400.0,
+              f"{[(a['way'], a['low'], a['radius']) for a in A]} {want}")
+        bpy.ops.surfcore.radar_cone(do="ADD")
+        c = q.cones[0]
+        c.out = c.into = c.up = c.down = rad(10.0)
+        c.width, c.height, c.gap, q.place, q.own_z, q.own_x = 40.0 * k, 20.0 * k, 10.0 * k, "OWN", 0.6 * 1000.0 * k, 178.0 * k
+        r = result(rt)
+        own, free = rt.judged(r), r["cone"]["free"]
+        d = 900.0 * math.sin(rad(5.0)) + 10.0 + 10.0 * math.tan(rad(10.0))
+        check("Radar Area: an own place on the belt: the skin turns through vertical there; it fits so much higher or lower", not own["ok"] and own["through"]
+              and any("turns through vertical" in t for t, _g in rt.verdict(r)) and free is not None and abs(abs(free[1][2] - 600.0) - d) < 9.0, f"{rt.verdict(r)} {d}")
+        old = {o.name for o in bpy.data.objects}
+        res = bpy.ops.surfcore.helper_curves('EXEC_DEFAULT')
+        made = {o.name.split("#")[0] for o in bpy.data.objects if o.name not in old and "sc_curve" in o}
+        check("Radar Area: Create Helper Curves: the lines of 5 degrees, the areas and the cone's outline", res == {'FINISHED'} and any("lean" in n.lower() for n in made)
+              and any("area" in n.lower() for n in made) and any("cone" in n.lower() for n in made), str(made))
+        q.lean = rad(9.0)
+        bpy.ops.surfcore.helper_reset()
+        kept = len(q.cones) == 1 and q.on and abs(q.lean - rad(5.0)) < 1e-6
+        bpy.ops.surfcore.helper_remove()
+        check("Radar Area: Reset gives 5 degrees back and keeps the sensors; Remove Helpers switches it off", kept and not q.on, f"{kept} {q.on}")
+        clear()
+        reset()
+        q.on, q.rear, q.left = True, False, False
+        barrel(240.0)
+        r = result(rt)
+        check("Radar Area: a barrel of 240 mm: no area", not r["corners"][0]["areas"] and r["corners"][0]["shares"][1] > 0.5, str(r["corners"][0]["shares"]))
+        check("Design Helper's tools: no error", dh.STATE.get("error") is None, str(dh.STATE.get("error")))
+    finally:
+        clear()
+        reset()
+        for n in list(h.keys()):
+            del h[n]
+        dh.look_again()
+
+
 def t_unify_object():
     """Unify Object Normals (Surfcore's own): one picked surface takes its object, all its normals agree and point outside; measured on the
     CVs (du x dv) and on the display mesh as Blender evaluates it."""
@@ -65077,7 +65257,7 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Pick B-Side tool", t_bside_pick),
     ("Delete many", t_delete_many),
     ("Unify Alias", t_unify_alias),
-    ("Design Helper", t_design_helper), ("Unify Object", t_unify_object),
+    ("Design Helper", t_design_helper), ("Design Helper Tools", t_design_helper_tools), ("Unify Object", t_unify_object),
     ("Shell Stitch Alias", t_shell_stitch_alias),
     ("Duplicate Mirror Alias", t_duplicate_mirror_alias),
     ("NURBS to Bezier Alias", t_nurbs_to_bezier_alias),

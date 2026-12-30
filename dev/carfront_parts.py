@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A made-up car front for trying and testing Design Helper: bonnet, two wings, bumper (one shape, taken apart with gaps by trims), windscreen, tyres.
+"""A made-up car front for trying and testing Design Helper: bonnet, two wings, bumper (one shape, taken apart with gaps by trims), windscreen, tyres;
+also lamps, grille and a rear end.
 Not a real car. In a script of dev/run_checks.py: carfront.build(root, mm in scene units)."""
 import json
 import math
@@ -35,8 +36,34 @@ def rounded(u0, u1, v0, v1, ru=0.012, rv=0.012, n=8):
     return out + out[:1]
 
 
-def build(root, k, roles=True, place=None):
-    """k: mm in scene units; place: a function on (n, 3) points in mm. Returns {name: object}."""
+LAMP = 0.49, 0.60, 0.78, 0.90                   # the opening of the right headlamp in (u, v) of the body
+LIT = {"Dipped": (0.51, 0.58, 0.79, 0.83, "DIPPED"), "Indicator": (0.51, 0.58, 0.85, 0.885, "FRONT_INDICATOR")}
+LIT_REAR = {"Tail": (0.51, 0.58, 0.79, 0.83, "REAR_POSITION,STOP"), "Indicator": (0.51, 0.58, 0.85, 0.885, "REAR_INDICATOR")}
+
+
+def _basis(k, d, t):
+    N = np.array([1.0 if a <= t < b or (t == k[-1] and a < b == t) else 0.0 for a, b in zip(k[:-1], k[1:])])
+    for p in range(1, d + 1):
+        N = np.array([(0.0 if k[i + p] == k[i] else (t - k[i]) / (k[i + p] - k[i]) * N[i])
+                      + (0.0 if k[i + p + 1] == k[i + 1] else (k[i + p + 1] - t) / (k[i + p + 1] - k[i + 1]) * N[i + 1]) for i in range(len(k) - p - 1)])
+    return N
+
+
+def point(B, u, v):
+    return np.einsum('i,j,ijk', _basis(knots(B.shape[0]), 3, u), _basis(knots(B.shape[1]), 3, v), B)
+
+
+def rear_body(long=4200.0):
+    """The front turned round and made taller: a rear."""
+    B = body()
+    B[..., 0] = long - 0.8 * B[..., 0]
+    B[..., 2] = np.where(B[..., 2] > 430.0, 430.0 + 1.25 * (B[..., 2] - 430.0), B[..., 2])
+    return B
+
+
+def build(root, k, roles=True, place=None, lamps=False, rear=False, front=True):
+    """k: mm in scene units; place: a function on (n, 3) points in mm. lamps: with grille, lenses in openings of the wings and lit surfaces behind them;
+    rear: a rear end, too. Returns {name: object}."""
     col, out = [bpy.context.scene.collection], {}
 
     def surface(name, net, loop=None, role=None):
@@ -45,16 +72,44 @@ def build(root, k, roles=True, place=None):
         P = (P if place is None else place(P)) * k
         o = root.create_cage(name, (3, 3, knots(nu), knots(nv), nu, nv, [tuple(p) for p in P.tolist()], None), col)
         if loop:
-            o["sc_trim"] = json.dumps({"loops": [loop]})
+            o["sc_trim"] = json.dumps({"loops": loop if isinstance(loop[0][0], list) else [loop]})
         root.rebuild_display(o)
         if roles and role:
             o["surfcore_part"] = role
         out[name] = o
-    B, u, a, b = body(), 0.47, 0.24, 0.76
-    surface("Bumper", B, rounded(0.001, u, 0.001, 0.999), "BUMPER")
-    surface("Bonnet", B, rounded(u + 0.0025, 0.995, a, b, 0.03, 0.02), "BONNET")
-    surface("Wing Left", B, rounded(u + 0.0025, 0.999, 0.001, a - 0.0025), "SKIN")
-    surface("Wing Right", B, rounded(u + 0.0025, 0.999, b + 0.0025, 0.999), "SKIN")
+    u, a, b = 0.47, 0.24, 0.76
+
+    def end(B, pre, lit, lid, lid_role):
+        """Bumper, bonnet or tailgate, wings and what lies in them; pre: before the names."""
+        hole = rounded(0.36, 0.45, 0.35, 0.65, 0.01, 0.01)
+        surface(pre + "Bumper", B, [rounded(0.001, u, 0.001, 0.999), hole[::-1]] if lamps else rounded(0.001, u, 0.001, 0.999), "BUMPER")
+        surface(pre + lid, B, rounded(u + 0.0025, 0.995, a, b, 0.03, 0.02), lid_role)
+        u0, u1, v0, v1 = LAMP
+        for name, s in (("Left", -1), ("Right", 1)):
+            at = lambda q: q if s > 0 else 1.0 - q
+            side = sorted((at(b + 0.0025), at(0.999)))
+            box = lambda g: rounded(u0 + g, u1 - g, *sorted((at(v0 + g), at(v1 - g))), 0.01, 0.01)
+            wing = rounded(u + 0.0025, 0.999, *side)
+            surface(f"{pre}Wing {name}", B, [wing, box(0.0)[::-1]] if lamps else wing, "SKIN")
+            if not lamps:
+                continue
+            surface(f"{pre}Lens {name}", B, box(0.0015), "LENS")
+            inward = np.array([25.0 if B[0, 0, 0] < 2000.0 else -25.0, -s * 8.0, -5.0])
+            for what, (p0, p1, q0, q1, kind) in lit.items():
+                net = np.array([[point(B, x, at(y)) + inward for y in np.linspace(q0, q1, 4)] for x in np.linspace(p0, p1, 4)])
+                surface(f"{pre}{what} {name}", net, None, "LAMP")
+                if roles:
+                    out[f"{pre}{what} {name}"]["surfcore_lamp"] = kind
+        if lamps:
+            net = np.array([[point(B, x, y) + [18.0 if B[0, 0, 0] < 2000.0 else -18.0, 0, 0] for y in np.linspace(0.33, 0.67, 6)] for x in np.linspace(0.35, 0.46, 4)])
+            surface(pre + "Grille", net, None, "GRILLE")
+    if front:
+        end(body(), "", LIT, "Bonnet", "BONNET")
+    if rear:
+        end(rear_body(), "Rear ", LIT_REAR, "Tailgate", "TAILGATE")
+    if not front:
+        bpy.context.view_layer.update()
+        return out
     glass = [[(x + 130 * abs(q) ** 2.5, q * w, z - 25 * q * q) for q in (-1, -0.6, 0, 0.6, 1)] for x, z, w in
              ((1160, 960, 740), (1400, 1110, 715), (1680, 1270, 680), (1960, 1400, 640))]
     surface("Windscreen", np.array(glass, float), None, "WINDSCREEN")

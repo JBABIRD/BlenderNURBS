@@ -37,6 +37,10 @@ independent audit and not a certificate.**
 | Data passed from Python to the core | review of `surfcore-py/src` | Surfaces and curves are built through validating constructors; invalid data is a Python error. The file readers run inside `catch_unwind`. |
 | Personal data in the packages | automatic search before every release | The release stops if the maintainer's user name, computer name, paths or email are found. |
 
+**Since v0.496.0:** beside each package lies the list of its software parts (`.cdx.json`, CycloneDX 1.6). At every push GitHub runs the
+tests that need no Blender and the security checks, and builds the packages from the published source
+(`.github/workflows/build.yml`). The packages in `releases/` are still the ones built on the maintainer's computer.
+
 ## Dependencies shipped in the native module
 
 Runtime crates (`cargo tree -e normal`): `surfcore` (own, no dependencies), `surfcore-py` (own),
@@ -54,7 +58,7 @@ Runtime crates (`cargo tree -e normal`): `surfcore` (own, no dependencies), `sur
   Python Scripts" is on. Companies should keep it off (Blender's default). Surfcore adds no such path.
 - The package and the native module are not code-signed. Each release lists the SHA-256 of the zip
   (`*.zip.sha256`) so a company can check it received the published file.
-- The packages are built on the maintainer's computer, not by a public build service; nobody else has
+- The packages in `releases/` are built on the maintainer's computer, not by a public build service; nobody else has
   confirmed yet that they come from the published source.
 - No independent person or company has checked the code.
 - Repeat with every release: `cargo audit`, the fuzz test (`SURFCORE_FUZZ_ITERS=5000 cargo test

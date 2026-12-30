@@ -1,13 +1,13 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 330 in all, as of **v0.495.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 333 in all, as of **v0.496.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
 | 🟢 | Built and checked | 311 |
-| 🟩 | Prototype, smoke-tested | 19 |
+| 🟩 | Prototype, smoke-tested | 22 |
 | 🟨 | Built, not in the catalogue | 0 |
 | 🟧 | Partly built | 0 |
 | 🟥 | Not built | 0 |
@@ -517,6 +517,9 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟩 | Car Setup | 0.495.0 |  | Car Setup (v0.495.0, designhelper.py): which way the car drives, its centre plane, the ground by a height or under the wheels, normal and laden attitude (height, pitch, roll), and which surfaces are bonnet, bumper, windscreen or not skin. Shown as ground, centre plane and an ... |
 | 🟩 | Bonnet Side Line | 0.495.0 |  | Bonnet Side Line (v0.495.0, designhelper.py, carlines.py): a straight edge of 700 mm at 45 degrees touches both sides; the line is joined with the one 1000 mm from the ground to one border with shared corners. Car Setup Addition (2 degrees; side lines only; Outwards, Inwards ... |
 | 🟩 | Pedestrian Lines | 0.495.0 |  | Pedestrian Lines (v0.495.0): bonnet leading edge, upper and lower bumper line, corners of bumper, wrap around distances 1000, 1700, 2100 and 2500 mm, bonnet rear line, child and adult head area, each with a switch. Not built: the R 100 mm template that carries the rear line ... |
+| 🟩 | Pendulum Test | 0.496.0 |  | Pendulum Test (v0.496.0, pendulum.py, pendulumtool.py; UN R42, US Part 581): places the impactor in contact at the front / rear, straight and at both corners (60 degrees), and lists how many mm it can go in before it touches each part that is not bumper, smallest first, the ... |
+| 🟩 | Lamp Visibility | 0.496.0 |  | Lamp Visibility (v0.496.0, lampview.py, lamptool.py; UN R48 07 series, US FMVSS 108): name the lit surfaces of a lamp; shows the field of angles in which it has to be seen, what hides it there, up to which angle it is free, and where it has to stand. |
+| 🟩 | Radar Area | 0.496.0 |  | Radar Area (v0.496.0, radararea.py, radartool.py; an engineering requirement by the user, no law): areas of the skin at the car's corners that lean at least 5 degrees from the vertical one way, have no radius under 250 mm and no shut line inside, largest first, with size, ... |
 | 🟩 | Create Helper Curves | 0.495.0 |  | Create Helper Curves (v0.495.0): the lines shown become curves, one group a line; the curves of a border share their corner points. The message says how far they lie off the skin. |
 | 🟩 | Remove Helpers | 0.495.0 |  | Remove Helpers (v0.495.0): switches all displays off; the settings stay. Reset to Legal Values is in the box at the top of the sidebar. |
 

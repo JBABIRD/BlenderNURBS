@@ -52,7 +52,7 @@ STAGES = ["check", "build", "security", "deploy", "smoke", "package", "drive", "
 # What goes to GitHub: local files matching these patterns (relative to ROOT). Anything else
 # (CLAUDE.md, alias_ref/, .blend, logs, local build scripts, dev/*.json, dev/*.md) stays local.
 PUBLISH = [
-    "README.md", "SECURITY.md", "build_release.cmd",
+    "README.md", "SECURITY.md", "CONTRIBUTING.md", "LICENSE", "build_release.cmd", ".github/workflows/*.yml", ".github/ISSUE_TEMPLATE/*.md",
     "blender_addon/surfcore_surfacing/*.py", "blender_addon/surfcore_surfacing/blender_manifest.toml",
     "blender_addon/surfcore_surfacing/icons/*.png",
     "blender_addon/surfcore_exchange/*.py", "blender_addon/surfcore_exchange/blender_manifest.toml", "blender_addon/surfcore_exchange/README.md",
@@ -63,6 +63,9 @@ PUBLISH = [
     "dev/*.py", "dev/uitools/*.py",
     "docs/*.md", "docs/status/*.svg",
     "alias_check/*.md", "alias_check/*.igs", "alias_check/*/*",
+    # (recordings the tests without Blender read: dev/run_plain_tests.py runs from the published files)
+    "alias_check/combine_2027.json", "alias_check/fit_curve_*2027.json", "alias_check/project_curve_fit_*2027.json", "alias_check/surface_from_subdiv_2027.json",
+    "alias_check/sketch_*2027.json",
 ]
 NEVER = {"dev/board_rows.json", "dev/release_local.json"}
 # Of alias_check's subfolders only readable test data: an Alias scene saved there (packed, so find_private cannot look
@@ -139,6 +142,9 @@ EDITIONS = ("surfcore_surfacing", "surfcore_exchange")
 
 def zip_name(version, system="windows-x64", edition="surfcore_surfacing"):
     return f"{edition}-{version}-{system}.zip"
+
+
+BESIDE = ("", ".sha256", ".cdx.json")          # what lies in releases/ for each package: itself, its checksum, the list of its parts (dev/sbom.py)
 
 
 def all_packages(version):
@@ -568,6 +574,10 @@ def package(system, edition):
             zf.writestr(name, data)
     digest = hashlib.sha256(z.read_bytes()).hexdigest()
     (ROOT / (z.name + ".sha256")).write_text(f"{digest}  {z.name}\n", encoding="utf-8", newline="\n")
+    import sbom
+    bad = sbom.check(sbom.write(z))
+    if bad:
+        raise Failed(f"list of parts of {z.name}: " + "; ".join(bad))
     say(f"  {z.name} ({z.stat().st_size // 1024} KB, {len(files)} files), sha256 {digest[:16]}...")
 
 
@@ -578,7 +588,7 @@ def st_drive(a, local):
     if not Path(drive).is_dir():
         raise Failed("Drive folder not reachable (Google Drive running?)")
     for z in all_packages(read_version()):
-        for name in (z, z + ".sha256"):
+        for name in (z + x for x in BESIDE):
             shutil.copyfile(ROOT / name, Path(drive) / name)
     say("  packages copied to the Drive folder")
 
@@ -623,6 +633,8 @@ def st_github(a, local):
         rd.write_text(rnew, encoding="utf-8", newline="\n")
         say(f"  README.md: status line set to v{v}")
 
+    if a.push and a.message:
+        note_release(v, a.message)
     changed, new = [], []
     for rel in publish_list():
         src, dst = ROOT / rel, clone / rel
@@ -635,7 +647,7 @@ def st_github(a, local):
     readme = clone / "releases" / "README.md"
     text = before = readme.read_text(encoding="utf-8")
     for z in all_packages(v):
-        for name in (z, z + ".sha256"):
+        for name in (z + x for x in BESIDE):
             if not (clone / "releases" / name).exists():
                 shutil.copyfile(ROOT / name, clone / "releases" / name)
                 new.append("releases/" + name)
@@ -690,13 +702,28 @@ def st_github(a, local):
     say("  pushed " + git("rev-parse", "--short", "HEAD", cwd=clone).strip())
 
 
+def note_release(version, message):
+    """Write a release's text into docs/release_notes.md (once), without the trailer lines of the commit."""
+    path = ROOT / "docs" / "release_notes.md"
+    text = path.read_text(encoding="utf-8")
+    if f"## v{version} (" in text:
+        return
+    title, _, body = message.strip().partition("\n")
+    title = re.sub(r"^v\d+\.\d+\.\d+:\s*", "", title)
+    lines = [ln for ln in body.strip().splitlines() if not re.match(r"(Co-Authored-By|Claude-Session|Signed-off-by):", ln)]
+    lines = "\n".join(ln if not ln or ln.startswith(("-", " ")) else "- " + ln for ln in lines).strip()
+    new = f"## v{version} ({time.strftime('%Y-%m-%d')})\n\n**{title[:1].upper()}{title[1:]}**\n\n" + (lines + "\n\n" if lines else "")
+    at = text.index("## v")
+    path.write_text(text[:at] + new + text[at:], encoding="utf-8", newline="\n")
+
+
 def number(version):
     return tuple(int(x) for x in version.split("."))
 
 
 def old_packages(folder, version):
-    """The packages (and their .sha256) of versions before this one in a folder. Nothing else there is touched."""
-    name = re.compile(rf"(?:{'|'.join(EDITIONS)})-(\d+\.\d+\.\d+)-(?:{'|'.join(NATIVE)})\.zip(?:\.sha256)?")
+    """The packages (and their .sha256 and .cdx.json) of versions before this one in a folder. Nothing else there is touched."""
+    name = re.compile(rf"(?:{'|'.join(EDITIONS)})-(\d+\.\d+\.\d+)-(?:{'|'.join(NATIVE)})\.zip(?:\.sha256|\.cdx\.json)?")
     return sorted(f for f in Path(folder).iterdir()
                   if f.is_file() and (m := name.fullmatch(f.name)) and number(m.group(1)) < number(version))
 

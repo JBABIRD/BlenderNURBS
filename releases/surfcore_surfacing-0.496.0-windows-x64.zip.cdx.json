@@ -1,0 +1,525 @@
+{
+ "bomFormat": "CycloneDX",
+ "specVersion": "1.6",
+ "serialNumber": "urn:uuid:2b07d6ca-2883-530d-8f08-c61cba3e9c28",
+ "version": 1,
+ "metadata": {
+  "timestamp": "2026-12-30T11:31:43Z",
+  "component": {
+   "type": "application",
+   "bom-ref": "package",
+   "name": "Surfcore Surfacing",
+   "version": "0.496.0",
+   "description": "Blender extension, package for windows-x64: surfcore_surfacing-0.496.0-windows-x64.zip",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "3298593fa51b7490e354200fbc6541b41cec3c7f6a55bb6b6f3a82856a1570f2"
+    }
+   ],
+   "licenses": [
+    {
+     "expression": "GPL-3.0-or-later"
+    }
+   ],
+   "externalReferences": [
+    {
+     "type": "vcs",
+     "url": "https://github.com/JBABIRD/BlenderNURBS"
+    }
+   ]
+  }
+ },
+ "components": [
+  {
+   "type": "library",
+   "bom-ref": "pkg:cargo/heck@0.5.0",
+   "name": "heck",
+   "version": "0.5.0",
+   "scope": "excluded",
+   "licenses": [
+    {
+     "expression": "MIT OR Apache-2.0"
+    }
+   ],
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
+    }
+   ],
+   "purl": "pkg:cargo/heck@0.5.0",
+   "externalReferences": [
+    {
+     "type": "vcs",
+     "url": "https://github.com/withoutboats/heck"
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:cargo/libc@0.2.191",
+   "name": "libc",
+   "version": "0.2.191",
+   "scope": "required",
+   "licenses": [
+    {
+     "expression": "MIT OR Apache-2.0"
+    }
+   ],
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+    }
+   ],
+   "purl": "pkg:cargo/libc@0.2.191",
+   "externalReferences": [
+    {
+     "type": "vcs",
+     "url": "https://github.com/rust-lang/libc"
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:cargo/once_cell@1.21.4",
+   "name": "once_cell",
+   "version": "1.21.4",
+   "scope": "required",
+   "licenses": [
+    {
+     "expression": "MIT OR Apache-2.0"
+    }
+   ],
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+    }
+   ],
+   "purl": "pkg:cargo/once_cell@1.21.4",
+   "externalReferences": [
+    {
+     "type": "vcs",
+     "url": "https://github.com/matklad/once_cell"
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:cargo/proc-macro2@1.0.107",
+   "name": "proc-macro2",
+   "version": "1.0.107",
+   "scope": "excluded",
+   "licenses": [
+    {
+     "expression": "MIT OR Apache-2.0"
+    }
+   ],
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
+    }
+   ],
+   "purl": "pkg:cargo/proc-macro2@1.0.107",
+   "externalReferences": [
+    {
+     "type": "vcs",
+     "url": "https://github.com/dtolnay/proc-macro2"
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:cargo/pyo3@0.30.1",
+   "name": "pyo3",
+   "version": "0.30.1",
+   "scope": "required",
+   "licenses": [
+    {
+     "expression": "MIT OR Apache-2.0"
+    }
+   ],
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "229ca13b8a15bb0d1487b81ab975bfcd97513416499a8312011b6036e42e0de4"
+    }
+   ],
+   "purl": "pkg:cargo/pyo3@0.30.1",
+   "externalReferences": [
+    {
+     "type": "vcs",
+     "url": "https://github.com/pyo3/pyo3"
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:cargo/pyo3-build-config@0.30.1",
+   "name": "pyo3-build-config",
+   "version": "0.30.1",
+   "scope": "excluded",
+   "licenses": [
+    {
+     "expression": "MIT OR Apache-2.0"
+    }
+   ],
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "70130e2b6dd1ee589a8788026a429561ca5c40fa7a2fa7914c2282eddae24700"
+    }
+   ],
+   "purl": "pkg:cargo/pyo3-build-config@0.30.1",
+   "externalReferences": [
+    {
+     "type": "vcs",
+     "url": "https://github.com/pyo3/pyo3"
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:cargo/pyo3-ffi@0.30.1",
+   "name": "pyo3-ffi",
+   "version": "0.30.1",
+   "scope": "required",
+   "licenses": [
+    {
+     "expression": "MIT OR Apache-2.0"
+    }
+   ],
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "5e7ff73c555c286d212d4ce7e5fbda845a973c4f61bd5f160f5f2c3c2a04d1c4"
+    }
+   ],
+   "purl": "pkg:cargo/pyo3-ffi@0.30.1",
+   "externalReferences": [
+    {
+     "type": "vcs",
+     "url": "https://github.com/pyo3/pyo3"
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:cargo/pyo3-macros@0.30.1",
+   "name": "pyo3-macros",
+   "version": "0.30.1",
+   "scope": "excluded",
+   "licenses": [
+    {
+     "expression": "MIT OR Apache-2.0"
+    }
+   ],
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "c46d2e5862c7bb8207e3b639f713dda3c499933444784154c11d013c5a691b60"
+    }
+   ],
+   "purl": "pkg:cargo/pyo3-macros@0.30.1",
+   "externalReferences": [
+    {
+     "type": "vcs",
+     "url": "https://github.com/pyo3/pyo3"
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:cargo/pyo3-macros-backend@0.30.1",
+   "name": "pyo3-macros-backend",
+   "version": "0.30.1",
+   "scope": "excluded",
+   "licenses": [
+    {
+     "expression": "MIT OR Apache-2.0"
+    }
+   ],
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "38b89f066f2ae72a2aef52d1537ca2fcd104440ebfadee06e97aa90738a25b9b"
+    }
+   ],
+   "purl": "pkg:cargo/pyo3-macros-backend@0.30.1",
+   "externalReferences": [
+    {
+     "type": "vcs",
+     "url": "https://github.com/pyo3/pyo3"
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:cargo/quote@1.0.47",
+   "name": "quote",
+   "version": "1.0.47",
+   "scope": "excluded",
+   "licenses": [
+    {
+     "expression": "MIT OR Apache-2.0"
+    }
+   ],
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001"
+    }
+   ],
+   "purl": "pkg:cargo/quote@1.0.47",
+   "externalReferences": [
+    {
+     "type": "vcs",
+     "url": "https://github.com/dtolnay/quote"
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:cargo/surfcore@0.1.0",
+   "name": "surfcore",
+   "version": "0.1.0",
+   "scope": "required",
+   "licenses": [
+    {
+     "expression": "Apache-2.0"
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:cargo/surfcore-py@0.1.0",
+   "name": "surfcore-py",
+   "version": "0.1.0",
+   "scope": "required",
+   "licenses": [
+    {
+     "expression": "Apache-2.0"
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:cargo/syn@3.0.10",
+   "name": "syn",
+   "version": "3.0.10",
+   "scope": "excluded",
+   "licenses": [
+    {
+     "expression": "MIT OR Apache-2.0"
+    }
+   ],
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "4ae9ccbea3a7b0b09443036490c8f34a8b1b760fd345e5c0dae0aac718faea79"
+    }
+   ],
+   "purl": "pkg:cargo/syn@3.0.10",
+   "externalReferences": [
+    {
+     "type": "vcs",
+     "url": "https://github.com/dtolnay/syn"
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:cargo/target-lexicon@0.13.5",
+   "name": "target-lexicon",
+   "version": "0.13.5",
+   "scope": "excluded",
+   "licenses": [
+    {
+     "expression": "Apache-2.0 WITH LLVM-exception"
+    }
+   ],
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "adb6935a6f5c20170eeceb1a3835a49e12e19d792f6dd344ccc76a985ca5a6ca"
+    }
+   ],
+   "purl": "pkg:cargo/target-lexicon@0.13.5",
+   "externalReferences": [
+    {
+     "type": "vcs",
+     "url": "https://github.com/bytecodealliance/target-lexicon"
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg:cargo/unicode-ident@1.0.27",
+   "name": "unicode-ident",
+   "version": "1.0.27",
+   "scope": "excluded",
+   "licenses": [
+    {
+     "expression": "(MIT OR Apache-2.0) AND Unicode-3.0"
+    }
+   ],
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+    }
+   ],
+   "purl": "pkg:cargo/unicode-ident@1.0.27",
+   "externalReferences": [
+    {
+     "type": "vcs",
+     "url": "https://github.com/dtolnay/unicode-ident"
+    }
+   ]
+  },
+  {
+   "type": "library",
+   "bom-ref": "rust-std",
+   "name": "Rust standard library",
+   "version": "1.99.1",
+   "scope": "required",
+   "licenses": [
+    {
+     "expression": "MIT OR Apache-2.0"
+    }
+   ],
+   "externalReferences": [
+    {
+     "type": "vcs",
+     "url": "https://github.com/rust-lang/rust"
+    }
+   ]
+  },
+  {
+   "type": "file",
+   "bom-ref": "native",
+   "name": "surfcore_py.pyd",
+   "hashes": [
+    {
+     "alg": "SHA-256",
+     "content": "d4aedd765fc0c313c4af37f3cedeedf0b2729b7a283cdb06d15fcb2fe3ab8a86"
+    }
+   ],
+   "licenses": [
+    {
+     "expression": "Apache-2.0"
+    }
+   ]
+  }
+ ],
+ "dependencies": [
+  {
+   "ref": "package",
+   "dependsOn": [
+    "native"
+   ]
+  },
+  {
+   "ref": "native",
+   "dependsOn": [
+    "pkg:cargo/surfcore-py@0.1.0",
+    "rust-std"
+   ]
+  },
+  {
+   "ref": "pkg:cargo/heck@0.5.0",
+   "dependsOn": []
+  },
+  {
+   "ref": "pkg:cargo/libc@0.2.191",
+   "dependsOn": []
+  },
+  {
+   "ref": "pkg:cargo/once_cell@1.21.4",
+   "dependsOn": []
+  },
+  {
+   "ref": "pkg:cargo/proc-macro2@1.0.107",
+   "dependsOn": [
+    "pkg:cargo/unicode-ident@1.0.27"
+   ]
+  },
+  {
+   "ref": "pkg:cargo/pyo3@0.30.1",
+   "dependsOn": [
+    "pkg:cargo/libc@0.2.191",
+    "pkg:cargo/once_cell@1.21.4",
+    "pkg:cargo/pyo3-build-config@0.30.1",
+    "pkg:cargo/pyo3-ffi@0.30.1",
+    "pkg:cargo/pyo3-macros@0.30.1"
+   ]
+  },
+  {
+   "ref": "pkg:cargo/pyo3-build-config@0.30.1",
+   "dependsOn": [
+    "pkg:cargo/target-lexicon@0.13.5"
+   ]
+  },
+  {
+   "ref": "pkg:cargo/pyo3-ffi@0.30.1",
+   "dependsOn": [
+    "pkg:cargo/libc@0.2.191",
+    "pkg:cargo/pyo3-build-config@0.30.1"
+   ]
+  },
+  {
+   "ref": "pkg:cargo/pyo3-macros@0.30.1",
+   "dependsOn": [
+    "pkg:cargo/proc-macro2@1.0.107",
+    "pkg:cargo/pyo3-macros-backend@0.30.1",
+    "pkg:cargo/quote@1.0.47",
+    "pkg:cargo/syn@3.0.10"
+   ]
+  },
+  {
+   "ref": "pkg:cargo/pyo3-macros-backend@0.30.1",
+   "dependsOn": [
+    "pkg:cargo/heck@0.5.0",
+    "pkg:cargo/proc-macro2@1.0.107",
+    "pkg:cargo/quote@1.0.47",
+    "pkg:cargo/syn@3.0.10"
+   ]
+  },
+  {
+   "ref": "pkg:cargo/quote@1.0.47",
+   "dependsOn": [
+    "pkg:cargo/proc-macro2@1.0.107"
+   ]
+  },
+  {
+   "ref": "pkg:cargo/surfcore@0.1.0",
+   "dependsOn": []
+  },
+  {
+   "ref": "pkg:cargo/surfcore-py@0.1.0",
+   "dependsOn": [
+    "pkg:cargo/pyo3@0.30.1",
+    "pkg:cargo/surfcore@0.1.0"
+   ]
+  },
+  {
+   "ref": "pkg:cargo/syn@3.0.10",
+   "dependsOn": [
+    "pkg:cargo/proc-macro2@1.0.107",
+    "pkg:cargo/quote@1.0.47",
+    "pkg:cargo/unicode-ident@1.0.27"
+   ]
+  },
+  {
+   "ref": "pkg:cargo/target-lexicon@0.13.5",
+   "dependsOn": []
+  },
+  {
+   "ref": "pkg:cargo/unicode-ident@1.0.27",
+   "dependsOn": []
+  }
+ ]
+}

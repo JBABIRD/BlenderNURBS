@@ -25,6 +25,6 @@ The same holds for Surfcore Exchange (import and export only), which is built fr
 - No code execution from data (no `eval`, `exec`, `pickle`), and no other program is started.
 - Settings files can only start Surfcore's own commands and a short fixed list of Blender's.
 - Imported files are checked: malformed faces and curves are skipped with a warning (fuzz-tested).
-- Each package is published with its SHA-256 (`*.zip.sha256`).
+- Each package is published with its SHA-256 (`*.zip.sha256`) and the list of its software parts (`*.zip.cdx.json`, CycloneDX 1.6).
 
 Details: `docs/security_review_2026-12-30.md`.

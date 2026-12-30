@@ -31,13 +31,22 @@ ROLES = [("SKIN", "Outer Skin", "Part of the outer skin (needed with Skin: Named
          ("BONNET", "Bonnet", "The bonnet: part of the outer skin"),
          ("BUMPER", "Bumper", "The bumper: the bumper lines, its corners and the start of the wrap around distance look at these surfaces only"),
          ("WINDSCREEN", "Windscreen", "The windscreen: needed for the bonnet rear line and the adult area; the side lines end at its lower corners"),
+         ("GRILLE", "Grille", "The grille: Pendulum Test lists it"),
+         ("TAILGATE", "Tailgate", "The tailgate or boot lid: Pendulum Test lists it"),
+         ("LAMP", "Lamp", "A lamp: its lit surface, reflector or housing. Lamp Visibility names the lit surfaces it is given"),
+         ("LENS", "Lens", "A lamp's clear cover: light goes through it (Lamp Visibility); Pendulum Test counts it as the lamp"),
          ("IGNORED", "Not Skin", "Left out: mirrors, tyres, wipers (the regulation ignores them), inner parts"),
          ("NONE", "Clear", "As any other surface again")]
 COLOURS = {"legal": (0.10, 0.75, 1.0), "plus": (1.0, 0.55, 0.05), "in_legal": (0.25, 0.95, 0.45), "in_plus": (1.0, 0.30, 0.85), "ble": (1.0, 0.95, 0.25),
            "upper": (0.75, 0.55, 1.0), "lower": (0.60, 0.40, 0.95), "corner": (1.0, 0.25, 0.25), "wad": (0.92, 0.92, 0.92), "rear": (0.95, 0.75, 0.45), "wad_plus": (1.0, 0.70, 0.45),
            "CHILD": (0.25, 0.75, 1.0), "ADULT": (1.0, 0.75, 0.25), "setup": (0.55, 0.75, 0.95), "open": (1.0, 0.1, 0.1)}
 STATE = {"handles": [], "cache": {}, "changed": set(), "check": True, "dirty": False, "since": 0.0, "work": None, "result": None, "key": None, "pieces": [],
-         "took": 0.0, "first": None, "memo": {}, "made": {}, "maybe": False, "looks": False, "shown": None, "parts": 0, "batches": None}
+         "took": 0.0, "first": None, "memo": {}, "made": {}, "maybe": False, "looks": False, "shown": None, "parts": 0, "batches": None, "lines": None, "parts_now": None,
+         "tools": {}}
+# Further tools of the tab, each a module of its own (they put themselves in): KEY, on(scene), spans(scene, h) -> (mm behind the car's front, mm ahead of its
+# rear) that it looks at, options(scene, h) -> what its result depends on (for JSON; "draw": only the picture), work(scene, h, parts, o) -> a generator that ends with the result,
+# shown(scene, h, o, r) -> what is drawn, as from `_lines` (all in the car's frame), draw_box(layout, context, h), reset(scene), off(scene)
+TOOLS = []
 
 
 def settings(scene=None):
@@ -45,7 +54,17 @@ def settings(scene=None):
 
 
 def on(h):
-    return bool(h and (h.side or h.ped))
+    return bool(h and (h.side or h.ped or any(t.on(h.id_data) for t in TOOLS)))
+
+
+def lines_on(h):
+    """The lines of UN R127 (carlines.py) are on."""
+    return h.side or h.ped
+
+
+def tool_state(key):
+    """What is kept of a further tool: result, shown, inverse (the car's frame -> the scene's)."""
+    return STATE["tools"].setdefault(key, {})
 
 
 def _redraw():
@@ -62,8 +81,9 @@ AXES = {a + s: v for (a, i) in (("X", 0), ("Y", 1), ("Z", 2)) for s, v in (("P",
 _AXIS_ITEMS = [(k, {"P": "+", "N": "-"}[k[1]] + k[0], "") for k in ("XN", "XP", "YN", "YP", "ZP", "ZN")]
 
 
-def frame(scene=None):
-    """The matrix (4 x 4) from the scene's space to the car's in mm: x to the rear, y to the side (the right one), z up from the ground."""
+def frame(scene=None, attitude=None):
+    """The matrix (4 x 4) from the scene's space to the car's in mm: x to the rear, y to the side (the right one), z up from the ground. attitude: another than
+    the one set (NORMAL, LADEN)."""
     from .units import mm_per_unit
     scene = scene or bpy.context.scene
     h, m = settings(scene), mm_per_unit(scene)
@@ -93,7 +113,7 @@ def frame(scene=None):
         pivot = c * 0.5 * (F[0] + R[0]) + sn * 0.5 * (F[1] + R[1])
     else:
         M[2, 3] = -h.ground * m
-    if h.attitude == "LADEN":
+    if (attitude or h.attitude) == "LADEN":
         dz, p, r = h.laden_height * m, h.laden_pitch, h.laden_roll
     else:
         dz, p, r = h.normal_height * m, h.normal_pitch, h.normal_roll
@@ -196,7 +216,17 @@ def _part(s, M, role, name, mirror):
             i = np.flatnonzero(ok)
             ok[i] = _inside_many(uv[i], k["loops"])
         return ok
-    return cl.Part(P, s.T, s.uv, frames, inside, role, name, lambda: surface()["box"])
+
+    def curvature(uv):
+        """The principal curvature of the larger size."""
+        from . import sc
+        k = surface()
+        b = k["box"]
+        w = np.stack([np.clip(uv[:, 0], b[0], b[1]), np.clip(uv[:, 1], b[2], b[3])], axis=1)
+        return np.frombuffer(sc.surface_curvatures([(k["S"], w.tobytes())], "PMAX")[0], dtype=float)
+    p = cl.Part(P, s.T, s.uv, frames, inside, role, name, lambda: surface()["box"])
+    p.curvature = curvature
+    return p
 
 
 def skin_objects(scene, h, obs=None):
@@ -236,8 +266,8 @@ def _box(d):
     return np.array(d.bound_box) @ M[:3, :3].T + M[:3, 3]
 
 
-def _rows(scene, h, M, reach):
-    """A generator that ends with the skin's objects within `reach` mm of the car's front."""
+def _rows(scene, h, M, front, rear):
+    """A generator that ends with the skin's objects within `front` mm of the car's front and `rear` mm of its rear."""
     cache, changed = STATE["cache"], STATE["changed"]
     if STATE["check"]:
         STATE["check"] = False
@@ -253,19 +283,27 @@ def _rows(scene, h, M, reach):
         B.append(s.box if s is not None and s.box is not None and ob.name not in changed else _box(d))
         if len(B) % 500 == 0:
             yield
-    x = moved(M, np.array(B))[:, :, 0].min(1)
-    return [r for r, v in zip(rows, x) if v < x.min() + reach]
+    x = moved(M, np.array(B))[:, :, 0]
+    a, b = x.min(1), x.max(1)
+    return [rows[i] for i in np.flatnonzero((a < a.min() + front) | (b > b.max() - rear))]
 
 
-def gather(scene, h, reach):
-    """A generator that ends with the Parts within `reach` mm of the car's front, from what is kept where nothing changed, and a key of what they were
-    made from."""
+def within(parts, front, rear):
+    """The Parts within `front` mm of the car's front and `rear` mm of its rear."""
+    if not parts:
+        return []
+    a, b = min(p.lo[0] for p in parts), max(p.hi[0] for p in parts)
+    return [p for p in parts if p.lo[0] < a + front or p.hi[0] > b - rear]
+
+
+def gather(scene, h, front, rear=-1.0):
+    """A generator that ends with the Parts within `front` mm of the car's front and `rear` mm of its rear, from what is kept where nothing changed."""
     M = frame(scene)
     cache, changed = STATE["cache"], STATE["changed"]
-    rows = yield from _rows(scene, h, M, reach)
+    rows = yield from _rows(scene, h, M, front, rear)
     if not rows:
         cache.clear()
-        return [], ("",)
+        return []
     yield
     t = time.perf_counter()
     for ob, d, surface, _role in rows:                              # what is new or changed
@@ -281,7 +319,7 @@ def gather(scene, h, reach):
         if time.perf_counter() - t > SLICE:
             yield
             t = time.perf_counter()
-    parts, key, seen = [], [tuple(np.round(M, 9).ravel())], set()
+    parts, seen = [], set()
     place, made, now = np.round(M, 9).tobytes(), STATE["made"], {}
 
     def part(got, uid, role, name, mirror):
@@ -297,7 +335,6 @@ def gather(scene, h, reach):
         uid = ob.session_uid
         seen.add(uid)
         got = cache[uid]
-        key.append((uid, role, got.mark))
         parts.append(part(got, uid, role, ob.name, False))
         if len(parts) % 300 == 0:
             yield
@@ -306,9 +343,8 @@ def gather(scene, h, reach):
     lo, hi = min(p.lo[1] for p in parts), max(p.hi[1] for p in parts)
     if h.half and (lo > -50.0 or hi < 50.0):
         parts += [part(cache[ob.session_uid], ob.session_uid, role, ob.name, True) for ob, _d, _s, role in rows]
-        key.append("half")
     STATE["made"] = now
-    return parts, tuple(key)
+    return parts
 
 
 # --------------------------------------------------------------------------- the calculation, a step at a time
@@ -364,23 +400,53 @@ def options(scene, h):
                 corner_angle=d(h.corner_angle), gauge=L("gauge"), wads=wads, sphere=L("sphere"), child=(1000.0, 1700.0), adult=(1700.0, L("adult_end")))
 
 
+def _key(parts, o):
+    """What a result was made from: its Parts (their marks hold the car's frame, too) and the options."""
+    return tuple(p.mark for p in parts), json.dumps({k: sorted(v) if isinstance(v, set) else v for k, v in o.items()}, sort_keys=True)
+
+
 def _work(scene):
-    """The generator that ends with the result stored."""
+    """The generator that ends with the results stored."""
     h = settings(scene)
-    t0 = time.perf_counter()
-    o = options(scene, h)
-    parts, key = yield from gather(scene, h, cl.looked_at(o))
-    key = key, json.dumps({k: sorted(v) if isinstance(v, set) else v for k, v in o.items()}, sort_keys=True)
-    if key == STATE["key"]:
+    t0, some = time.perf_counter(), False
+    o = options(scene, h) if lines_on(h) else None
+    spans = {} if o is None else {None: (cl.looked_at(o), -1.0)}
+    for t in TOOLS:
+        if t.on(scene):
+            spans[t.KEY] = t.spans(scene, h)
+    if not spans:
         return
+    parts = yield from gather(scene, h, max(q[0] for q in spans.values()), max(q[1] for q in spans.values()))
     STATE["parts"] = len(parts)
+    inv = np.linalg.inv(frame(scene))
     yield
-    res = yield from cl.calculate(parts, dict(o, memo=STATE["memo"]))
-    STATE["memo"] = res.pop("memo", {})
-    inv = np.linalg.inv(frame(scene)) if parts else np.eye(4)
-    STATE["result"], STATE["key"], STATE["took"] = res, key, time.perf_counter() - t0
-    STATE["lines"] = _lines(h, o, res)
-    STATE["inverse"], STATE["parts_now"], STATE["batches"] = inv, parts, None
+    if o is None:
+        STATE.update(result=None, key=None, lines=None, batches=None)
+    else:
+        P = within(parts, *spans[None])
+        key = _key(P, o)
+        if key != STATE["key"]:
+            res = yield from cl.calculate(P, dict(o, memo=STATE["memo"]))
+            STATE["memo"] = res.pop("memo", {})
+            STATE["result"], STATE["key"], some = res, key, True
+            STATE["lines"], STATE["batches"] = _lines(h, o, res), None
+    STATE["inverse"], STATE["parts_now"] = inv, parts
+    for t in TOOLS:
+        st = tool_state(t.KEY)
+        if t.KEY not in spans:
+            st.clear()
+            continue
+        P, q = within(parts, *spans[t.KEY]), t.options(scene, h)
+        draw = q.get("draw")
+        key = _key(P, {k: v for k, v in q.items() if k != "draw"})
+        if key != st.get("key") or draw != st.get("draw"):
+            yield
+            r = st["result"] if key == st.get("key") else (yield from t.work(scene, h, P, q))
+            st.update(key=key, draw=draw, result=r, shown=t.shown(scene, h, q, r), inverse=inv, batches=None)
+            some = True
+            _redraw()
+    if some:
+        STATE["took"] = time.perf_counter() - t0
 
 
 def _lines(h, o, r):
@@ -510,7 +576,7 @@ def look_again(everything=False):
 
 
 def update_now(scene=None):
-    """All of it at once (scripts, Create Helper Curves). Returns the result."""
+    """All of it at once (scripts, Create Helper Curves). Returns the result of the lines (of a further tool: tool_state(KEY)["result"])."""
     scene = scene or bpy.context.scene
     if not on(settings(scene)):
         return None
@@ -548,11 +614,11 @@ def _shape(M, P):
     return moved(M, P).astype(np.float32)
 
 
-def _batches():
-    """What the graphics card draws, made once after each calculation."""
+def _batches(got, inv):
+    """What the graphics card draws, made once after each calculation. Of `got`: lines, areas, open; fills [(triangles, (r, g, b, a), moved by (mm, car's
+    frame))], thin [(pairs of points, colour)] (lines that lie on nothing)."""
     from gpu_extras.batch import batch_for_shader
     import gpu
-    got, inv = STATE["lines"], STATE["inverse"]
     line, flat = gpu.shader.from_builtin('POLYLINE_UNIFORM_COLOR'), gpu.shader.from_builtin('UNIFORM_COLOR')
     up = np.array([0.0, 0.0, 1.0])
 
@@ -561,12 +627,18 @@ def _batches():
         O = np.repeat(a[None], len(P), axis=0)
         O[:, 1] = np.clip(P[:, 1] / 700.0, -1.0, 1.0)
         return P + O / np.linalg.norm(O, axis=1)[:, None]
-    out = {"lines": [], "areas": [], "open": None}
+    out = {"lines": [], "areas": [], "open": None, "fills": [], "thin": []}
     for _name, group, colour, pieces in got["lines"]:
         seg = [np.repeat(lifted(F), 2, axis=0)[1:-1] for S in pieces for F in S if len(F) > 1]
         if seg:
             out["lines"].append((colour, 3.0 if group in ("border", "side", "inner") else 2.0,
                                  batch_for_shader(line, 'LINES', {"pos": _shape(inv, np.concatenate(seg))})))
+    for T, colour, way in got.get("fills", ()):
+        if len(T):
+            out["fills"].append((colour, batch_for_shader(flat, 'TRIS', {"pos": _shape(inv, T.reshape(-1, 3) + np.asarray(way, float))})))
+    for Q, colour in got.get("thin", ()):
+        if len(Q):
+            out["thin"].append((colour, batch_for_shader(line, 'LINES', {"pos": _shape(inv, Q)})))
     for k, T in got["areas"].items():
         if len(T):
             out["areas"].append((k, batch_for_shader(flat, 'TRIS', {"pos": _shape(inv, T.reshape(-1, 3) + 4.0 * up)})))
@@ -575,13 +647,31 @@ def _batches():
     return out
 
 
+class _Lines:
+    """The lines of UN R127 as one of the states below."""
+
+    def get(self, k, other=None):
+        return STATE["lines"] if k == "shown" else STATE.get(k, other)
+
+    def __getitem__(self, k):
+        return self.get(k)
+
+    def __setitem__(self, k, v):
+        STATE[k] = v
+
+
+def _drawn(h):
+    """What there is to draw: [state with shown, inverse, batches]."""
+    out = [_Lines()] if lines_on(h) and STATE["lines"] else []
+    return out + [st for t in TOOLS if t.on(h.id_data) for st in [tool_state(t.KEY)] if st.get("shown")]
+
+
 def _setup_lines(scene):
     """Ground, centre plane and arrow in scene space: (triangles of the ground, lines)."""
     M = frame(scene)
     inv = np.linalg.inv(M)
     x0, x1, w, top = -400.0, 3000.0, 1100.0, 1400.0
-    r = STATE["result"]
-    if r and STATE.get("parts_now"):
+    if on(settings(scene)) and STATE.get("parts_now"):
         x0 = min(p.lo[0] for p in STATE["parts_now"]) - 400.0
         x1 = x0 + 3400.0
     G = [(x0, -w, 0), (x1, -w, 0), (x1, w, 0), (x0, w, 0)]
@@ -619,14 +709,17 @@ def _draw():
                 line.uniform_float("lineWidth", w)
                 line.uniform_float("color", (*c, a))
                 batch_for_shader(line, 'LINES', {"pos": P}).draw(line)
-        if on(h) and STATE.get("lines"):
-            if STATE["batches"] is None:
-                STATE["batches"] = _batches()
-            b = STATE["batches"]
+        for st in _drawn(h):
+            if st.get("batches") is None:
+                st["batches"] = _batches(st["shown"], st["inverse"])
+            b = st["batches"]
             gpu.state.depth_test_set('LESS_EQUAL')
             flat.bind()
             for k, batch in b["areas"]:
                 flat.uniform_float("color", (*COLOURS[k], 0.22))
+                batch.draw(flat)
+            for colour, batch in b["fills"]:
+                flat.uniform_float("color", colour)
                 batch.draw(flat)
             line.bind()
             line.uniform_float("viewportSize", size)
@@ -634,6 +727,10 @@ def _draw():
                 gpu.state.depth_test_set(test)
                 for colour, w, batch in b["lines"]:
                     line.uniform_float("lineWidth", w)
+                    line.uniform_float("color", (*COLOURS[colour], alpha))
+                    batch.draw(line)
+                line.uniform_float("lineWidth", 1.0)
+                for colour, batch in b["thin"]:
                     line.uniform_float("color", (*COLOURS[colour], alpha))
                     batch.draw(line)
             gpu.state.depth_test_set('NONE')
@@ -659,6 +756,8 @@ def beside(q, way, w, tall, far, points, used):
         y = q[1] + way[1] * far - (0.0 if way[1] > 0.35 else tall if way[1] < -0.35 else 0.5 * tall)
         # (a little further away, or along the line)
         tries = [(0.4 * tall * (i * way[0] - 2.0 * j * way[1]), 0.4 * tall * (i * way[1] + 2.0 * j * way[0])) for j in (0, 1, -1, 2, -2, 4, -4, 8, -8, 12, -12, 16, -16) for i in range(4)]
+        up = 1.0 if way[1] > -0.35 else -1.0                         # (many texts at one place: above each other)
+        tries += [(0.0, 1.6 * tall * i * up) for i in (1, 2, 3, 4, 5, 6)]
     least, best, pad = None, (x, y), 0.3 * tall
     for a, b in tries:
         u, v = x + a, y + b
@@ -682,8 +781,8 @@ def _draw_text():
     text = []
     if h.show_setup:
         text.append((_setup_lines(scene)[4], "front", "setup", None, None))
-    if on(h) and STATE.get("lines"):
-        got, inv = STATE["lines"], STATE["inverse"]
+    for st in _drawn(h):
+        got, inv = st["shown"], st["inverse"]
         if got["marks"]:
             at = [(viewmath.location_3d_to_region_2d(region, rv, moved(inv, p[None])[0]), c) for p, c in got["marks"]]
             at = [(q, c) for q, c in at if q is not None]
@@ -695,8 +794,9 @@ def _draw_text():
     blf.shadow(0, 6, 0.0, 0.0, 0.0, 0.85)                           # (6: a dark edge round the letters)
     blf.shadow_offset(0, 0, 0)
     used, tall, points = [], blf.dimensions(0, "Ag0")[1], np.zeros((0, 2))
-    if STATE.get("lines") and len(text) > 1 and len(STATE["lines"]["points"]):
-        P = moved(STATE["inverse"], STATE["lines"]["points"])
+    P = [moved(st["inverse"], st["shown"]["points"]) for st in _drawn(h)] if len(text) > 1 else []
+    if sum(map(len, P)):
+        P = np.concatenate(P)
         X = np.concatenate([P, np.ones((len(P), 1))], axis=1) @ viewmath.projection(region, rv).T
         X = X[X[:, 3] > 1e-9]
         points = (X[:, :2] / X[:, 3:] * 0.5 + 0.5) * (region.width, region.height)
@@ -778,17 +878,19 @@ def off_skin(parts, crv, samples=33):
     return far
 
 
-def make_curves(context, tol=0.05, what=("border", "side", "inner", "ble", "upper", "lower", "rear", "wad")):
-    """The lines as curves in a group for each connected line: [(group's name, curve objects, off the skin in mm)]."""
+def make_curves(context, tol=0.05, what=("border", "side", "inner", "ble", "upper", "lower", "rear", "wad", "tool")):
+    """The lines as curves in a group for each connected line: [(group's name, curve objects, off the skin in mm; None: it does not lie on it)]."""
     from .cadshare import _parent, new_group
     from .curveedit import new_curve
     from .grouping import alias_name
     scene = context.scene
-    if update_now(scene) is None:
+    if not on(settings(scene)):
         return []
-    got, inv, parts, out = STATE["lines"], STATE["inverse"], STATE["parts_now"], []
-    for name, group, _c, sets in got["lines"]:
-        if group not in what:
+    update_now(scene)
+    inv, parts, out = STATE["inverse"], STATE["parts_now"], []
+    for name, group, _c, sets in [q for st in _drawn(settings(scene)) for q in st["shown"]["lines"]]:
+        # (a further tool's lines: "tool", those that lie on nothing: "tool free")
+        if group.split()[0] not in what:
             continue
         runs = [R for S in sets for F in S if len(F) > 1 for R in _smooth_runs(F)]
         made, far = [], 0.0
@@ -802,7 +904,7 @@ def make_curves(context, tol=0.05, what=("border", "side", "inner", "ble", "uppe
             cv = np.array(c[2], float)
             cv[0], cv[-1] = R[0], R[-1]                              # (exactly the same corner points on both curves)
             c = c[0], c[1], [tuple(p) for p in cv.tolist()], c[3]
-            far = max(far, off_skin(parts, c))
+            far = max(far, off_skin(parts, c)) if group != "tool free" else None
             made.append((c[0], c[1], [tuple(p) for p in moved(inv, cv).tolist()], c[3]))
         if made:
             g = new_group(context, alias_name(name))
@@ -818,7 +920,7 @@ def make_curves(context, tol=0.05, what=("border", "side", "inner", "ble", "uppe
 # --------------------------------------------------------------------------- operators
 
 class SURFCORE_OT_car_setup(bpy.types.Operator):
-    """Car Setup: which way the car faces, its centre plane, the ground and the attitude, and which surfaces are bonnet, bumper and windscreen.
+    """Car Setup: which way the car faces, its centre plane, the ground and the attitude, and which surfaces are bonnet, bumper, windscreen, lamps ...
     The other tools of Design Helper read it. Opens and closes its box; it moves nothing"""
     bl_idname = "surfcore.car_setup"
     bl_label = "Car Setup"
@@ -862,7 +964,7 @@ class SURFCORE_OT_pedestrian_lines(bpy.types.Operator):
 
 
 class SURFCORE_OT_helper_curves(bpy.types.Operator):
-    """Create Helper Curves: the lines shown by Bonnet Side Line and Pedestrian Lines as curves, one group for each line; those of a border share their corner
+    """Create Helper Curves: the lines shown by the tools of Design Helper as curves, one group for each line; those of a border share their corner
     points. For trimming, projecting and aligning"""
     bl_idname = "surfcore.helper_curves"
     bl_label = "Create Helper Curves"
@@ -870,6 +972,7 @@ class SURFCORE_OT_helper_curves(bpy.types.Operator):
     border: BoolProperty(name="Border", default=True, description="The side lines, joined with the line 1000 mm from the ground")
     inner: BoolProperty(name="Border Inside", default=True, description="The border inside it (82.5 mm)")
     others: BoolProperty(name="Pedestrian Lines", default=True, description="Leading edge, bumper lines, wrap around distances, bonnet rear line")
+    tools: BoolProperty(name="Other Tools", default=True, description="The lines of the other tools of Design Helper that are on")
     tolerance: FloatProperty(name="Tolerance", default=0.00005, min=1e-7, unit='LENGTH', precision=4, description="How far the curves may lie from the points of the lines")
 
     @classmethod
@@ -880,16 +983,18 @@ class SURFCORE_OT_helper_curves(bpy.types.Operator):
         from .curveedit import _select
         from .units import mm_per_unit
         if not on(settings(context.scene)):
-            self.report({'WARNING'}, "Create Helper Curves: switch Bonnet Side Line or Pedestrian Lines on first")
+            self.report({'WARNING'}, "Create Helper Curves: switch a tool of Design Helper on first")
             return {'CANCELLED'}
-        what = (("border", "side") if self.border else ()) + (("inner",) if self.inner else ()) + (("ble", "upper", "lower", "rear", "wad") if self.others else ())
+        what = (("border", "side") if self.border else ()) + (("inner",) if self.inner else ()) + (("ble", "upper", "lower", "rear", "wad") if self.others else ()) + (
+            ("tool",) if self.tools else ())
         made = make_curves(context, self.tolerance * mm_per_unit(context.scene), what)
         if not made:
             self.report({'WARNING'}, "Create Helper Curves: no lines found on the model")
             return {'CANCELLED'}
         _select(context, [o for _n, obs, _f in made for o in obs])
-        self.report({'INFO'}, f"Create Helper Curves: {sum(len(m[1]) for m in made)} curves in {len(made)} groups, at most "
-                              f"{max(m[2] for m in made):.3f} mm off the skin ({', '.join(f'{n} {f:.3f}' for n, _o, f in made)})")
+        lying = [(n, f) for n, _o, f in made if f is not None]
+        self.report({'INFO'}, f"Create Helper Curves: {sum(len(m[1]) for m in made)} curves in {len(made)} groups" + ("" if not lying else
+                              f", at most {max(f for _n, f in lying):.3f} mm off the skin ({', '.join(f'{n} {f:.3f}' for n, f in lying)})"))
         return {'FINISHED'}
 
 
@@ -902,28 +1007,36 @@ class SURFCORE_OT_helper_remove(bpy.types.Operator):
     def execute(self, context):
         h = settings(context.scene)
         h.side = h.ped = h.show_setup = h.open_setup = False
+        for t in TOOLS:
+            t.off(context.scene)
+        STATE["tools"].clear()
         STATE.update(lines=None, result=None, key=None, batches=None, parts_now=None, memo={}, made={})
         STATE["cache"].clear()
         _redraw()
         return {'FINISHED'}
 
 
+def unset(group, names, prefix="h_"):
+    """These settings as they come."""
+    for n in names:
+        if prefix + n in group:                                     # (a length: units.real_length_property)
+            del group[prefix + n]
+        group.property_unset(n)
+
+
 class SURFCORE_OT_helper_reset(bpy.types.Operator):
-    """Every value of the two tools back to that of the regulation (UN R127, 04 series, Supplement 2), the Car Setup Addition to 2 degrees outwards"""
+    """Every value of the tools that are on back to that of the regulation or, where there is none, to the start value; the Car Setup Addition to 2 degrees outwards"""
     bl_idname = "surfcore.helper_reset"
     bl_label = "Reset to Legal Values"
     bl_options = {'UNDO', 'INTERNAL'}
 
     def execute(self, context):
         h = settings(context.scene)
-        for n in VALUES:
-            if n in ANGLES:
-                h.property_unset(n)
-            else:
-                k = "h_" + n
-                if k in h:
-                    del h[k]
-                h.property_unset(n)
+        if lines_on(h):
+            unset(h, VALUES)
+        for t in TOOLS:
+            if t.on(context.scene):
+                t.reset(context.scene)
         look_again()
         _redraw()
         return {'FINISHED'}
@@ -998,16 +1111,21 @@ def draw_control(layout, context):
         _draw_side(layout.box(), h)
     if h.ped:
         _draw_ped(layout.box(), h)
+    for t in TOOLS:
+        if t.on(context.scene):
+            t.draw_box(layout.box(), context, h)
     if on(h):
         b = layout.box().column(align=True)
         b.prop(h, "labels")
-        b.prop(h, "spacing")
+        if lines_on(h):
+            b.prop(h, "spacing")
         b.operator("surfcore.helper_curves")
         b.operator("surfcore.helper_reset")
         b.operator("surfcore.helper_remove")
-        b.label(text=SOURCE)
+        if lines_on(h):
+            b.label(text=SOURCE)
         b.label(text=AID)
-        r = STATE["result"]
+        r = STATE["result"] if lines_on(h) else None
         if r:
             for n in r["notes"]:
                 _wrapped(b, context, n)
@@ -1018,7 +1136,7 @@ def draw_control(layout, context):
 def _wrapped(col, context, text):
     """A text over as many lines as the sidebar needs."""
     from .palette import text_width
-    w = max(120.0, (context.region.width if context.region else 280) / context.preferences.system.ui_scale - 50.0)
+    w = max(120.0, (context.region.width if context.region else 280) / context.preferences.system.ui_scale - 88.0)      # (the box, the tabs and the icon)
     row = ""
     icon = 'INFO'
     for word in text.split():
@@ -1124,6 +1242,7 @@ def _changed(_self, _context):
 
 def _length(name, metres, label, text, **kw):
     from .units import real_length_property
+    kw.setdefault("precision", 4)                                   # (0.445 m, not 0.44)
     return real_length_property("h_" + name, metres, name=label, description=text, update=_changed, **kw)
 
 
@@ -1239,6 +1358,7 @@ def _on_load(*_):
     STATE["cache"].clear()
     STATE["changed"].clear()
     STATE.update(work=None, dirty=False, result=None, key=None, lines=None, batches=None, parts_now=None, took=0.0, memo={}, made={}, maybe=False, shown=None)
+    STATE["tools"].clear()
     forget()
 
 
@@ -1263,6 +1383,7 @@ def unregister():
         bpy.types.SpaceView3D.draw_handler_remove(hd, 'WINDOW')
     STATE.update(handles=[], work=None, result=None, key=None, lines=None, batches=None, parts_now=None)
     STATE["cache"].clear()
+    STATE["tools"].clear()
     if hasattr(bpy.types.Scene, "surfcore_helper"):
         del bpy.types.Scene.surfcore_helper
     bpy.utils.unregister_class(SURFCORE_OT_helper_curves)

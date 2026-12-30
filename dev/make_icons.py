@@ -2759,6 +2759,33 @@ def _(ic):
         ic.ring(p, 4, EDT, 4)
 
 
+@icon("Pendulum Test")
+def _(ic):
+    # the impactor on its arm in front of a bumper
+    ic.line([(14, 62), (20, 40)], CRV, 3)
+    ic.line([(16, 6), (16, 42)], EDT, 6)
+    ic.line([(17, 14), (28, 18), (28, 26), (17, 30)], EDT, 5)
+    ic.line([(62, 8), (38, 10), (34, 22), (38, 34), (62, 50)], FG, 5)
+
+
+@icon("Lamp Visibility")
+def _(ic):
+    # a lamp and the angles it is seen from
+    ic.ring((14, 30), 9, FG, 5)
+    ic.line([(26, 36), (58, 58)], EDT, 4)
+    ic.line([(26, 24), (58, 6)], EDT, 4)
+    ic.line([(58, 58), (62, 44), (62, 20), (58, 6)], EDT, 4)
+
+
+@icon("Radar Area")
+def _(ic):
+    # a sensor behind a leaning skin, its beam
+    ic.line([(26, 4), (30, 30), (44, 60)], FG, 5)
+    ic.line([(8, 26), (8, 38)], EDT, 7)
+    ic.line([(13, 36), (56, 52)], EDT, 3)
+    ic.line([(13, 28), (56, 12)], EDT, 3)
+
+
 @icon("Create Helper Curves")
 def _(ic):
     ic.line([(4, 10), (10, 34), (28, 46), (60, 50)], FG, 5)

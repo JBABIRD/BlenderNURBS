@@ -72,6 +72,9 @@ from . import accelsurf, angdev, autoalign, ballcorner, bendman, blendedit, corn
 from . import fdesign, featuremod, featman, gextrap, objoffset, trimedge, objeditor, objeditman
 from . import unifyobject
 from . import designhelper
+from . import pendulumtool
+from . import lamptool
+from . import radartool
 from . import handchange, softmod, symmodel, wrapcv, conformman, rigrecord, tubeman, draftman
 from . import planeman
 from . import vecman
@@ -3179,6 +3182,9 @@ def register():
     orient.register()
     unifyobject.register()
     designhelper.register()
+    pendulumtool.register()
+    lamptool.register()
+    radartool.register()
     dynmeasure.register()
     construct.register()
     rigs.register()
@@ -3266,6 +3272,9 @@ def unregister():
     rigs.unregister()
     construct.unregister()
     dynmeasure.unregister()
+    radartool.unregister()
+    lamptool.unregister()
+    pendulumtool.unregister()
     designhelper.unregister()
     unifyobject.unregister()
     orient.unregister()
