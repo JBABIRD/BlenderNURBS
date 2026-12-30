@@ -15,6 +15,19 @@ A fixed security problem is named in the notes of the version that fixes it.
 - New: CONTRIBUTING.md, docs/release_notes.md.
 - Tested on Blender 5.3 and 5.2 LTS.
 
+## v0.495.0 (2026-12-30)
+
+**Pick B-Side, Qcheck (Unify Object Normals, Surface Checker) and Design Helper**
+
+- Pick B-Side: one click picks the whole inner side of a part with a wall thickness, with its ribs and the narrow faces of the material thickness.
+- Unify Object Normals: all normals of an object made to agree and turned to the outside in one click; once more turns them all round.
+- Surface Checker: a finished part against the limits of a phase (Concept, Development, Class A, Final Release, all editable): G0 to G3, mini edges, duplicates, flipped and folded surfaces and more, with marks in the view and a report.
+- Inversions: closed areas of an outward curved skin that are hollow in every direction, like a shallow lake, with their depth; a recommendation, never a fault. The Hollow Map shows where a valley is about to become one.
+- Design Helper: the lines of the pedestrian rules (UN R127) on a car's front, live on the model: bonnet side line with an addition for the real car, joined with the line 1000 mm from the ground, bumper lines, wrap around distances, head areas; also as curves. A design aid, no proof of approval.
+- Delete: many surfaces go in one step (5246 surfaces in 0.4 s, 45 s before).
+- Security: a Surfcore marking menu file from somebody else could start any Blender command behind any label; now only Surfcore's own commands and a short list of Blender's are taken. New security review (docs/security_review_2026-12-30.md).
+- Tested on Blender 5.3 and 5.2 LTS.
+
 ## v0.494.0 (2026-12-29)
 
 **Advanced switch solution and Shader Library in Surfcore Exchange too**

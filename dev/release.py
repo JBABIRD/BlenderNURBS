@@ -66,6 +66,7 @@ PUBLISH = [
     # (recordings the tests without Blender read: dev/run_plain_tests.py runs from the published files)
     "alias_check/combine_2027.json", "alias_check/fit_curve_*2027.json", "alias_check/project_curve_fit_*2027.json", "alias_check/surface_from_subdiv_2027.json",
     "alias_check/sketch_*2027.json",
+    "alias_check/align_curved_2027.json",            # (read by surfcore/tests/align_alias.rs)
 ]
 NEVER = {"dev/board_rows.json", "dev/release_local.json"}
 # Of alias_check's subfolders only readable test data: an Alias scene saved there (packed, so find_private cannot look

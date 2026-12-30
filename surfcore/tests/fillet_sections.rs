@@ -11,7 +11,8 @@ const DATA: &str = include_str!("../../alias_check/data/fillet_sections_2027.txt
 
 /// The rows "a b c [(x, y), ...]" of a section of the file: the numbers before the list, and the CVs.
 fn rows(from: &str, to: &str) -> Vec<(Vec<f64>, Vec<(f64, f64)>)> {
-    let part = DATA.split(from).nth(1).unwrap().split(to).next().unwrap();
+    let data = DATA.replace('\r', "");          // (a checkout on Windows may have changed the line ends)
+    let part = data.split(from).nth(1).unwrap().split(to).next().unwrap();
     part.lines()
         .filter_map(|l| {
             let (head, rest) = l.split_once('[')?;
