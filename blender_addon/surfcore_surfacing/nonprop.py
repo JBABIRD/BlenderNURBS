@@ -1183,7 +1183,7 @@ def pick_box(context, a, b, how):
     if context.mode != 'OBJECT' or mode in ("CV", "HULL", "FACE", "FACE_LOOP", "EDGE"):
         return
     p = picture(pane)
-    mode, obs, seen = {"CHAIN": "SURFACES", "LAYER": "OBJECT"}.get(mode, mode), [], set()
+    mode, obs, seen = {"CHAIN": "SURFACES", "BSIDE": "SURFACES", "LAYER": "OBJECT"}.get(mode, mode), [], set()
     for i in np.unique(p.own[nm._cut(p.A, p.B, lo, hi)[2]]).tolist():
         ob = context.scene.objects.get(p.lines[i][0].name)
         if ob is None or ob.name in seen or not matches(ob, mode):

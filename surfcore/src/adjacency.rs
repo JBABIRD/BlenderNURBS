@@ -33,16 +33,16 @@ pub struct Contact {
     pub shared_length: f64,
 }
 
-struct Sample {
-    p: Vec3,
-    n: Vec3,
-    uv: (f64, f64),
+pub(crate) struct Sample {
+    pub p: Vec3,
+    pub n: Vec3,
+    pub uv: (f64, f64),
     /// how far the boundary runs from the chord to the next sample (at the middle)
-    sag: f64,
+    pub sag: f64,
 }
 
 /// Point and first derivatives (without allocating where the degrees allow).
-fn derivs1(s: &NurbsSurface, u: f64, v: f64) -> (Vec3, Vec3, Vec3) {
+pub(crate) fn derivs1(s: &NurbsSurface, u: f64, v: f64) -> (Vec3, Vec3, Vec3) {
     if s.degree_u <= SMALL_DEGREE && s.degree_v <= SMALL_DEGREE {
         let d = s.derivs2(u, v, 1);
         return (d[0][0], d[1][0], d[0][1]);
@@ -97,7 +97,7 @@ fn sample_face(f: &FaceBoundary, step: f64) -> Vec<Vec<Sample>> {
 
 /// Distance from `p` to a face's true boundary near segment `k` of its samples `lp` (at `t` along it):
 /// Gauss-Newton steps on the surface along the uv loop, within the segments before and after.
-fn boundary_distance(s: &NurbsSurface, lp: &[Sample], k: usize, t: f64, p: Vec3, eps: f64) -> f64 {
+pub(crate) fn boundary_distance(s: &NurbsSurface, lp: &[Sample], k: usize, t: f64, p: Vec3, eps: f64) -> f64 {
     let m = lp.len() as i64;
     let (lo, hi) = (-1.0, 2.0);
     let mut x = t;
@@ -124,7 +124,7 @@ fn boundary_distance(s: &NurbsSurface, lp: &[Sample], k: usize, t: f64, p: Vec3,
     best
 }
 
-fn seg_closest(p: Vec3, a: Vec3, b: Vec3) -> (f64, f64) {
+pub(crate) fn seg_closest(p: Vec3, a: Vec3, b: Vec3) -> (f64, f64) {
     let ab = b - a;
     let l2 = ab.norm2();
     let t = if l2 == 0.0 { 0.0 } else { ((p - a).dot(ab) / l2).clamp(0.0, 1.0) };

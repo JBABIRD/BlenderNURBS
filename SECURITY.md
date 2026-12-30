@@ -18,10 +18,13 @@ Only the latest release receives fixes.
 The same holds for Surfcore Exchange (import and export only), which is built from the same modules.
 
 - No network access of any kind; the extension manifest declares only the `files` permission.
-- Reads files only when the user imports them (IGES, STEP); writes files only on export, to the path the user chooses, plus a
-  hash-verified copy of its own native module in the extension's user folder.
+- Reads IGES, STEP and settings files only when the user picks them. By itself it reads only its own settings and, for the marking menus,
+  the profile of an installed Alias (on this computer, nothing is sent anywhere). Writes files on
+  export, to the path the user chooses, its settings and the optional shader library in Blender's user folders, a small picture in the
+  temp folder, and a hash-verified copy of its own native module in the extension's user folder.
 - No code execution from data (no `eval`, `exec`, `pickle`), and no other program is started.
+- Settings files can only start Surfcore's own commands and a short fixed list of Blender's.
 - Imported files are checked: malformed faces and curves are skipped with a warning (fuzz-tested).
 - Each package is published with its SHA-256 (`*.zip.sha256`).
 
-Details: `docs/security_review_2026-11-25.md`.
+Details: `docs/security_review_2026-12-30.md`.

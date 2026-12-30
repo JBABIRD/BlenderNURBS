@@ -9,6 +9,7 @@
 //! Edges: "U0", "U1", "V0", "V1". Ends: "start", "end". Levels: "G0".."G3".
 
 mod meshops_py;
+mod surfcheck_py;
 
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -564,6 +565,73 @@ fn open_share<'py>(py: Python<'py>, points: &[u8], tris: &[u8], at: &[u8], norma
     Ok(PyBytes::new(py, &out.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>()))
 }
 
+/// Unify Object Normals (surfcore::sides): which faces run along each other within `tol` and, where nothing is that near, within
+/// `wide`: [(a, b, gap, length running against each other, along each other, on each other with normals alike, opposite, how far they
+/// go on into each other 0 .. 1, length with no third one there, found with the wide search)], and per face (length of the boundary, of it free).
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+fn face_meets(py: Python<'_>, faces: Vec<(SurfT, Loops)>, tol: f64, wide: f64) -> PyResult<(Vec<(usize, usize, f64, f64, f64, f64, f64, f64, f64, bool)>, Vec<(f64, f64)>)> {
+    let surfs: Vec<(NurbsSurface, Loops)> = faces.into_iter().map(|(s, l)| Ok((to_surface(s)?, l))).collect::<PyResult<_>>()?;
+    let (m, r) = py.detach(|| {
+        let fb: Vec<surfcore::adjacency::FaceBoundary> = surfs.iter().map(|(s, l)| surfcore::adjacency::FaceBoundary { surface: s, loops: l }).collect();
+        surfcore::sides::meets(&fb, tol, wide)
+    });
+    Ok((m.iter().map(|m| (m.a, m.b, m.gap, m.against, m.along, m.on_alike, m.on_opposite, m.open, m.lone, m.wide)).collect(), r.iter().map(|r| (r.length, r.free)).collect()))
+}
+
+/// The winding number of triangles at points on them (surfcore::sides::turning). Bytes: points, at float64 x 3, tris uint32 x 3, own (the
+/// triangle each point lies in) uint32; returns float64.
+#[pyfunction]
+fn turning<'py>(py: Python<'py>, points: &[u8], tris: &[u8], at: &[u8], own: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
+    let p3 = |b: &[u8]| -> Vec<[f64; 3]> {
+        b.chunks_exact(24).map(|c| std::array::from_fn(|k| f64::from_le_bytes(c[8 * k..8 * k + 8].try_into().unwrap()))).collect()
+    };
+    let u = |b: &[u8]| -> Vec<u32> { b.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect() };
+    let t: Vec<[u32; 3]> = u(tris).chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+    let (p, a, o) = (p3(points), p3(at), u(own));
+    if a.len() != o.len() || t.iter().flatten().any(|&i| i as usize >= p.len()) {
+        return Err(pyo3::exceptions::PyValueError::new_err("turning: arrays do not fit together"));
+    }
+    let at: Vec<_> = a.into_iter().zip(o).collect();
+    let out = py.detach(|| surfcore::sides::turning(&p, &t, &at));
+    Ok(PyBytes::new(py, &out.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>()))
+}
+
+/// The winding number of triangles at points, in the shares of the triangles numbered alike in `of` (surfcore::sides::turning_shares). Bytes:
+/// points, at float64 x 3, tris uint32 x 3, of (below n) uint32; returns float64, points x n.
+#[pyfunction]
+fn turning_shares<'py>(py: Python<'py>, points: &[u8], tris: &[u8], of: &[u8], n: usize, at: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
+    let p3 = |b: &[u8]| -> Vec<[f64; 3]> {
+        b.chunks_exact(24).map(|c| std::array::from_fn(|k| f64::from_le_bytes(c[8 * k..8 * k + 8].try_into().unwrap()))).collect()
+    };
+    let u = |b: &[u8]| -> Vec<u32> { b.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect() };
+    let t: Vec<[u32; 3]> = u(tris).chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+    let (p, a, o) = (p3(points), p3(at), u(of));
+    if o.len() != t.len() || o.iter().any(|&k| k as usize >= n) || t.iter().flatten().any(|&i| i as usize >= p.len()) {
+        return Err(pyo3::exceptions::PyValueError::new_err("turning_shares: arrays do not fit together"));
+    }
+    let out = py.detach(|| surfcore::sides::turning_shares(&p, &t, &o, n, &a));
+    Ok(PyBytes::new(py, &out.iter().flatten().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>()))
+}
+
+/// Which side of points on triangles is outside, by counting what rays meet (surfcore::sides::parity). Bytes: points, at, normals float64 x 3,
+/// tris uint32 x 3; returns float64 x 2.
+#[pyfunction]
+fn ray_parity<'py>(py: Python<'py>, points: &[u8], tris: &[u8], at: &[u8], normals: &[u8], n: usize, lift: f64) -> PyResult<Bound<'py, PyBytes>> {
+    let p3 = |b: &[u8]| -> Vec<[f64; 3]> {
+        b.chunks_exact(24).map(|c| std::array::from_fn(|k| f64::from_le_bytes(c[8 * k..8 * k + 8].try_into().unwrap()))).collect()
+    };
+    let t: Vec<[u32; 3]> =
+        tris.chunks_exact(12).map(|c| std::array::from_fn(|k| u32::from_le_bytes(c[4 * k..4 * k + 4].try_into().unwrap()))).collect();
+    let (p, a, w) = (p3(points), p3(at), p3(normals));
+    if a.len() != w.len() || t.iter().flatten().any(|&i| i as usize >= p.len()) {
+        return Err(pyo3::exceptions::PyValueError::new_err("ray_parity: arrays do not fit together"));
+    }
+    let at: Vec<_> = a.into_iter().zip(w).collect();
+    let out = py.detach(|| surfcore::sides::parity(&p, &t, &at, n, lift));
+    Ok(PyBytes::new(py, &out.iter().flat_map(|x| [x.0, x.1]).flat_map(f64::to_le_bytes).collect::<Vec<u8>>()))
+}
+
 /// Pick Visible: which meshes are met first by the rays of a grid of pixels. meshes: (points as float32 x 3, triangles as
 /// uint32 x 3, the 16 numbers of object -> clip space row by row); grid = (x0, y0, step, nx, ny, width, height).
 #[pyfunction]
@@ -995,6 +1063,47 @@ fn face_contacts(faces: Vec<(SurfT, Loops)>, search: f64) -> PyResult<Vec<(usize
         .into_iter()
         .map(|c| (c.a, c.b, c.max_gap, c.max_angle_deg, c.shared_length))
         .collect())
+}
+
+type MeshBytes<'py> = (Bound<'py, PyBytes>, Bound<'py, PyBytes>, [f64; 12]);
+type MeshData = Vec<(Vec<[f64; 3]>, Vec<[u32; 3]>)>;
+
+/// Faces' triangles in mm: (points as float32 x 3, triangles as uint32 x 3, the 12 numbers of object -> mm row by row).
+fn meshes_in_mm(raw: &[(&[u8], &[u8], [f64; 12])]) -> Option<MeshData> {
+    let four = |b: &[u8], k: usize| -> [u8; 4] { b[k..k + 4].try_into().unwrap() };
+    let data = surfcore::par::map(raw, 16, |(p, t, m)| {
+        let ps: Vec<[f64; 3]> = p.chunks_exact(12).map(|b| {
+            let v: [f64; 3] = std::array::from_fn(|k| f32::from_le_bytes(four(b, 4 * k)) as f64);
+            std::array::from_fn(|r| m[4 * r] * v[0] + m[4 * r + 1] * v[1] + m[4 * r + 2] * v[2] + m[4 * r + 3])
+        }).collect();
+        let ts: Vec<[u32; 3]> = t.chunks_exact(12).map(|b| std::array::from_fn(|k| u32::from_le_bytes(four(b, 4 * k)))).collect();
+        (ps, ts)
+    });
+    let bad = data.iter().any(|(p, t)| t.iter().flatten().any(|&i| i as usize >= p.len()) || p.iter().flatten().any(|x| !x.is_finite()));
+    (!bad).then_some(data)
+}
+
+/// Pick B-Side: which faces have a common edge [(a, b, length, share where more faces meet)] and per face (length of its border, length without a neighbour), in mm.
+/// faces: see meshes_in_mm; gap: the largest gap between neighbours.
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+fn part_neighbours(py: Python<'_>, faces: Vec<MeshBytes<'_>>, gap: f64) -> PyResult<(Vec<(usize, usize, f64, f64)>, Vec<(f64, f64)>)> {
+    let raw: Vec<(&[u8], &[u8], [f64; 12])> = faces.iter().map(|(p, t, m)| (p.as_bytes(), t.as_bytes(), *m)).collect();
+    py.detach(|| meshes_in_mm(&raw).map(|d| surfcore::wallside::neighbours(&d, gap)))
+        .ok_or_else(|| PyValueError::new_err("part_neighbours: arrays do not fit together"))
+}
+
+/// Pick B-Side: the walls of a part (surfcore::wallside). gap, thickness (0: found) in mm; start: the face clicked;
+/// ends: also where the material ends. Returns (areas, end shares, wall shares,
+/// area vectors, contacts (a, b, length, end share), opposite (a, b, area, thickness), usual thickness, limit, (thinnest, thickest)).
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+fn part_walls(py: Python<'_>, faces: Vec<MeshBytes<'_>>, gap: f64, thickness: f64, start: usize, ends: bool)
+    -> PyResult<(Vec<f64>, Vec<f64>, Vec<f64>, Vec<P3>, Vec<(usize, usize, f64, f64)>, Vec<(usize, usize, f64, f64)>, f64, f64, (f64, f64))> {
+    let raw: Vec<(&[u8], &[u8], [f64; 12])> = faces.iter().map(|(p, t, m)| (p.as_bytes(), t.as_bytes(), *m)).collect();
+    let w = py.detach(|| meshes_in_mm(&raw).map(|d| surfcore::wallside::walls(&d, gap, thickness, start, ends)))
+        .ok_or_else(|| PyValueError::new_err("part_walls: arrays do not fit together"))?;
+    Ok((w.area, w.end, w.wall, w.vector, w.contacts.into_iter().map(|c| (c.a, c.b, c.length, c.end)).collect(), w.opposite, w.thickness, w.limit, w.range))
 }
 
 /// Extrude a curve along a vector.
@@ -1715,6 +1824,7 @@ fn surfcore_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(read_iges_structured, m)?)?;
     m.add_function(wrap_pyfunction!(read_step_structured, m)?)?;
     m.add_class::<StepWriter>()?;
+    m.add_class::<surfcheck_py::SurfaceChecker>()?;
     m.add_function(wrap_pyfunction!(shell_topology, m)?)?;
     m.add_function(wrap_pyfunction!(surface_eval, m)?)?;
     m.add_function(wrap_pyfunction!(trim_mesh_prepare, m)?)?;
@@ -1726,6 +1836,8 @@ fn surfcore_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(surface_derivs, m)?)?;
     m.add_function(wrap_pyfunction!(surface_frames_each, m)?)?;
     m.add_function(wrap_pyfunction!(face_contacts, m)?)?;
+    m.add_function(wrap_pyfunction!(part_walls, m)?)?;
+    m.add_function(wrap_pyfunction!(part_neighbours, m)?)?;
     m.add_function(wrap_pyfunction!(ellipse_periodic, m)?)?;
     m.add_function(wrap_pyfunction!(circle_open, m)?)?;
     m.add_function(wrap_pyfunction!(circle_periodic, m)?)?;
@@ -1764,6 +1876,10 @@ fn surfcore_py(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dense_loops, m)?)?;
     m.add_function(wrap_pyfunction!(visible_meshes, m)?)?;
     m.add_function(wrap_pyfunction!(open_share, m)?)?;
+    m.add_function(wrap_pyfunction!(face_meets, m)?)?;
+    m.add_function(wrap_pyfunction!(turning, m)?)?;
+    m.add_function(wrap_pyfunction!(turning_shares, m)?)?;
+    m.add_function(wrap_pyfunction!(ray_parity, m)?)?;
     m.add_function(wrap_pyfunction!(surface_closest_runs, m)?)?;
     m.add_function(wrap_pyfunction!(stitch_caps, m)?)?;
     Ok(())

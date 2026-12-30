@@ -297,7 +297,8 @@ def _draw_item(layout, item):
         row.operator("surfcore.mm_noop", text=item["label"])
         return
     try:
-        op = layout.operator(item["op"], text=item["label"])
+        idn = "surfcore.delete_picked" if item["op"] == "object.delete" else item["op"]        # (fast for many objects, delpicked.py)
+        op = layout.operator(idn, text=item["label"])
         for k, v in item["props"].items():
             setattr(op, k, v)
     except (TypeError, AttributeError, KeyError):   # an operator or option that no longer exists

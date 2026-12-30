@@ -16,7 +16,7 @@ fn dot(a: P, b: P) -> f64 {
 }
 
 /// Whether the ray from o along d meets the triangle (a, edges e1, e2).
-fn hits(o: P, d: P, t: &[P; 3]) -> bool {
+pub(crate) fn hits(o: P, d: P, t: &[P; 3]) -> bool {
     let q = cross(d, t[2]);
     let det = dot(t[1], q);
     if det == 0.0 {

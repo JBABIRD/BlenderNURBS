@@ -18,6 +18,7 @@ GROUPS = [("Pick", "PICK"), ("Transform", "TRANSFORM"), ("Curves", "CURVES"), ("
           ("Object Edit", "SYMMETRY_DISPLAY"),
           ("Surfaces", "SURFACES"), ("Surface Edit", "SURFACE_EDIT"), ("Subdivision", "SUBDIVISION"), ("Mesh", "MESH"),
           ("Construction", "CONSTRUCTION"), ("Locators", "LOCATORS"), ("Evaluate", "EVALUATE"),
+          ("Qcheck", "QCHECK"), ("Design Helper", "DESIGN_HELPER"),
           ("Visualization", "VISUALIZATION")]
 
 cat = open(ROOT + "/docs/alias-tool-catalogue.md", encoding="utf-8").read()

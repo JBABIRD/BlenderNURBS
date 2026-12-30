@@ -431,7 +431,7 @@ def t_sets():
     a.name = "SP_deg3_renamed"
     pick([])
     bpy.ops.surfcore.selection_set('EXEC_DEFAULT', action="TOGGLE", name="set")
-    expected("Selection Set after a member was renamed: sets keep names, so the renamed object is not picked", sel() == [], sel())
+    case("Selection Set after a member was renamed: it is still in the set (renames.py)", sel() == [a.name], sel())
     clear()
 
 

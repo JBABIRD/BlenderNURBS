@@ -114,6 +114,7 @@ NEEDS = {
     "surfcore.surface_offset": (0, 1, False, "a surface at a distance along the normals", "pick one or more surfaces"),
     "surfcore.variable_offset": (0, 1, False, "an offset with its own distance at each corner", "pick one or more surfaces"),
     "surfcore.check": (0, 2, True, "gap, angle and curvature difference where two surfaces meet", "pick the two surfaces"),
+    "surfcore.surface_checker": (0, 1, True, "a finished part checked against the limits of a phase", "click a surface of the part"),
     # Surface Edit
     "surfcore.project": (1, 1, False, "curves on surface by projection", "pick the curves, then the surfaces"),
     "surfcore.intersect": (0, 2, False, "curves on surface where surfaces cross",
@@ -123,6 +124,7 @@ NEEDS = {
     "surfcore.planarize_hull": (0, 1, False, "every CV row made planar, its end CVs kept", "pick one or more surfaces"),
     "surfcore.surface_rebuild": (0, 1, False, "reduce spans, uniform rebuild or match knots (Rebuild Type)", "pick one or more surfaces (Match knots: the reference last)"),
     "surfcore.unify_normals": (0, 2, False, "connected surfaces facing as the first picked one", "pick the surfaces"),
+    "surfcore.unify_object": (0, 1, True, "all surfaces of an object facing the same way, outside", "click one surface of the object"),
     "surfcore.reverse_visual": (0, 1, False, "show the surface from its other side (CVs, U and V stay)",
                                 "pick one or more surfaces"),
     "surfcore.reverse_surface_uv": (0, 1, False, "reverse U or V, or exchange them", "pick one or more surfaces"),
@@ -366,6 +368,12 @@ def satisfied(op, context):
         return c + s >= 1, c + s == 1
     if op in PICKS:
         return _enough(op, context), op in ONE_PICK
+    if op == "surfcore.surface_checker":
+        try:                                   # Check Visible / All: nothing to pick
+            if context.window_manager.operator_properties_last(op).scope in {"VISIBLE", "ALL"}:
+                return True, True
+        except (AttributeError, RuntimeError, TypeError):
+            pass
     c, s = input_counts(op, context)
     if n[0] is None:                       # any two objects
         total = c + s + (_edge_masters(context) if op == "surfcore.align" and (c, s) == (1, 0) else 0)
@@ -834,7 +842,7 @@ def ctrl_click_adds(context, event):
             elif event.shift:
                 set_picked(c.scene, [x for x in cur if x != e])
             return True
-        ob = pick_object_at(c, mouse, c.scene.surfcore_pick_mode if c.scene.surfcore_pick_mode != "CHAIN" else "OBJECT")
+        ob = pick_object_at(c, mouse, c.scene.surfcore_pick_mode if c.scene.surfcore_pick_mode not in ("CHAIN", "BSIDE") else "OBJECT")
         if ob is None:
             return False                            # empty space: a drag starts a box; the click is swallowed above
         if event.shift and ob.select_get() and waiting["tool"] == "surfcore.curve_trim" \
@@ -1483,6 +1491,7 @@ TITLES = {"CV": "New CV Curve", "EP": "New Edit Point Curve", "LINE": "Line", "P
           "LANGLE": "Line at Angle", "LTAN2": "Line Tangent From/to Curve", "OFFPT": "Concentric Arc",
           "LINEARC": "Line-arc"}
 SNAP_HINT = "   Alt: grid  Ctrl: point  Ctrl+Alt: curve  Tab: type"
+BSIDE_PROMPT = "Pick B-Side: click any surface of the side of a part that is to go; Ctrl+click adds, right click removes"
 OTHER_TOOLS = {
     "surfcore.edit_point_tool": "Edit Point: click to pick / unpick edit points (squares; Shift+drag: a box), drag to move the picked "
                                 "ones; the others stay   Alt: grid  Ctrl: point  Ctrl+Alt: curve  Tab: type",
@@ -1583,6 +1592,8 @@ def _update_status():
             if kind:
                 with bpy.context.temp_override(window=win):
                     text = curve_prompt(bpy.context, kind)
+            elif idname == "surfcore.pick_tool" and win.scene.surfcore_pick_mode == "BSIDE":
+                text = BSIDE_PROMPT
             elif idname in OTHER_TOOLS:
                 text = OTHER_TOOLS[idname]
             else:

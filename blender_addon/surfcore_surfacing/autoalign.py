@@ -1120,7 +1120,7 @@ def master_at(op, context, st, event, vp):
                     new_edge(op, context, st, edge)
                 return
         else:
-            ob = pick_object_at(c, mouse, mode if mode != "CHAIN" else "OBJECT")
+            ob = pick_object_at(c, mouse, mode if mode not in ("CHAIN", "BSIDE") else "OBJECT")
             if ob is None or not (is_surface(ob) or is_sc_curve(ob)):
                 return
             if event.shift and ob.name == st.me["name"]:

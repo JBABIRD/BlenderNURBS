@@ -182,6 +182,22 @@ def shade_on(context, kind):
     _shade["handle"] = bpy.types.SpaceView3D.draw_handler_add(_draw_shade, (), 'WINDOW', 'POST_VIEW')
 
 
+def shade_objects(context, kind, obs):
+    """The same shading on the surfaces `obs` only, drawn as one."""
+    from gpu_extras.batch import batch_for_shader
+    shade_off()
+    _shade["kind"] = kind
+    got, n, P, N, T = [a for a in (shade_arrays(o, kind) for o in obs) if a is not None], 0, [], [], []
+    for p, nrm, t in got:
+        P.append(p)
+        N.append(nrm)
+        T.append(t + n)
+        n += len(p)
+    if got:
+        _shade["batches"]["*"] = batch_for_shader(_shader(), 'TRIS', {"pos": np.concatenate(P), "nrm": np.concatenate(N)}, indices=np.concatenate(T))
+    _shade["handle"] = bpy.types.SpaceView3D.draw_handler_add(_draw_shade, (), 'WINDOW', 'POST_VIEW')
+
+
 def shade_off():
     if _shade["handle"] is not None:
         bpy.types.SpaceView3D.draw_handler_remove(_shade["handle"], 'WINDOW')

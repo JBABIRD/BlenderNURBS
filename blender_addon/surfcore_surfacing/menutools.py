@@ -1611,6 +1611,7 @@ class SURFCORE_MT_delete(bpy.types.Menu):
     def draw(self, context):
         lay = self.layout
         lay.operator_context = 'INVOKE_DEFAULT'
+        lay.operator("surfcore.delete_picked", text="Delete Active")
         lay.operator("surfcore.delete_construction_history")
         lay.operator("surfcore.remove_hand_changes")
         lay.operator("surfcore.delete_construction_metadata")

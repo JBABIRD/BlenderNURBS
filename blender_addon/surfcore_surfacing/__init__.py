@@ -40,6 +40,8 @@ from . import curveval
 from . import boxmode, clayshade, occlusion, floatopts, icons, isoangle, isophotes, layers, layersymm, lighttunnel, symmdisp
 from . import isocurves, orientation, subdivpick, surfeval
 from . import usertexture
+from . import bside
+from . import delpicked
 from . import history
 from . import arrays
 from . import visualclip
@@ -47,6 +49,7 @@ from . import dynsection
 from . import devtable, xsections
 from . import shaderlib
 from . import checkmodel
+from . import surfacecheck
 from . import devmap
 from . import contact
 from . import shadeviews
@@ -67,6 +70,8 @@ from . import nonprop
 from . import zebra as zebra_shade
 from . import accelsurf, angdev, autoalign, ballcorner, bendman, blendedit, cornerblend, cos, curvealign, curveedit, diagnose, edges, editpoints, evaluate, fflange, fourpoint, handles, keypoints, measure, meshfit, meshtools, palette, panelgap, place, profileblend, prompts, refmove, repeattool, shellbool, sketch, srfsubdiv, stitchseam, subdalign, subdsettle, subdsurf, filletradius, profileman, varoffman, twistman, latticerig, transformerrig, rigmask, conformrig, surfedit, symfillet, transformcv, trimtool, tuboffset, units
 from . import fdesign, featuremod, featman, gextrap, objoffset, trimedge, objeditor, objeditman
+from . import unifyobject
+from . import designhelper
 from . import handchange, softmod, symmodel, wrapcv, conformman, rigrecord, tubeman, draftman
 from . import planeman
 from . import vecman
@@ -426,6 +431,7 @@ def _after_undo(*_args):
     selsync.forget()
     borders.invalidate()                    # undo and redo can put meshes back at the same addresses
     xsections.invalidate()
+    designhelper.forget()
     try:
         if bpy.context.mode == 'OBJECT':
             selsync.displays_decide(bpy.context.view_layer, False, area=False)
@@ -1943,6 +1949,10 @@ def _on_depsgraph_update(scene, depsgraph):
         dynsection.invalidate()               # (meshes are cut too)
     if changed or curves or others:
         xsections.invalidate([o.name for o in changed + curves] + others)
+    try:                                      # Design Helper's lines follow the skin (worked out in a timer)
+        designhelper.changed(scene, [o.name for o in changed] + others, depsgraph)
+    except Exception as e:
+        print(f"surfcore: design helper update failed: {e!r}")
     if changed:
         try:                                  # construction points on a surface go with it (Alias' SrfPoint)
             vecman.follow([o.name for o in changed])
@@ -2905,6 +2915,7 @@ class SURFCORE_PT_panel(bpy.types.Panel):
 
     def draw(self, context):
         lay = self.layout
+        surfacecheck.draw_control(lay, context)          # (a result, no options: also beside the options window)
         if not floatopts.shown(context):
             trimtool.draw_control(lay, context)      # the running tool's option window first (Alias)
             softmod.draw_control(lay, context)
@@ -2920,6 +2931,7 @@ class SURFCORE_PT_panel(bpy.types.Panel):
         devtable.draw_control(lay, context)
         shaderlib.draw_control(lay, context)
         variants.draw_control(lay, context)
+        designhelper.draw_control(lay, context)
         lay.label(text="Alias palette (tabs below)")
         ob = context.active_object
         if ob is not None and BLEND_KEY in ob:
@@ -3021,6 +3033,8 @@ class SURFCORE_AP_prefs(bpy.types.AddonPreferences):
     float_rect: bpy.props.IntVectorProperty(
         name="Tool Options window", size=4, default=(0, 0, 0, 0), options={'HIDDEN'},
         description="Where the floating Tool Options window was last (screen x, y, width, height)")
+
+    surface_phases: bpy.props.StringProperty(default="", options={'HIDDEN'}, description="Surface Checker: the user's phases (JSON)")
 
     def draw(self, context):
         self.layout.prop(self, "alias_pref_file")
@@ -3126,6 +3140,8 @@ def register():
     meshtools.register()
     degree_ui.register()
     importing.register()
+    bside.register()
+    delpicked.register()
     surftools.register()
     curveedit.register()
     handles.register()
@@ -3150,6 +3166,7 @@ def register():
     xsections.register()
     devtable.register()
     checkmodel.register()
+    surfacecheck.register()
     devmap.register()
     shadeviews.register()
     contact.register()
@@ -3160,6 +3177,8 @@ def register():
     variants.register()
     menutools.register()
     orient.register()
+    unifyobject.register()
+    designhelper.register()
     dynmeasure.register()
     construct.register()
     rigs.register()
@@ -3247,6 +3266,8 @@ def unregister():
     rigs.unregister()
     construct.unregister()
     dynmeasure.unregister()
+    designhelper.unregister()
+    unifyobject.unregister()
     orient.unregister()
     menutools.unregister()
     variants.unregister()
@@ -3258,6 +3279,7 @@ def unregister():
     contact.unregister()
     shadeviews.unregister()
     devmap.unregister()
+    surfacecheck.unregister()
     checkmodel.unregister()
     devtable.unregister()
     xsections.unregister()
@@ -3283,6 +3305,8 @@ def unregister():
     handles.unregister()
     curveedit.unregister()
     surftools.unregister()
+    delpicked.unregister()
+    bside.unregister()
     importing.unregister()
     degree_ui.unregister()
     meshtools.unregister()

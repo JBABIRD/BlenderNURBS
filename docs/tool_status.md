@@ -1,20 +1,20 @@
 # Surfcore tool status
 
-Every tool of the Alias-style palette and the foundations, 322 in all, as of **v0.494.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
+Every tool of the Alias-style palette and the foundations, 330 in all, as of **v0.495.0**. Generated from the status markers in [the tool catalogue](alias-tool-catalogue.md) by `dev/board_data.py` for every release; do not edit by hand.
 
 ![status of all tools](status/summary.svg)
 
 | Scale | Meaning | Tools |
 |---|---|---|
 | 🟢 | Built and checked | 311 |
-| 🟩 | Prototype, smoke-tested | 11 |
+| 🟩 | Prototype, smoke-tested | 19 |
 | 🟨 | Built, not in the catalogue | 0 |
 | 🟧 | Partly built | 0 |
 | 🟥 | Not built | 0 |
 
 246 tools are compared with Alias 2027 (the reference data is in [alias_check](../alias_check)).
 
-Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Subdivision](#subdivision) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate) · [Visualization](#visualization) · [Menus](#menus)
+Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) · [Curves](#curves) · [Keypoint Curves](#keypoint-curves) · [Blend Curves](#blend-curves) · [Curve Edit](#curve-edit) · [Object Edit](#object-edit) · [Surfaces](#surfaces) · [Surface Edit](#surface-edit) · [Subdivision](#subdivision) · [Mesh](#mesh) · [Construction](#construction) · [Locators](#locators) · [Evaluate](#evaluate) · [Qcheck](#qcheck) · [Design Helper](#design-helper) · [Visualization](#visualization) · [Menus](#menus)
 
 ## Foundations
 
@@ -81,6 +81,7 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Locator | 0.453.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
 | 🟢 | Pick Visible | 0.453.0 | [PICK_2027.md](../alias_check/PICK_2027.md) | Pick Mask (v0.124.0, alias_check/PICK_2027.md): Pick Component with Alias' option box (types, Surface Types Multi Span / Single Span / Trimmed / All; defaults all on and All), Pick Locator (Measurement / Deviation / Others), Face, Cloud, All Objects/Lights, Pick by Shader, ... |
 | 🟢 | Pick Chain | 0.454.0 |  | Pick Chain with Position (G0) and Tangent (G1) criteria and Alias' options; Grow / Shrink; trimmed edges; Ctrl+click adds a chain. v0.170.0: large models fixed: the boundary sampling followed the whole scene's size, so one part far away (or a large model) made the samples so ... |
+| 🟩 | Pick B-Side | 0.495.0 |  | Pick B-Side (v0.495.0, Surfcore's own, user request 2026-12-30; bside.py, core wallside.rs; not in Alias): a click on any surface of one side of a part with a wall thickness (sheet metal, a moulding) picks that whole side, with the ribs, bosses and holes' roundings on it; ... |
 | 🟢 | Grow Current Selection | 0.454.0 |  | Pick Chain with Position (G0) and Tangent (G1) criteria and Alias' options; Grow / Shrink; trimmed edges; Ctrl+click adds a chain. v0.170.0: large models fixed: the boundary sampling followed the whole scene's size, so one part far away (or a large model) made the samples so ... |
 | 🟢 | Shrink Current Selection | 0.454.0 |  | Pick Chain with Position (G0) and Tangent (G1) criteria and Alias' options; Grow / Shrink; trimmed edges; Ctrl+click adds a chain. v0.170.0: large models fixed: the boundary sampling followed the whole scene's size, so one part far away (or a large model) made the samples so ... |
 
@@ -489,6 +490,35 @@ Groups: [Foundations](#foundations) · [Pick](#pick) · [Transform](#transform) 
 | 🟢 | Isophotes | 0.123.0 | [ISOPHOTES_2027.md](../alias_check/ISOPHOTES_2027.md) | Diagnostic Shade > Isophotes (v0.123.0, alias_check/ISOPHOTES_2027.md; palette Evaluate > Isophotes): thin lines of equal brightness for a light vector, as Alias: lines where n . v = -1 + (2k+1)/Count (Count 8: +-0.125 .. +-0.875), Thickness x the line spacing wide, Sharpness ... |
 | 🟢 | Draft Angle | 0.443.0 | [DRAFT_EVAL_2027.md](../alias_check/DRAFT_EVAL_2027.md) | Diagnostic Shade > Surface Evaluation > Draft Angle (v0.120.0, alias_check/DRAFT_EVAL_2027.md; palette Evaluate > Draft Angle): the draft angle asin(n . d) against the pull direction (default +Z; X / Y / Z / View buttons or typed) colours the surfaces flat as Alias: blue ... |
 | 🟢 | Curvature Evaluation | 0.450.0 | [CURVATURE_EVAL_2027.md](../alias_check/CURVATURE_EVAL_2027.md) | Diagnostic Shade > Curvature Evaluation (v0.119.0, alias_check/CURVATURE_EVAL_2027.md; palette Evaluate > Curvature Evaluation): the surfaces are coloured flat by their curvature with Alias' default radius ramp (11 colours, magenta - blue - cyan - green 'flat' - yellow - ... |
+
+</details>
+
+## Qcheck
+
+![Qcheck](status/qcheck.svg)
+
+<details><summary>Notes</summary>
+
+| | Tool | Version | Alias | Note |
+|---|---|---|---|---|
+| 🟩 | Unify Object Normals | 0.495.0 |  | Unify Object Normals (v0.495.0, unifyobject.py, core sides.rs): click one surface; all surfaces of its object (its group, never the imported file; in no group: everything joined to it along edges) are made to agree and turned to the outside, sets that do not touch each other ... |
+| 🟩 | Surface Checker | 0.495.0 |  | Surface Checker (v0.495.0, surfacecheck.py, surfacerules.py, core surfcheck.rs): a click on one surface checks its whole object against the limits of a phase (Concept, Development, Class A, Final Release: rules of thumb of ours, no standard; every value can be changed, saved, ... |
+
+</details>
+
+## Design Helper
+
+![Design Helper](status/design-helper.svg)
+
+<details><summary>Notes</summary>
+
+| | Tool | Version | Alias | Note |
+|---|---|---|---|---|
+| 🟩 | Car Setup | 0.495.0 |  | Car Setup (v0.495.0, designhelper.py): which way the car drives, its centre plane, the ground by a height or under the wheels, normal and laden attitude (height, pitch, roll), and which surfaces are bonnet, bumper, windscreen or not skin. Shown as ground, centre plane and an ... |
+| 🟩 | Bonnet Side Line | 0.495.0 |  | Bonnet Side Line (v0.495.0, designhelper.py, carlines.py): a straight edge of 700 mm at 45 degrees touches both sides; the line is joined with the one 1000 mm from the ground to one border with shared corners. Car Setup Addition (2 degrees; side lines only; Outwards, Inwards ... |
+| 🟩 | Pedestrian Lines | 0.495.0 |  | Pedestrian Lines (v0.495.0): bonnet leading edge, upper and lower bumper line, corners of bumper, wrap around distances 1000, 1700, 2100 and 2500 mm, bonnet rear line, child and adult head area, each with a switch. Not built: the R 100 mm template that carries the rear line ... |
+| 🟩 | Create Helper Curves | 0.495.0 |  | Create Helper Curves (v0.495.0): the lines shown become curves, one group a line; the curves of a border share their corner points. The message says how far they lie off the skin. |
+| 🟩 | Remove Helpers | 0.495.0 |  | Remove Helpers (v0.495.0): switches all displays off; the settings stay. Reset to Legal Values is in the box at the top of the sidebar. |
 
 </details>
 

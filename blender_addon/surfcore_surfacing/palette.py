@@ -55,6 +55,7 @@ PICK = [
     ("Locator", "surfcore.pick_locator", {}),
     ("Pick Visible", "surfcore.pick_mode", {"mode": "VISIBLE"}),
     ("Pick Chain", "surfcore.pick_mode", {"mode": "CHAIN"}),
+    ("Pick B-Side", "surfcore.pick_bside", {}),                    # (Surfcore's own)
     ("-",),
     ("Grow Current Selection", "surfcore.grow_shrink", {"grow": True}),
     ("Shrink Current Selection", "surfcore.grow_shrink", {"grow": False}),
@@ -392,6 +393,24 @@ EVALUATE = [
     ("Toggle Non Proportional View", "surfcore.toggle_nonproportional", {}),
 ]
 
+# Qcheck (user request 2026-12-30; Surfcore's own, no tab of Alias): the tools for the last check of a finished part
+QCHECK = [
+    ("Unify Object Normals", "surfcore.unify_object", {}),
+    ("Surface Checker", "surfcore.surface_checker", {}),               # (Surfcore's own)
+]
+
+# Design Helper (user request 2026-12-30; Surfcore's own, no tab of Alias): requirements of the regulations for a car's outside, shown on the model.
+# Groups: the car, Front (Rear and Side to come), what is made of the lines
+DESIGN_HELPER = [
+    ("Car Setup", "surfcore.car_setup", {}),
+    ("-",),
+    ("Bonnet Side Line", "surfcore.bonnet_side_line", {}),
+    ("Pedestrian Lines", "surfcore.pedestrian_lines", {}),
+    ("-",),
+    ("Create Helper Curves", "surfcore.helper_curves", {}),
+    ("Remove Helpers", "surfcore.helper_remove", {}),
+]
+
 # Alias' Visualization menu (no palette tab of its own in Alias); beside the diagnostic shades in the Evaluate tab, and in the header's menu
 VISUALIZATION = [
     ("Apply Shaders", "surfcore.apply_shaders", {}),
@@ -661,7 +680,7 @@ def _picked_kind(context):
 SHORT = {
     "Edit Comment": "Edcmt", "Component": "Comp", "Template": "Tmpl", "Selection Set": "Selset", "Pick Reference": "Ref", "Edit Point": "Edit", "Blend Point": "Blend",
     "Face Loop": "Facel", "Subdiv Edge Loop": "Sel", "Subdiv Loop From Edge": "Slfe", "Curve on Surface": "COS", "All Objects/Lights": "All",
-    "Pick by Shader": "Byshdr", "Pick by Layer": "Bylyr", "Surfaces": "Rmsrf", "Pick Visible": "Vis", "Pick Chain": "Chain",
+    "Pick by Shader": "Byshdr", "Pick by Layer": "Bylyr", "Surfaces": "Rmsrf", "Pick Visible": "Vis", "Pick Chain": "Chain", "Pick B-Side": "B-Side",
     "Grow Current Selection": "Grow", "Shrink Current Selection": "Shrink", "Non-p Scale": "Np Scl", "Transform": "Transfrm",
     "Transform CV": "Xfrmcv", "Soft Proportional Modification": "Sfmod", "Proportional Mod": "P Mod", "Move CV Normal": "Cvnorm",
     "Rotational Scale": "Rot Scl", "Set Pivot": "Pivot", "Center Pivot": "Cn Pvt", "Set Local Axes": "Lcl Axs", "Zero Transforms": "Zero",
@@ -688,7 +707,7 @@ SHORT = {
     "Intersect": "Isect", "Geometry Mapping": "Gomap", "Trim Surface": "Trim", "Trim Convert": "Trmcvt", "Shell Stitch": "Stch",
     "Shell Unstitch": "Unstch", "Shell Subtract": "Sh Sub", "Shell Intersect": "Sh Int", "Shell Union": "Sh Un", "Planarize Hull": "Plhull",
     "Rebuild Surface": "Rebsrf", "Fit Scan": "Fitscn", "Refit Surfaces": "Refsrf", "Set Visual Surface Orientation": "Visnrm",
-    "Set Geometric Surface Orientation": "Geonrm", "Unify Surface Orientation": "Unifor", "Reverse Visual Surface Orientation": "Revor",
+    "Set Geometric Surface Orientation": "Geonrm", "Unify Surface Orientation": "Unifor", "Unify Object Normals": "Unify Object", "Reverse Visual Surface Orientation": "Revor",
     "Reverse Surface UV": "Revuv", "NURBS to Bezier": "Ntb", "NURBS to Mesh": "Nrbtm", "Cloud to Mesh": "Cldtm", "Displacement Map to Mesh": "Dsptm",
     "Subdiv to Mesh": "Subdtm", "Mesh Subset": "Msbset", "Mesh Merge": "Mmerg", "Mesh Cut": "Mcut", "Mesh Project Curve": "Mpjcrv",
     "Mesh Project Normal": "Mpjnrm", "Mesh Intersect": "Misct", "Mesh Extract Theoretical Intersection": "Mtheor", "Mesh Boundaries": "Mbndr",
@@ -699,9 +718,10 @@ SHORT = {
     "Diameter": "Diam", "Arc Length": "Arc", "Closest Point": "Cls Pt", "Deviation": "Dev", "Curve to Curve": "Crvcrv",
     "Surface to Surface": "Srfsrf", "Curve to Surface": "Crvsrf", "Mesh to Surface": "Mshsrf", "Object to Plane": "Objpln", "Angular Deviation": "Angdev", "Deviation Table": "Dvtbl",
     "Curve Curvature": "Crvcvtr", "Gap Check": "Gapchk", "Surface Continuity": "Srfcon", "Curve Continuity": "Crvcon", "Highlights": "Highlt",
-    "Curvature": "Crvatr", "Contour": "Contur", "Horizon": "Hrzon", "Dynamic Section": "Dynsec", "Cross Section Editor": "Xsedit", "Min/Max Curvature": "Mxcrv", "Mass Properties": "Mass", "Check Model": "Ckmod",
+    "Curvature": "Crvatr", "Contour": "Contur", "Horizon": "Hrzon", "Dynamic Section": "Dynsec", "Cross Section Editor": "Xsedit", "Min/Max Curvature": "Mxcrv", "Mass Properties": "Mass", "Check Model": "Ckmod", "Surface Checker": "Srfchk",
     "Deviation Map": "Dvmap", "Contact Analysis": "Cntct", "Dynamic Measurement": "Dynms", "Visual Clip": "Visclip", "Set Non Proportional View": "Set Np", "Toggle Non Proportional View": "Tg Np", "Apply Shaders": "Apshd", "Shader Editor": "Shded", "Shader Library": "Shdlib",
-    "Default Shader": "Defshd", "Extend Free": "Extfree", "Revert Lattice Rig": "Revert",
+    "Default Shader": "Defshd", "Car Setup": "Carset", "Bonnet Side Line": "Side 45", "Pedestrian Lines": "Pedln",
+    "Create Helper Curves": "Mkcrv", "Remove Helpers": "Rmhlp", "Extend Free": "Extfree", "Revert Lattice Rig": "Revert",
     "Commit Lattice Rig": "Commit", "Mirror Display": "Mirdsp", "Wheel Instances": "Wheel", "Make Real Surfaces": "Mkreal", "Mirrored Copy": "Mircpy",
     "4 Point Surface": "4Ptsrf", "Transformer Rig": "Xfrig", "Add Flexible Targets": "Flex", "Add Rigid Targets": "Rigid",
     "Add Free Modifiers": "Freemod", "Add Predefined Modifiers": "Predef", "Add Constraints": "Constr", "Add Clampers": "Clamp",
@@ -854,12 +874,14 @@ class TabPick(_Tab):
     entries = PICK
 
     def draw(self, context):
-        from . import importing
+        from . import bside, importing
         sc_ = context.scene
         self.layout.prop(sc_, "surfcore_pick_mode", text="")
         draw_entries(self.layout, context, self.entries)
         if sc_.surfcore_pick_mode == "CHAIN":
             importing.draw_chain_settings(self.layout, sc_)
+        if sc_.surfcore_pick_mode == "BSIDE":
+            bside.draw_settings(self.layout, sc_)
 
 
 class TabTransform(_Tab):
@@ -1096,6 +1118,18 @@ class TabEvaluate(_Tab):
             _vclip_box(self.layout, context)
 
 
+class TabQcheck(_Tab):
+    bl_label = "Qcheck"
+    tab = "qcheck"
+    entries = QCHECK
+
+
+class TabDesignHelper(_Tab):
+    bl_label = "Design Helper"
+    tab = "design_helper"
+    entries = DESIGN_HELPER
+
+
 class TabSettings(_Tab):
     bl_label = "Settings"
     tab = "settings"
@@ -1151,13 +1185,13 @@ class TabSettings(_Tab):
 
 ALL_TABLES = (PICK, TRANSFORM, CURVES, KEYPOINT, BLEND_CURVE, CURVE_EDIT, OBJECT_EDIT, SYMMETRY_DISPLAY,
               SURFACES, SURFACE_EDIT, SUBDIVISION,
-              MESH, CONSTRUCTION, LOCATORS, EVALUATE, VISUALIZATION)
+              MESH, CONSTRUCTION, LOCATORS, EVALUATE, QCHECK, DESIGN_HELPER, VISUALIZATION)
 
 TabCurves.children = (TabKeypoint, TabBlendCurve)
 
 # Alias' palette order
 TABS = (TabPick, TabTransform, TabCurves, TabCurveEdit, TabObjectEdit, TabSurfaces, TabSurfaceEdit, TabSubdivision, TabMesh,
-        TabConstruction, TabLocators, TabEvaluate, TabSettings)
+        TabConstruction, TabLocators, TabEvaluate, TabQcheck, TabDesignHelper, TabSettings)
 _ALL_TABS = TABS + (TabKeypoint, TabBlendCurve)
 _TOP = tuple(t.tab for t in TABS)
 

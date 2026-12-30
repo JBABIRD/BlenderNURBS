@@ -63,6 +63,29 @@ BLENDER_COMMANDS = [
 ]
 
 
+SAFE = {"ed.undo", "ed.redo", "object.delete", "object.duplicate_move", "screen.region_quadview", "view3d.copybuffer", "view3d.pastebuffer",
+        "view3d.toggle_xray", "view3d.view_all", "view3d.view_axis", "view3d.view_persportho", "wm.open_mainfile", "wm.read_homefile",
+        "wm.save_as_mainfile", "wm.save_mainfile", "wm.search_menu", "wm.window_fullscreen_toggle"}
+
+
+def allowed(op, props):
+    """Whether a stored entry may start this command. A menu file can come from somebody else: Blender's own commands could run a script or open an
+    address behind a harmless label, so only those Surfcore offers itself are taken, and none with a path or an option that is not its own."""
+    if not isinstance(op, str) or not isinstance(props, dict):
+        return False
+    if not op.startswith("surfcore."):
+        return op in SAFE and set(props) <= ({"type"} if op == "view3d.view_axis" else set())
+    if any(k in ("filepath", "directory", "filename", "files") for k in props):
+        return False
+    if op == "surfcore.palette_tool":               # (it starts the command in its option `op`)
+        try:
+            inner = json.loads(props.get("props") or "{}")
+        except (TypeError, ValueError, RecursionError):
+            return False
+        return props.get("op") != op and allowed(props.get("op"), inner)
+    return True
+
+
 def commands():
     """Every command a slot can hold: [(shown name, label, op, props)], Surfcore's palette first."""
     from . import mmenus, palette
@@ -77,7 +100,8 @@ def commands():
             ("Keypoint", palette.KEYPOINT), ("Blend Curve", palette.BLEND_CURVE), ("Curve Edit", palette.CURVE_EDIT),
             ("Object Edit", palette.OBJECT_EDIT), ("Object Edit", palette.SYMMETRY_DISPLAY), ("Surfaces", palette.SURFACES),
             ("Surface Edit", palette.SURFACE_EDIT), ("Subdivision", palette.SUBDIVISION), ("Mesh", palette.MESH), ("Construction", palette.CONSTRUCTION),
-            ("Locators", palette.LOCATORS), ("Evaluate", palette.EVALUATE)]
+            ("Locators", palette.LOCATORS), ("Evaluate", palette.EVALUATE), ("Qcheck", palette.QCHECK),
+            ("Design Helper", palette.DESIGN_HELPER)]
     for tab, table in tabs:
         for e in table:
             if e[0] == "-" or len(e) < 2 or e[1] is None or e[1] == "MENU":
@@ -136,7 +160,10 @@ def resolve(entry):
         if entry.get("label") and hit:
             hit = dict(hit, label=entry["label"])
         return hit
-    item = {"label": str(entry.get("label", "?")), "op": entry.get("op"), "props": dict(entry.get("props") or {})}
+    op, props = entry.get("op"), entry.get("props") or {}
+    if op and not allowed(op, props):
+        return {"label": str(entry.get("label", "?")) + " (not allowed)", "op": None, "props": {}}
+    item = {"label": str(entry.get("label", "?")), "op": op, "props": dict(props)}
     if item["op"] and not _op_exists(item["op"]):
         item = {"label": item["label"] + " (missing)", "op": None, "props": {}}
     return item
@@ -279,11 +306,24 @@ def _is_alias(path):
 
 
 def import_file(path):
-    with open(path, encoding="utf-8") as f:
-        data = json.load(f)
-    if not isinstance(data, dict) or not all(k in data.get("menus", {}) for k in MENUS):
-        raise ValueError("not a Surfcore marking-menu file (needs menus left, middle, right)")
-    save(data)
+    """The menus of an exported file become the personal ones. Returns the labels of entries that are left out (see `allowed`)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+        out, refused = {}, []
+        for k in MENUS:
+            m = data["menus"][k]
+            lists = {n: [e if isinstance(e, dict) else None for e in m.get(n) or []] for n in ("radial", "extra")}
+            for rows in lists.values():
+                for i, e in enumerate(rows):
+                    if e and "alias" not in e and "tool" not in e and e.get("op") and not allowed(e["op"], e.get("props") or {}):
+                        refused.append(str(e.get("label", "?"))[:60])
+                        rows[i] = None
+            out[k] = {"radial": (lists["radial"] + [None] * 8)[:8], "extra": [e for e in lists["extra"] if e]}
+    except (KeyError, TypeError, AttributeError, RecursionError):
+        raise ValueError("not a Surfcore marking-menu file (needs menus left, middle, right)") from None
+    save({**data, "menus": out})
+    return refused
 
 
 # --------------------------------------------------------------------------- operators
@@ -399,11 +439,15 @@ class SURFCORE_OT_mm_import(bpy.types.Operator):
         try:
             if _is_alias(self.filepath):
                 return bpy.ops.surfcore.mm_import_alias('EXEC_DEFAULT', filepath=self.filepath)
-            import_file(self.filepath)
+            refused = import_file(self.filepath)
         except (OSError, ValueError) as e:
             self.report({'WARNING'}, f"Import Marking Menus: {e}")
             return {'CANCELLED'}
-        self.report({'INFO'}, "Marking menus imported (saved as your personal marking menus)")
+        if refused:
+            self.report({'WARNING'}, "Marking menus imported without commands that are not Surfcore's: " + ", ".join(refused[:5])
+                        + (" ..." if len(refused) > 5 else ""))
+        else:
+            self.report({'INFO'}, "Marking menus imported (saved as your personal marking menus)")
         _redraw(context)
         return {'FINISHED'}
 

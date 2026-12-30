@@ -404,8 +404,11 @@ def create_preset(ob, name, folder=None):
 
 def read_preset(path):
     with open(path, encoding="utf-8") as f:
-        data = json.load(f)
-    if not isinstance(data, dict) or data.get("format") != PRESET_FORMAT:
+        try:
+            data = json.load(f)
+        except (ValueError, RecursionError):
+            data = None
+    if not isinstance(data, dict) or data.get("format") != PRESET_FORMAT or not all(isinstance(data.get(k) or {}, dict) for k in ("options", "history")):
         raise ValueError(f"{os.path.basename(path)} is not a History Visualizer preset")
     return data
 

@@ -600,6 +600,17 @@ def _(ic):
     ic.line([(4, 22), (58, 22)], CRV, W + 0.5)
 
 
+@icon("Pick B-Side")
+def _(ic):
+    out, back = [(5, 14), (32, 6), (59, 14), (59, 44)], [(12, 22), (32, 16), (50, 21), (50, 44)]
+    ic.line(out, DIM, W + 0.5)
+    ic.line(back, SRF, W + 1.5)
+    ic.line([(5, 14), (12, 22)], SRF, W)
+    ic.line([(59, 44), (50, 44)], SRF, W)
+    ic.line([(26, 18), (26, 34), (32, 34), (32, 16)], SRF, W)
+    ic.cursor((36, 38), 0.9)
+
+
 @icon("Grow Current Selection", "Shrink Current Selection")
 def _(ic, grow=True):
     pass
@@ -2428,6 +2439,14 @@ def _(ic):
     ic.check((44, 16), 12)
 
 
+@icon("Surface Checker")
+def _(ic):
+    ic.patch([(2, 46), (28, 60), (54, 42), (28, 28)], iso=1)
+    ic.ring((40, 20), 13, EVL, 4)
+    ic.line([(49, 30), (60, 42)], EVL, 5)
+    ic.line([(34, 20), (39, 25), (47, 14)], EDT, 4)
+
+
 @icon("Deviation Map", "Curvature Evaluation")
 def _(ic):
     q = PATCH
@@ -2686,6 +2705,72 @@ def _(ic):
 @icon("tab_evaluate")
 def _(ic):
     ICONS["Highlights"](ic)
+
+
+@icon("tab_qcheck")
+def _(ic):
+    ic.ring((32, 32), 24, FG, 5)
+    ic.line([(20, 33), (29, 42), (45, 22)], FG, 7)
+
+
+@icon("Unify Object Normals")
+def _(ic):
+    ic.patch([(6, 44), (38, 52), (38, 26), (6, 18)], iso=0)
+    ic.patch([(38, 52), (56, 40), (56, 16), (38, 26)], iso=0)
+    ic.arrow((20, 34), (6, 6), EDT, 3.4, 8)
+    ic.arrow((47, 34), (62, 56), EDT, 3.4, 8)
+    ic.arrow((26, 47), (24, 63), EDT, 3.4, 8)
+
+
+def _car(ic, c=FG, w=4):
+    """A car's front half from the side."""
+    ic.line([(3, 16), (3, 30), (8, 37), (34, 43), (50, 60), (62, 60)], c, w)
+    ic.line([(3, 16), (9, 16)], c, w)
+    ic.ring((20, 14), 9, c, w)
+    ic.line([(32, 14), (62, 14)], c, w)
+
+
+@icon("tab_design_helper")
+def _(ic):
+    _car(ic)
+    ic.line([(3, 60), (30, 30)], EDT, 5)
+
+
+@icon("Car Setup")
+def _(ic):
+    _car(ic)
+    ic.line([(1, 3), (63, 3)], EDT, 4)
+    ic.arrow((30, 54), (6, 54), EDT, 4, 10)
+
+
+@icon("Bonnet Side Line")
+def _(ic):
+    # the front of a car seen from ahead, the edge at 45 degrees on its side
+    ic.line([(4, 10), (12, 34), (26, 40), (60, 40)], FG, 5)
+    ic.line([(2, 24), (28, 50)], EDT, 5)
+    ic.line([(2, 32), (22, 58)], CRV, 3)
+
+
+@icon("Pedestrian Lines")
+def _(ic):
+    _car(ic)
+    ic.line([(4, 24), (4, 62)], EDT, 3)
+    for p in ((3, 24), (7, 36), (33, 43)):
+        ic.ring(p, 4, EDT, 4)
+
+
+@icon("Create Helper Curves")
+def _(ic):
+    ic.line([(4, 10), (10, 34), (28, 46), (60, 50)], FG, 5)
+    ic.line([(44, 6), (44, 30)], EDT, 5)
+    ic.line([(32, 18), (56, 18)], EDT, 5)
+
+
+@icon("Remove Helpers")
+def _(ic):
+    ic.line([(4, 10), (10, 34), (28, 46), (60, 50)], FG, 5)
+    ic.line([(32, 6), (56, 30)], RED, 5)
+    ic.line([(32, 30), (56, 6)], RED, 5)
 
 
 @icon("tab_settings")

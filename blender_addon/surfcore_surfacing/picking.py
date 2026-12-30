@@ -38,6 +38,7 @@ PICK_MODES = [
     ("CV", "CV", "Pick control points"),
     ("HULL", "Hull", "Pick whole hull lines (rows or columns of control points)"),
     ("CHAIN", "Chain", "Pick Chain: a surface and every surface reached over edges within the G0/G1 tolerances"),
+    ("BSIDE", "B-Side", "Pick B-Side: the whole side of a part with a wall thickness (sheet metal, a moulding) that the clicked surface is on"),
     ("EDGE", "Edge", "Pick surface edges and trim edges (for the tools that take edges); picked edges are drawn yellow"),
     ("COS", "Curve on Surface", "Pick curves on surface only"),
     ("LOCATOR", "Locator", "Pick locators (distance, angle, radius ...) only"),
@@ -916,7 +917,7 @@ class SURFCORE_OT_pick_click(bpy.types.Operator):
             if e in cur:                                # (picked again: from now on)
                 note_keys([edge_key(e)])
             return {'FINISHED'}
-        if mode == "CHAIN":
+        if mode in ("CHAIN", "BSIDE"):
             from .importing import chain_from
             ob = pick_object_at(context, mouse, "SURFACES")
             if ob is None:
@@ -927,6 +928,10 @@ class SURFCORE_OT_pick_click(bpy.types.Operator):
                     sync_display_selection(context.view_layer)
                     return {'FINISHED'}
                 return {'CANCELLED'}
+            if mode == "BSIDE":
+                from .bside import clicked
+                clicked(context, ob, self.how)
+                return {'CANCELLED'}                    # (the pick is an operation of its own)
             obs, stops = chain_from(context, ob)
             apply_pick(context, obs, self.how)
             self.report({'INFO'}, f"Pick Chain: {len(obs)} surfaces from {ob.name}"
@@ -1118,7 +1123,7 @@ class SURFCORE_OT_pick_visible(bpy.types.Operator):
         if context.mode != 'OBJECT':
             bpy.ops.object.mode_set(mode='OBJECT')
         mode = context.scene.surfcore_pick_mode
-        if mode in ("CV", "HULL", "EDGE", "CHAIN"):
+        if mode in ("CV", "HULL", "EDGE", "CHAIN", "BSIDE"):
             mode = "OBJECT"
         obs = [o for o in context.visible_objects if matches(o, mode) and o.type != 'LIGHT' and o.type != 'CAMERA']
         apply_pick(context, obs, "REPLACE")
@@ -1765,6 +1770,9 @@ class SURFCORE_TL_pick(bpy.types.WorkSpaceTool):
             if not s.use_construction:
                 layout.prop(s, "gap")
                 layout.prop(s, "angle")
+        if context.scene.surfcore_pick_mode == "BSIDE":
+            for n in ("rim", "other_side", "thickness", "gap"):
+                layout.prop(context.scene.surfcore_bside, n)
 
 
 class SURFCORE_TL_pick_edit(SURFCORE_TL_pick):

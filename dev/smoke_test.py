@@ -7598,8 +7598,8 @@ QE_OPENS = set("""feature_modifier fdesign accelerated_surface align array_tool 
     mirror multi_blend nurbs_to_subdiv object_offset panel_gap path_array profile profile_blend project rail refit_surfaces revolve round set_planar skin square
     stitch_seam surface_array surface_fillet surface_from_mesh surface_from_subdiv subdiv_settle surface_offset symmetric_fillet_line trim tube tube_flange variable_offset""".split())
 # ... and those that leave nothing to open: they change an object in place, only look, or have no construction history in Surfcore
-QE_NOT = set("""angular_deviation shader_default clean_up contact_analysis edit_comment lattice_center_pivot lattice_clear bend_rig object_editor bevel blend_constraint_dissociate blend_constraint_type blend_curve blend_curve_add_points blend_curve_knot_spacing
-    blend_curve_planarize blend_curve_shape blend_pt_make_master break_inflections center_pivot check_model cloud_to_mesh conform_rig
+QE_NOT = set("""bonnet_side_line pedestrian_lines helper_curves helper_remove car_setup angular_deviation shader_default clean_up contact_analysis edit_comment lattice_center_pivot lattice_clear bend_rig object_editor bevel blend_constraint_dissociate blend_constraint_type blend_curve blend_curve_add_points blend_curve_knot_spacing
+    blend_curve_planarize blend_curve_shape blend_pt_make_master break_inflections center_pivot check_model surface_checker cloud_to_mesh conform_rig
     curve_attach curve_break curve_break_keypoint curve_close curve_continuity curve_curvature curve_duplicate curve_extend
     curve_insert curve_join_keypoint curve_planarize curve_rebuild curve_reverse curve_section curve_smooth
     dev_curve_curve dev_curve_surface dev_mesh_surface dev_surface_surface deviation_map disp_map_to_mesh dynamic_measurement
@@ -7610,7 +7610,7 @@ QE_NOT = set("""angular_deviation shader_default clean_up contact_analysis edit_
     object_to_plane orient_normals patch_precision planarize_hull prop_mod query_edit reverse_surface_uv reverse_visual
     rotational_scale two_planes adjust gextrap set_cplane set_local_axes shell_boolean shell_stitch shell_unstitch smooth_hull soft_mod sort_sections stretch
     subdiv_to_mesh surface_attach surface_close surface_continuity surface_detach surface_extend surface_insert surface_rebuild
-    symmetric_modeling symmetry_align text to_bezier toggle_cplane transform_curve transform_cv trim_convert twist_rig unify_normals untrim
+    symmetric_modeling symmetry_align text to_bezier toggle_cplane transform_curve transform_cv trim_convert twist_rig unify_normals unify_object untrim
     visual_clip set_nonproportional toggle_nonproportional wheel_instances zero_transforms add_points blend_constraint_continuity blend_curve_degree grow_shrink primitive selection_set
     subdiv_align_curve subdiv_align_surface subdiv_edge_loop subdiv_loop_from_edge subdiv_take_back transformer_rig transformer_rig_flexible transformer_rig_rigid transformer_rig_free_modifier
     transformer_rig_predefined_modifier transformer_rig_constraint transformer_rig_clamper transformer_rig_remove transformer_rig_revert
@@ -19155,9 +19155,34 @@ def t_personal_marking_menus():
         me_.import_file(exp)
         imported = mm_._layout["menus"] is None and mm_.current_layout()["left"][1][-1]["label"] == "Bend Rig"
         me_.reset()
+        # a file from somebody else: no command that could run a script, open an address or a file
+        evil = [("Pick Object", "script.python_file_run", {"filepath": "x.py"}), ("Move", "wm.url_open", {"url": "x"}), ("Open", "wm.open_mainfile", {"filepath": "x", "use_scripts": True}),
+                ("Fillet", "surfcore.palette_tool", {"op": "script.python_file_run", "props": '{"filepath": "x.py"}'}), ("IGES", "surfcore.export_iges", {"filepath": "x"}), ("Odd", 5, [1])]
+        good = {"label": "Twist Rig", "op": "surfcore.twist_rig", "props": {}}
+        file = {"version": 1, "menus": {k_: {"radial": [{"label": a_, "op": b_, "props": c_} for a_, b_, c_ in evil] + [good], "extra": [good]} for k_ in ("left", "middle", "right")}}
+        with open(exp, "w", encoding="utf-8") as f_:
+            json.dump(file, f_)
+        refused = me_.import_file(exp)
+        left = [x["op"] for x in mm_.current_layout()["left"][0] + mm_.current_layout()["left"][1] if x and x["op"]]
+        with open(me_._path_override[0], "w", encoding="utf-8") as f_:            # put there by hand
+            json.dump(file, f_)
+        me_._changed()
+        hand = [x["op"] for x in mm_.current_layout()["left"][0] + mm_.current_layout()["left"][1] if x and x["op"]]
+        broken = 0
+        for text in ("[]", "5", '{"menus": 3}', '{"menus": {"left": 1, "middle": [], "right": null}}', "[" * 100000, "{"):
+            with open(exp, "w", encoding="utf-8") as f_:
+                f_.write(text)
+            try:
+                me_.import_file(exp)
+            except ValueError:
+                broken += 1
+        safe = len(refused) == 18 and left == hand == ["surfcore.twist_rig"] * 2 and broken == 6 and all(me_.allowed(c[2], c[3]) for c in cmds)
+        me_.reset()
     finally:
         me_._path_override[0] = None
         me_._changed()
+    check("Personal marking menus: a file from somebody else starts no script, opens no address or file; broken files are refused; every listed command is allowed", safe,
+          (len(refused), left, hand, broken, [c[2:] for c in cmds if not me_.allowed(c[2], c[3])]))
     check("Personal marking menus: a slot set (saved to the file at once), renamed, moved, a list entry added, "
           "cleared, read back; export, reset to the Alias layout, import; every listed command exists",
           saved and a == "Twist Rig" and moved and listed and cleared and back and imported and not missing,
@@ -39693,6 +39718,339 @@ def t_check_model_pdq():
           "trim regions and loops)", not bad, f"off: {bad} {res}")
 
 
+def t_surface_checker():
+    """Qcheck > Surface Checker (Surfcore's own): pairs of surfaces z = f(x) as exact polynomials with one fault each of known size (0.03 mm gap, 0.3 deg
+    kink, 12 % curvature jump, G2 but not G3), a 0.08 mm edge, an exact copy, one 0.005 mm above, a sliver, a surface turned over among its neighbours, a
+    folded one: each found once, at its place, with its value, in the phases where it counts, and nothing else; the clean ones pass every phase. One click
+    checks the group of the picked surface; Accept; Check Again tells what is fixed and new; phases saved, exported, read, restored; reports; nothing changed."""
+    SF, RU = sys.modules[M + ".surfacecheck"], sys.modules[M + ".surfacerules"]
+    TRIM_KEY, gk = sys.modules[M + ".importing"].TRIM_KEY, sys.modules[M + ".cadshare"].GROUP_KEY
+    wm, prefs = ctx.window_manager, SF._prefs()
+    kept, before, res, bad = prefs.surface_phases, set(bpy.data.objects), {}, []
+    Pn = np.polynomial.Polynomial
+    base = Pn([0.0, 0.0, 1e-3, 5e-6])
+
+    def patch(name, x0, x1, off, f=base, loops=None, turn=False):
+        q = np.zeros(6)
+        c = f(Pn([x0, x1 - x0])).coef
+        q[:len(c)] = c[:6]
+        z = [sum(math.comb(i, j) / math.comb(5, j) * q[j] for j in range(i + 1)) for i in range(6)]
+        P = [[(x0 + (x1 - x0) * i / 5 + off[0], 80.0 * j / 3 + off[1], z[i] + off[2]) for j in range(4)] for i in range(6)]
+        P = P[::-1] if turn else P
+        o = root.create_cage("SMOKE_sfc_" + name, (5, 3, [0.0] * 6 + [1.0] * 6, [0.0] * 4 + [1.0] * 4, 6, 4, [tuple(c * k for c in p) for r in P for p in r], None),
+                             [ctx.collection])
+        if loops:
+            o[TRIM_KEY] = json.dumps({"loops": loops})
+        root.rebuild_display(o)
+        return o
+
+    def plus(power, c):
+        return base + Pn([-100.0, 1.0]) ** power * c
+
+    def found(phase):
+        bpy.ops.surfcore.surface_phase(name=phase)
+        return {(f["check"], "+".join(sorted(n[len("SMOKE_sfc_"):] for n in f["names"]))): f for f in SF.STATE["findings"] if f["mode"] == "ON" and not f["accepted"]}
+    s1, s2 = base.deriv()(100.0), base.deriv(2)(100.0)
+    try:
+        prefs.surface_phases = ""
+        group = bpy.data.objects.new("SMOKE_sfc_part", None)
+        ctx.collection.objects.link(group)
+        group[gk] = "SMOKE_sfc_part"
+        group["sc_group"] = 1
+        seconds = {"ok": base, "kink": plus(1, math.tan(math.atan(s1) + math.radians(0.3)) - s1), "curv": plus(2, 0.5 * s2 * (1.12 / 0.88 - 1.0)),
+                   "flow": plus(3, 6e-6), "gap": base}
+        for i, (n, f) in enumerate(seconds.items()):
+            patch(n + "1", 0, 100, (1000.0 * i, 0, 0))
+            patch(n + "2", 100, 200, (1000.0 * i, 0, 0.03 if n == "gap" else 0), f)
+        e = 0.08 / math.sqrt(2.0)
+        flat = Pn([0.0])
+        patch("mini", 0, 100, (0, 1000, 0), flat, [[[0, 0], [1, 0], [1, 1 - e / 80], [1 - e / 100, 1], [0, 1]]])
+        patch("sliver", 0, 0.08, (1000, 1000, 0), flat)
+        for n, up in (("copy", 0.0), ("near", 0.005)):
+            patch(n + "1", 0, 100, (2000 if up else 3000, 1000, 0))
+            patch(n + "2", 0, 100, (2000 if up else 3000, 1000, up))
+        for i in range(3):
+            patch(f"side{i}", 100.0 * i, 100.0 * (i + 1), (4000, 1000, 0), turn=i == 1)
+        fold = patch("fold", 0, 100, (5000, 1000, 0), flat)
+        fold["sc_cv"] = [c * k for i, x in enumerate((0, 150, -80, 180, -50, 100)) for j in range(4) for c in (5000.0 + x, 1000.0 + 80.0 * j / 3, 3.0 * (i % 5 > 0))]
+        root.rebuild_display(fold)
+        made = [o for o in bpy.data.objects if o not in before and "sc_surface" in o]
+        for o in made:
+            o.parent = group
+        lone = patch("other", 0, 100, (0, 3000, 0))               # (not in the group: not checked)
+        ctx.view_layer.update()
+        as_was = {o.name: (list(o["sc_cv"]), o["sc_surface"], o.get(TRIM_KEY), len(o.keys())) for o in made}
+        SF.load_phase(wm, "Class A")
+        pick([made[0]])
+        res["run"] = bpy.ops.surfcore.surface_checker('EXEC_DEFAULT', scope="OBJECT")
+        res["checked"] = len(SF.STATE["part"].names)
+        if res["checked"] != len(made) or lone.name in SF.STATE["part"].names:
+            bad.append("the group of the picked surface")
+        want = {("g1", "kink1+kink2"): 0.3, ("g2", "curv1+curv2"): 12.0, ("g0", "gap1+gap2"): 0.03, ("edge", "mini"): 0.08, ("sliver", "sliver"): 0.08,
+                ("dup", "copy1+copy2"): 0.0, ("dup", "near1+near2"): 0.005, ("flipped", "side1"): 1, ("fold", "fold"): None, ("net", "fold"): None}
+        final = {**want, ("g3", "flow1+flow2"): None, ("wavy", "fold"): None}
+        soft = {"Concept": ("dup", "fold"), "Development": ("g1", "edge", "sliver", "dup", "flipped", "fold", "net")}
+        for phase in RU.NAMES:
+            got = found(phase)
+            asked = final if phase == "Final Release" else {q: v for q, v in want.items() if phase == "Class A" or q[0] in soft[phase]}
+            res[phase] = {q: (round(f["value"], 4), [round(float(c), 2) for c in f["at"]]) for q, f in got.items()}
+            if set(got) != set(asked) or any(v is not None and abs(got[q]["value"] - v) > 2e-3 * max(1.0, v) for q, v in asked.items() if q in got):
+                bad.append(phase)
+        got = found("Final Release")
+        for q, x in ((("g1", "kink1+kink2"), 1100.0), (("g2", "curv1+curv2"), 2100.0), (("g0", "gap1+gap2"), 4100.0), (("edge", "mini"), 100.0)):
+            if q in got and abs(got[q]["at"][0] - x) > 0.1:
+                bad.append(f"place of {q}")
+        if {o.name: (list(o["sc_cv"]), o["sc_surface"], o.get(TRIM_KEY), len(o.keys())) for o in made} != as_was:
+            bad.append("the model was changed")
+        # a finding: its surfaces are picked; accepted, it no longer counts, in the next check either
+        n = len(RU.faults(SF.STATE["findings"]))
+        i = next(i for i, r in enumerate(wm.surfcore_surface_rows) if r.text.startswith("Kinks"))
+        wm.surfcore_surface_index = i
+        if sorted(o.name for o in ctx.selected_objects if not o.get("sc_display")) != ["SMOKE_sfc_kink1", "SMOKE_sfc_kink2"]:
+            bad.append("a click on a finding picks")
+        bpy.ops.surfcore.surface_finding(what="ACCEPT")
+        if len(RU.faults(SF.STATE["findings"])) != n - 1:
+            bad.append("Accept")
+        # corrected: the gap closed, another surface moved away by 0.06 mm
+        for name, dz in (("gap2", -0.03), ("ok2", 0.06)):
+            o = bpy.data.objects["SMOKE_sfc_" + name]
+            o["sc_cv"] = [c + (dz * k if q % 3 == 2 else 0.0) for q, c in enumerate(o["sc_cv"])]
+            root.rebuild_display(o)
+        res["again"] = bpy.ops.surfcore.surface_check_again()
+        new = [(f["check"], f["names"][0][len("SMOKE_sfc_"):]) for f in SF.STATE["findings"] if f["state"] == "NEW"]
+        gone = [(f["check"], f["names"][0][len("SMOKE_sfc_"):]) for f in SF.STATE["fixed"]]
+        res["since"] = (gone, new)
+        if gone != [("g0", "gap1")] or new != [("g0", "ok1")] or len(RU.faults(SF.STATE["findings"])) != n - 1:
+            bad.append("Check Again")
+        # reports, phases
+        with tempfile.TemporaryDirectory() as d:
+            for kind, sign in (("HTML", "Not passed for Final Release"), ("TXT", "Kinks (G1) | 0 | 0 | 1"), ("CSV", "0.0600 mm")):
+                bpy.ops.surfcore.surface_check_report(filepath=os.path.join(d, "report"), kind=kind)
+                text = open(os.path.join(d, "report." + kind.lower()), encoding="utf-8").read()
+                if sign not in text:
+                    bad.append("report " + kind)
+            r = wm.surfcore_surface_rules
+            r.g1_limit = 0.25
+            r.edge_mode = "OFF"
+            if not SF.changed(wm) or ("edge", "mini") in {(f["check"], f["names"][0][len("SMOKE_sfc_"):]) for f in SF.STATE["findings"]}:
+                bad.append("a changed limit is judged at once")
+            bpy.ops.surfcore.surface_phase_save('EXEC_DEFAULT', name="SMOKE phase")
+            bpy.ops.surfcore.surface_phase_export('EXEC_DEFAULT', filepath=os.path.join(d, "phases"))
+            bpy.ops.surfcore.surface_phase_restore()
+            res["deleted"] = "SMOKE phase" not in SF.phases() and r.name_
+            bpy.ops.surfcore.surface_phase_import('EXEC_DEFAULT', filepath=os.path.join(d, "phases.json"))
+            bpy.ops.surfcore.surface_phase(name="SMOKE phase")
+            res["read"] = (round(r.g1_limit, 4), r.edge_mode, r.name_)
+            if res["deleted"] != "Class A" or res["read"] != (0.25, "OFF", "SMOKE phase") or SF.changed(wm):
+                bad.append("phases")
+            open(os.path.join(d, "bad.json"), "w").write('{"phases": 3}')
+            if bpy.ops.surfcore.surface_phase_import('EXEC_DEFAULT', filepath=os.path.join(d, "bad.json")) != {'CANCELLED'}:
+                bad.append("a wrong file")
+        # in no group: what is joined to the picked surface
+        for o in made:
+            o.parent = None
+        ctx.view_layer.update()
+        pick([bpy.data.objects["SMOKE_sfc_side0"]])
+        bpy.ops.surfcore.surface_checker('EXEC_DEFAULT', scope="OBJECT")
+        res["joined"] = sorted(n[len("SMOKE_sfc_"):] for n in SF.STATE["part"].names)
+        if res["joined"] != ["side0", "side1", "side2"]:
+            bad.append("joined surfaces")
+    finally:
+        SF.clear(ctx)
+        prefs.surface_phases = kept
+        SF.load_phase(wm, SF._kept()["last"], keep=False)
+        ctx.scene.pop(SF.ACCEPT, None)
+        for o in [o for o in bpy.data.objects if o not in before]:
+            bpy.data.objects.remove(o)
+    check("Surface Checker: planted faults of known size, each found once at its place in the phases where it counts, a clean part passes; the picked group, "
+          "Accept, Check Again, reports, phases", not bad, f"off: {bad} {res}")
+
+
+def t_surface_checker_inversions():
+    """Surface Checker > Inversions: a lake z = -a (r^2 / b^2 - 1)^2 (a = 0.05 mm deep, hollow in every direction up to b / sqrt(3)) over four surfaces, one of them
+    turned over: found once with depth, size and lowest point in every phase, as a recommendation (the part passes), in list, tooltip and reports; a crossing-free
+    valley, a saddle and a bulge: none; one 4 mm deep: a designed hollow. Outside: Other Side; On, Off; Accept is kept; the marks and the hollow map."""
+    SF, RU = sys.modules[M + ".surfacecheck"], sys.modules[M + ".surfacerules"]
+    wm, before, res, bad = ctx.window_manager, set(bpy.data.objects), {}, []
+    t5 = np.arange(5) / 4.0
+    inv = np.linalg.inv(np.array([[math.comb(4, i) * t ** i * (1 - t) ** (4 - i) for i in range(5)] for t in t5]))
+
+    def patch(name, f, x, y, turn=False):
+        """f, a polynomial of degree 4, over a rectangle, exactly"""
+        X, Y = np.meshgrid(x[0] + (x[1] - x[0]) * t5, y[0] + (y[1] - y[0]) * t5, indexing="ij")
+        P = np.einsum("ia,jb,abc->ijc", inv, inv, np.stack([X + 9000.0, Y, f(X, Y)], axis=-1)) * k
+        o = root.create_cage("SMOKE_inv_" + name, (4, 4, [0.0] * 5 + [1.0] * 5, [0.0] * 5 + [1.0] * 5, 5, 5,
+                                                   [tuple(map(float, p)) for p in (P[::-1] if turn else P).reshape(-1, 3)], None), [ctx.collection])
+        root.rebuild_display(o)
+        return o
+
+    def found(obs, kind="inv"):
+        SF.run(ctx, "PICKED", obs)
+        return [f for f in SF.STATE["findings"] if f["check"] == kind]
+    a, b = 0.05, 80.0
+    lake = lambda x, y: -a * ((x * x + y * y) / b ** 2 - 1.0) ** 2                  # noqa: E731
+    try:
+        SF.load_phase(wm, "Class A", keep=False)
+        four = [patch(f"lake{i}{j}", lake, ((-150, 10), (10, 160))[i], ((-140, -7), (-7, 150))[j], turn=(i, j) == (1, 0)) for i in range(2) for j in range(2)]
+        ctx.view_layer.update()
+        F = found(four)
+        res["lake"] = [(round(f["value"], 5), f["text"], len(f["names"]), f["mode"]) for f in F]
+        d = 2.0 * b / math.sqrt(3.0)
+        if len(F) != 1 or abs(F[0]["value"] / a - 1.0) > 0.01 or abs(F[0]["size"] / d - 1.0) > 0.02 or len(F[0]["names"]) != 4 or \
+                np.linalg.norm(F[0]["at"] - (9000.0, 0.0, -a)) > 4.0:
+            bad.append("the lake")
+        for n in RU.NAMES:
+            SF.load_phase(wm, n, keep=False)
+            SF.judge(ctx)
+            f = [f for f in SF.STATE["findings"] if f["check"] == "inv"]
+            if len(f) != 1 or f[0]["mode"] != "INFO" or not RU.verdict(SF.STATE["findings"], n, 4).endswith(", 1 recommendation"):
+                bad.append("phase " + n)
+        SF.load_phase(wm, "Class A", keep=False)
+        SF.judge(ctx)
+        row = [r for r in wm.surfcore_surface_rows if r.word == "Inversion"]
+        res["row"] = [(r.value, r.tip) for r in row]
+        if len(row) != 1 or row[0].value != "0.050 mm" or "Recommendation" not in row[0].tip:
+            bad.append("the list")
+        for kind in ("HTML", "TXT", "CSV"):
+            if ("Recommendations" if kind != "CSV" else "recommendation") not in SF.report_text(wm, kind):
+                bad.append("report " + kind)
+        area = SF._areas(wm)
+        wm.surfcore_surface_hollow = True
+        area += SF._areas(wm)
+        res["areas"] = [len(p) for p, _c in area]
+        if len(area) != 2 or not area[0][0].size or abs(np.abs(area[0][0] - (9000.0 * k, 0, 0)).max() / k - d / 2) > 2.0 or len(area[1][0]) < len(area[0][0]) / 40:
+            bad.append("the areas drawn")
+        rules = wm.surfcore_surface_rules
+        n = len(RU.faults(SF.STATE["findings"]))
+        rules.inv_mode = "ON"
+        if len(RU.faults(SF.STATE["findings"])) != n + 1:
+            bad.append("on")
+        rules.inv_mode = "OFF"
+        if any(f["check"] == "inv" for f in SF.STATE["findings"]):
+            bad.append("off")
+        rules.inv_mode = "INFO"
+        i = next(i for i, r in enumerate(wm.surfcore_surface_rows) if r.word == "Inversion")
+        wm.surfcore_surface_index = i
+        bpy.ops.surfcore.surface_finding(what="ACCEPT")
+        F = found(four)
+        if len(F) != 1 or not F[0]["accepted"] or "recommendation" in RU.verdict(SF.STATE["findings"], "x", 4):
+            bad.append("accepted")
+        wm.surfcore_surface_outside = "OTHER"
+        if found(four):                                         # (from below a bump with a ring round it, open at the border)
+            bad.append("from the other side")
+        wm.surfcore_surface_outside = "NORMALS"
+        for name, f in (("valley", lambda x, y: y * y / 1600.0), ("saddle", lambda x, y: y * y / 1600.0 - x * x / 9000.0), ("bulge", lambda x, y: -y * y / 5000.0 - x * x / 9000.0)):
+            if found([patch(name, f, (-150, 160), (-140, 150))]):
+                bad.append(name)
+        deep = [patch("deep", lambda x, y: 80.0 * lake(x, y), (-110, 120), (-120, 110))]
+        if found(deep) or len(found(deep, "recess")) != 1:
+            bad.append("a designed hollow")
+    finally:
+        SF.clear(ctx)
+        wm.surfcore_surface_hollow, wm.surfcore_surface_outside = False, "NORMALS"
+        SF.load_phase(wm, SF._kept()["last"], keep=False)
+        ctx.scene.pop(SF.ACCEPT, None)
+        for o in [o for o in bpy.data.objects if o not in before]:
+            bpy.data.objects.remove(o)
+    check("Surface Checker, inversions: a lake of known depth over four surfaces found once, a recommendation in every phase; none on valley, saddle, bulge",
+          not bad, f"off: {bad} {res}")
+
+
+def t_surface_checker_trims():
+    """Surface Checker on joints where trims lie a little beside the true edge (what real files have): rounds of radius 2 and 0.3 mm tangent to planes with
+    trims up to 0.009 mm apart, one form cut along arcs of few points and to a pointed corner, a wavy trim along a surface 1000 times longer than wide: no kink,
+    no jump. The same joints with a real kink or jump: found with its value."""
+    SF, RU = sys.modules[M + ".surfacecheck"], sys.modules[M + ".surfacerules"]
+    TRIM_KEY = sys.modules[M + ".importing"].TRIM_KEY
+    wm, before, res, bad = ctx.window_manager, set(bpy.data.objects), {}, []
+    line = lambda n: [0.0] * n + [1.0] * n                              # noqa: E731
+
+    def srf(name, P, w=None, loop=None):
+        nu, nv = len(P), len(P[0])
+        o = root.create_cage("SMOKE_sft_" + name, (nu - 1, nv - 1, line(nu), line(nv), nu, nv, [tuple(c * k for c in p) for r in P for p in r], w), [ctx.collection])
+        if loop:
+            o[TRIM_KEY] = json.dumps({"loops": [loop]})
+        root.rebuild_display(o)
+        return o
+
+    def round_and_plane(name, y, r, da, db, turn=0.0):
+        """A quarter round over x = 0..r (from z = 0 up, tangent to the plane at x = 0) stored from x = da on, the plane up to x = db, turned by `turn` degrees."""
+        h, L = math.sqrt(0.5), 40.0
+        arc = [(0.0, 0.0), (r, 0.0), (r, r)]
+        t0 = da / (r * math.sqrt(2.0))                                  # (the arc's parameter at the way da, near its start)
+        o = srf(name + "1", [[(x, y + L * j, z) for j in range(2)] for x, z in arc], [1.0, 1.0, h, h, 1.0, 1.0],
+                [[t0, 0], [1, 0], [1, 1], [t0, 1], [t0, 0.8], [t0, 0.6], [t0, 0.2]])
+        c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+        W = 30.0
+        q = [[(-(W - (W + 1.0) * i) * c, y + L * j, (W - (W + 1.0) * i) * s) for j in range(2)] for i in range(2)]
+        u = (W + db) / (W + 1.0)
+        srf(name + "2", q, None, [[0, 0], [u, 0], [u, 0.35], [u, 0.7], [u, 1], [0, 1]])
+        return o
+
+    def form(name, x, y, loop, off=0.0):
+        """z = x^2 / 20 over -10..10 (radius 10) cut out by `loop` (mm)."""
+        P = [[(x + a, y - 10 + 10 * j, z + off) for j in range(3)] for a, z in ((-10, 5.0), (0, -5.0), (10, 5.0))]
+        return srf(name, P, None, [[(a + 10) / 20, (b + 10) / 20] for a, b in loop])
+    ring = lambda r, a0, a1, n: [(r * math.cos(a0 + (a1 - a0) * i / n), r * math.sin(a0 + (a1 - a0) * i / n)) for i in range(n + 1)]   # noqa: E731
+    try:
+        for i, (r, da, db) in enumerate(((2.0, 0.006, -0.003), (2.0, 0.0, 0.009), (0.3, 0.004, -0.004), (0.3, 0.001, 0.0))):
+            round_and_plane(f"ok{i}", 100.0 * i, r, da, db)
+        round_and_plane("kink", 500.0, 2.0, 0.001, -0.001, 0.4)
+        # a disc cut into halves and its surrounding, arcs of 13 and 21 points (0.02 mm beside the circle)
+        form("half1", 100, 0, ring(3, 0, math.pi, 13))
+        form("half2", 100, 0, ring(3, math.pi, 2 * math.pi, 21))
+        # cut by two lines to a point of 9 degrees
+        a = 9.9 * math.tan(math.radians(4.5))
+        form("tip", 100, 100, [(-9.9, -a), (0, 0), (-9.9, a)])
+        form("up", 100, 100, [(-9.9, a), (0, 0), (9.9, 0), (9.9, 9.9), (-9.9, 9.9)])
+        form("low", 100, 100, [(-9.9, -9.9), (9.9, -9.9), (9.9, 0), (0, 0), (-9.9, -a)])
+        # a strip 400 x 0.4 mm cut slantwise by a trim that waves by 0.004 mm, a plane 4 degrees against it
+        n, c, s = 60, math.cos(math.radians(4)), math.sin(math.radians(4))
+        wave = [(4 + 392 * i / n, 0.1 + 0.2 * i / n + 0.002 * (-1) ** i) for i in range(n + 1)]
+        srf("strip1", [[(300 + 400 * i, 0.4 * j, 0.0) for j in range(2)] for i in range(2)], None, [[0.01, 0]] + [[0.99, 0]] + [[x / 400, y / 0.4] for x, y in wave[::-1]])
+        d = (392.0 / math.hypot(392, 0.2), 0.2 / math.hypot(392, 0.2))
+        srf("strip2", [[(304 + 392 * i - d[1] * 20 * j * c, 0.1 + 0.2 * i + d[0] * 20 * j * c, 20 * j * s) for j in range(2)] for i in range(2)])
+        # nearly flat narrow faces whose curvature changes by nothing that shows (G3), and wider ones where it does
+        for name, y, w, q in (("flat", 0, 1.0, 1e-6), ("flow", 100, 60.0, 4e-6)):
+            for side, x0, cc in ((1, -w, 0.0), (2, 0.0, q)):
+                f = [5e-5 * x0 * x0 + cc * x0 ** 3, 0, 0, 0]
+                f = [5e-5 * x0 * x0 + cc * x0 ** 3, w * (1e-4 * x0 + 3 * cc * x0 * x0), w * w * (5e-5 + 3 * cc * x0), w ** 3 * cc]
+                z = [f[0], f[0] + f[1] / 3, f[0] + 2 * f[1] / 3 + f[2] / 3, sum(f)]
+                srf(f"{name}{side}", [[(800 + x0 + w * i / 3, y + 40 * j, z[i]) for j in range(2)] for i in range(4)])
+        ctx.view_layer.update()
+        SF.load_phase(wm, "Final Release", keep=False)
+        res["run"] = SF.run(ctx, "PICKED", [o for o in bpy.data.objects if o.name.startswith("SMOKE_sft_")])      # (not what other checks left)
+        name = lambda f: "+".join(sorted(q[len("SMOKE_sft_"):] for q in f["names"]))                                                    # noqa: E731
+        found = {(f["check"], name(f)): round(f["value"], 4) for f in SF.STATE["findings"] if f["check"] in ("g0", "g1", "g2", "g3") and any(
+            q.startswith("SMOKE_sft_") for q in f["names"])}
+        res["found"] = found
+        want = {("g1", "kink1+kink2"): (0.28, 0.41), ("g1", "strip1+strip2"): (3.9, 4.1), ("g3", "flow1+flow2"): (99, 101)}
+        for q, v in found.items():                                      # (a round against a plane is no G2)
+            if q in want:
+                if not want[q][0] <= v <= want[q][1]:
+                    bad.append((q, v))
+            elif not (q[0] == "g2" and q[1][:2] == "ok"):
+                bad.append((q, v))
+        bad += [q for q in want if q not in found]
+        joints = {frozenset(SF.STATE["part"].names[i][len("SMOKE_sft_"):] for i in r[:2]) for r in SF.STATE["part"].runs}
+        for q in ("ok01 ok02", "ok11 ok12", "ok21 ok22", "ok31 ok32", "half1 half2", "tip up", "low tip", "flat1 flat2"):
+            if frozenset(q.split()) not in joints:
+                bad.append(("no joint", q))
+        # flipped: a short edge across a gap (0 to 2) that contradicts the good ones does not count; the smaller side is flipped
+        for links, flipped in (([(10, 0, 1, True), (9, 1, 2, True), (5, 2, 3, False), (0.1, 0, 2, False)], {3}), ([(3, 0, 1, False), (2, 1, 2, True)], {0}),
+                               ([(3, 0, 1, False)], {1}), ([], set())):
+            if RU.against(5, links) != flipped:
+                bad.append(("flipped", links, RU.against(5, links)))
+    finally:
+        SF.clear(ctx)
+        SF.load_phase(wm, SF._kept()["last"], keep=False)
+        for o in [o for o in bpy.data.objects if o not in before]:
+            bpy.data.objects.remove(o)
+    check("Surface Checker: trims beside the true edge (radius 0.3 and 2 mm, few points, a pointed corner, a wavy trim) are no kinks, real ones are found; "
+          "contradicting edges in Flipped Normals", not bad,
+          f"off: {bad} {res}")
+
+
 def t_contact_analysis():
     """Contact Analysis (Alias help, Evaluate > Contact Analysis; prefs mo_contact_*): defaults Sphere radius 100 mm,
     Radius 1 mm, Triangulation Angle Tolerance 0.0035 radians. A 300 mm floor under a 100 mm wide ceiling 150 mm above: the 100 mm
@@ -52886,6 +53244,203 @@ def t_pick_chain_far_part():
             bpy.data.objects.remove(o, do_unlink=True)
 
 
+def _bside():
+    from types import SimpleNamespace
+    where = {"__name__": "bside_parts"}
+    path = os.path.join(os.environ.get("SC_TREE") or os.path.expanduser("~/Documents/surfcore"), "dev", "bside_parts.py")
+    exec(compile(open(path, encoding="utf-8").read(), path, "exec"), where)
+    return SimpleNamespace(**where), sys.modules[M + ".bside"]
+
+
+def _bside_clear(want, *groups):
+    for n in want:
+        ob = bpy.data.objects.get(n)
+        d = root.display_child(ob) if ob is not None else None
+        for o in (d, ob):
+            if o is not None:
+                bpy.data.objects.remove(o, do_unlink=True)
+    for g in groups:
+        g = bpy.data.objects.get(g)
+        if g is not None:
+            bpy.data.objects.remove(g, do_unlink=True)
+
+
+def t_bside_parts():
+    """Pick B-Side (bside.py) on parts with a known answer (dev/bside_parts.py: trays with ribs, bosses and holes, panels with an even and an uneven
+    wall, flanges with four kinds of rim, joggle, step, hem, pockets), half of the faces turned over, neighbours up to 0.06 mm apart: a click on
+    the first and the last surface of each side gives exactly that side and the rim. Solid blocks and a click on the rim: nothing, with a reason."""
+    bp, bs = _bside()
+    for how in ("turned over", "turned over, with gaps"):
+        bad, clicks, thick = [], 0, {}
+        for i, (name, part) in enumerate(bp.parts().items()):
+            part = bp.turned_over(part, seed=i)
+            if "gaps" in how:
+                part = bp.moved(part, 0.03, seed=i)
+            want, g = bp.make(root, bpy, part, "SMOKE_bs", k)
+            try:
+                rim = {n for n, s in want.items() if s == "R"}
+                for side in "AB":
+                    own = [n for n, s in want.items() if s == side]
+                    for n in {own[0], own[-1]}:
+                        r, w = bs.find(ctx, bpy.data.objects[n])
+                        clicks += 1
+                        thick[name] = r.thickness
+                        if set(r.picked) != set(own) or set(r.rim) != rim or r.unclear or r.joined or r.problem:
+                            bad.append((name, n, r.problem, len(set(r.picked) ^ set(own)), len(set(r.rim) ^ rim)))
+                if name == "tray":
+                    r, _w = bs.find(ctx, bpy.data.objects[max(rim)])
+                    if not r.problem.startswith("this surface is part of the rim") or r.picked:
+                        bad.append(("a click on the rim", r.problem))
+            finally:
+                _bside_clear(want, g.name)
+        near = [abs(thick[n] - t) < 0.06 for n, t in (("tray", 2.5), ("panel 1.2", 1.2), ("joggle", 1.2), ("thick flange, rim round", 3.0))]
+        check(f"Pick B-Side, {how}: each side with its ribs and bosses, the rim apart, the wall thickness measured", not bad and all(near) and clicks > 80,
+              (clicks, bad[:4], {n: round(t, 3) for n, t in thick.items()} if not all(near) else ""))
+    said = {}
+    for size in ((100, 80, 30), (60, 60, 60), (200, 40, 40)):
+        want, g = bp.make(root, bpy, bp.block(*size), "SMOKE_bs", k)
+        try:
+            r, _w = bs.find(ctx, bpy.data.objects[next(iter(want))])
+            said[size] = (r.problem, len(r.picked))
+        finally:
+            _bside_clear(want, g.name)
+    check("Pick B-Side on solid blocks: no wall thickness, nothing picked", all(p.startswith("no wall thickness") and n == 0 for p, n in said.values()), said)
+
+
+def t_bside_touching():
+    """Pick B-Side with a part lying on another one: in groups of their own only the clicked one's surfaces, and also when all are in one group (as in
+    an IGES file without structure), where four faces meet along the edges between the two."""
+    bp, bs = _bside()
+    sheet = bp.swept([("A", (0, 0), (150, 0)), ("R", (150, 0), (150, 2)), ("B", (150, 2), (0, 2)), ("R", (0, 2), (0, 0))], 90.0)
+    pairs = {"sheets of one size": (sheet, bp.placed(sheet, (0, 0, 2.0))), "sheets with one side in line": (sheet, bp.placed(sheet, (40, 0, 2.0))),
+             "trays": (bp.tray(ribs=2), bp.placed(bp.tray(ribs=3), (0, 0, 30.0)))}
+    for together in (False, True):
+        bad = []
+        for name, (a, b) in pairs.items():
+            wa, ga = bp.make(root, bpy, bp.turned_over(a), "SMOKE_bs1", k)
+            wb, gb = bp.make(root, bpy, bp.turned_over(b, seed=5), "SMOKE_bs2", k)
+            try:
+                if together:
+                    for n in wb:
+                        bpy.data.objects[n].parent = ga
+                for want in (wa, wb):
+                    for side in "AB":
+                        own = {n for n, s in want.items() if s == side}
+                        r, _w = bs.find(ctx, bpy.data.objects[min(own)])
+                        if set(r.picked) != own or set(r.rim) != {n for n, s in want.items() if s == "R"}:
+                            bad.append((name, min(own), r.problem, sorted(set(r.picked) ^ own)[:3]))
+            finally:
+                _bside_clear([*wa, *wb], ga.name, gb.name)
+        check("Pick B-Side: two parts that touch, " + ("in one group" if together else "each in its group"), not bad, bad[:4])
+
+
+def t_bside_pick():
+    """Pick B-Side's operator: the inside of a tray with the rim (default), without it, the other side, adding and removing, a wrong click keeps the
+    picks, a typed Largest Thickness below the wall's; then Blender's Delete leaves the outside with its displays and nothing else of the part."""
+    bp, bs = _bside()
+    st = ctx.scene.surfcore_bside
+    keep = {key: st[key] for key in st.keys()}
+    mode = ctx.scene.surfcore_pick_mode
+    want, g = bp.make(root, bpy, bp.turned_over(bp.tray(ribs=30, bosses=[(20 + 40 * i, 15) for i in range(5)], holes=[(100, 105, 6.0)])), "SMOKE_bs", k)
+    g = g.name
+    side = {s: {n for n, x in want.items() if x == s} for s in "ABR"}
+    ob = bpy.data.objects[min(side["B"])].name
+
+    def got():
+        own = {n for n in want if bpy.data.objects[n].select_get()}
+        return own if own == {n for n in want if root.display_child(bpy.data.objects[n]).select_get()} else {"displays differ"}
+    try:
+        for key in list(st.keys()):
+            del st[key]
+        pick([])
+        run = lambda **kw: bpy.ops.surfcore.pick_bside_from(surface=ob, **kw)       # noqa: E731
+        seen = [run() == {'FINISHED'} and got() == side["B"] | side["R"]]
+        seen.append(run(rim=False) == {'FINISHED'} and got() == side["B"] and not st.rim)          # (the scene keeps the option)
+        seen.append(run(other_side=True) == {'FINISHED'} and got() == side["A"])
+        seen.append(run(other_side=False, how="ADD") == {'FINISHED'} and got() == side["A"] | side["B"])
+        seen.append(run(how="REMOVE") == {'FINISHED'} and got() == side["A"])
+        seen.append(bpy.ops.surfcore.pick_bside_from(surface=min(side["R"])) == {'CANCELLED'} and got() == side["A"])
+        seen.append(run(thickness=1.0 * k) == {'CANCELLED'} and got() == side["A"])
+        seen.append(run(thickness=4.0 * k, rim=True) == {'FINISHED'} and got() == side["B"] | side["R"] and abs(st.thickness / k - 4.0) < 1e-6)
+        check("Pick B-Side: rim, other side, add, remove, a click on the rim, Largest Thickness", all(seen), seen)
+        # the pick on a layer, invisible, in a group, as any other
+        gone = side["B"] | side["R"]
+        shown = lambda n: (not bpy.data.objects[n].hide_get(), not root.display_child(bpy.data.objects[n]).hide_get())     # noqa: E731
+        layer = bpy.data.collections.new("SMOKE_bs_layer")
+        ctx.scene.collection.children.link(layer)
+        ctx.view_layer.update()
+        done = [bpy.ops.surfcore.layer_assign(layer=layer.name) == {'FINISHED'}
+                and {o.name for o in layer.objects} == gone | {root.display_child(bpy.data.objects[n]).name for n in gone}]
+        bpy.ops.surfcore.visibility(action="HIDE")
+        ctx.view_layer.update()
+        done.append(all(shown(n) == ((False, False) if n in gone else (True, True)) for n in want))
+        r, _w = bs.find(ctx, bpy.data.objects[min(side["A"])])
+        done.append(r.problem != "")                                                        # (hidden surfaces do not count: no wall any more)
+        for n in gone:
+            root.hide_object(bpy.data.objects[n], False)
+        # (Group's own rule: a part that is a group stays whole; the parts of an imported file's own node are grouped by themselves)
+        done.append(run() == {'FINISHED'} and got() == gone and bpy.ops.surfcore.group(group_name="SMOKE_bs_inside") == {'FINISHED'})
+        new = bpy.data.objects.get("SMOKE_bs_inside")
+        done.append(new is not None and [o.name for o in new.children] == [g])
+        bpy.data.objects[g].parent = None
+        bpy.data.objects.remove(new)
+        bpy.data.objects[g][sys.modules[M + ".grouping"].FILE_KEY] = True
+        done.append(run() == {'FINISHED'} and got() == gone and bpy.ops.surfcore.group(group_name="SMOKE_bs_inside") == {'FINISHED'})
+        new = bpy.data.objects.get("SMOKE_bs_inside")
+        done.append(new is not None and {o.name for o in new.children} == gone and new.parent.name == g and {o.name for o in bpy.data.objects[g].children} >= side["A"])
+        check("Pick B-Side, then Assign Objects, Invisible, Group: the inside with its displays, the outside stays", all(done), done)
+        pick([bpy.data.objects[n] for n in gone])
+        bpy.ops.surfcore.delete_picked()
+        left = {n for n in want if n in bpy.data.objects}
+        shown = {o.name for o in bpy.data.objects if o.name.startswith("SMOKE_bs") and o.name not in want and o.type == 'MESH'}
+        check("Pick B-Side, then Delete: the outside is left, its displays with it", left == side["A"] and shown == {n + " surface" for n in side["A"]}
+              and len(want) > 180, (len(want), len(left), len(shown)))
+    finally:
+        for key in list(st.keys()):
+            del st[key]
+        for key, v in keep.items():
+            st[key] = v
+        ctx.scene.surfcore_pick_mode = mode
+        _bside_clear(want, g, "SMOKE_bs_inside")
+        layer = bpy.data.collections.get("SMOKE_bs_layer")
+        if layer is not None:
+            bpy.data.collections.remove(layer)
+
+
+def t_delete_many():
+    """Delete for many picked objects (delpicked.py) leaves the same as Blender's Delete, which looked through the whole file for each of them: an
+    object that two scenes use only leaves this one, one with a fake user goes, what was built from deleted surfaces stays; few or none: Blender's."""
+    bp, _bs = _bside()
+    dp = sys.modules[M + ".delpicked"]
+    left = {}
+    for way in ("Blender", "Surfcore"):
+        want, g = bp.make(root, bpy, bp.tray(ribs=8), "SMOKE_del", k)
+        g, two = g.name, bpy.data.scenes.new("SMOKE_del_two")
+        try:
+            names = list(want)
+            before = {o.name for o in bpy.data.objects}
+            pick([bpy.data.objects[n] for n in names[:2]])
+            bpy.ops.surfcore.surface_offset('EXEC_DEFAULT', distance=5 * k)
+            built = sorted({o.name for o in bpy.data.objects} - before)
+            two.collection.objects.link(bpy.data.objects[names[3]])
+            bpy.data.objects[names[4]].use_fake_user = True
+            pick([bpy.data.objects[n] for n in names[:-3]])
+            fast = len(dp.together(ctx.selected_objects))
+            r = (bpy.ops.object.delete if way == "Blender" else bpy.ops.surfcore.delete_picked)()
+            left[way] = (r, fast, [(o.name.replace(built[0], "built"), o.users, [c.name for c in o.users_collection]) for o in bpy.data.objects
+                                   if o.name.startswith("SMOKE_del") or o.name in built], len(ctx.selected_objects), ctx.view_layer.objects.active is None)
+        finally:
+            _bside_clear(want, g)
+            for n in built:
+                if n in bpy.data.objects:
+                    bpy.data.objects.remove(bpy.data.objects[n], do_unlink=True)
+            bpy.data.scenes.remove(two)
+    few = dp.together(list(ctx.scene.objects)[:5])
+    b, s = left["Blender"], left["Surfcore"]
+    check("Delete, many picked objects at once: the same is left as after Blender's Delete", b == s and b[0] == {'FINISHED'} and b[1] > 40 and few == []
+          and any(n == names[3] and u == 1 for n, u, _c in b[2]) and names[4] not in {x[0] for x in b[2]} and bool(built), (b[:2], s[:2], [x for x in s[2] if x not in b[2]][:4]))
+
+
 def t_pick_chain_large_cylinder():
     """Pick Chain on a closed rational cylinder of R 4 m on another (circular edge, the two 8 m and 10 m high, so their
     edge samples do not fall on each other): the contact's gap is measured on the true edges, not on the chord of the
@@ -57366,6 +57921,633 @@ def t_soft_alias():
             for ch in list(o.children):
                 bpy.data.objects.remove(ch, do_unlink=True)
             bpy.data.objects.remove(o, do_unlink=True)
+
+
+def _car_front(name, al=0.0, y0=500.0, r=200.0, long=2600.0, turn="XN", tilt=None):
+    """A made-up car front whose lines can be calculated: a wall at x = 0, on it a top rising by tan(al), both rounded off at the sides by a quarter of a
+    circle of radius r from y0 on (exact arcs). turn: which way it faces; tilt: a 4 x 4 matrix (mm) on the car before. Returns the objects and a function
+    car point -> scene point."""
+    t, w = math.tan(al), [1.0, math.sqrt(0.5), 1.0]
+    # car (x to the rear, y, z) in the scene, for each way to face
+    R = {"XN": np.eye(3), "XP": np.diag([-1.0, -1.0, 1.0]), "YN": np.array([[0, -1.0, 0], [1.0, 0, 0], [0, 0, 1.0]]), "YP": np.array([[0, 1.0, 0], [-1.0, 0, 0], [0, 0, 1.0]])}[turn]
+
+    def out(P):
+        P = np.atleast_2d(np.asarray(P, float))
+        if tilt is not None:
+            P = P @ tilt[:3, :3].T + tilt[:3, 3]
+        return P @ R.T * k
+    obs = []
+    for s in (-1, 0, 1):
+        # across: straight in the middle, a quarter of a circle at the sides ((y, drop) and weights)
+        row = [(-y0, 0.0), (y0, 0.0)] if s == 0 else [(s * y0, 0.0), (s * (y0 + r), 0.0), (s * (y0 + r), r)]
+        n, ww = len(row), [1.0, 1.0] if s == 0 else w
+        kn = [0.0] * n + [1.0] * n
+        for kind, ends in (("Top", [(0.0, 700.0), (long, 700.0 + long * t)]), ("Wall", [(0.0, 0.0), (0.0, 700.0)])):
+            P = [(x, y, z - (g if kind == "Top" or z > 0 else 0.0)) for x, z in ends for y, g in row]
+            o = root.create_cage(f"SMOKE_{name}_{kind}{s + 1}", (1, n - 1, [0.0, 0.0, 1.0, 1.0], kn, 2, n, [tuple(p) for p in out(P)], ww * 2), [ctx.collection])
+            root.rebuild_display(o)
+            obs.append(o)
+    ctx.view_layer.update()
+    return obs, out
+
+
+def t_design_helper():
+    """Design Helper (Surfcore's own): the straight edge at 45 degrees and the taut tape on a made-up car front whose lines can be calculated, in the
+    scene: four ways to face, tilted, rolled, half a model, moved CVs, curves."""
+    dh = importlib.import_module(M + ".designhelper")
+    scene, h, rad, y0, r = ctx.scene, ctx.scene.surfcore_helper, math.radians, 500.0, 200.0
+    have, deg = {o.name for o in bpy.data.objects}, {"LEGAL": 45.0, "OUT": 43.0, "IN": 47.0}
+
+    def clear():
+        for o in [o for o in bpy.data.objects if o.name not in have]:
+            bpy.data.objects.remove(o, do_unlink=True)
+
+    def want(a, al=0.0, up=0.0):
+        """The right corner of the border (car frame): the side line where the circle's normal is the edge's, the tape of 1000 mm up the wall and along the
+        top; up: the car stands higher."""
+        d = r * (1.0 - math.sin(rad(a)))
+        x = (300.0 - up + d) * math.cos(al)
+        return np.array([x, y0 + r * math.cos(rad(a)), 700.0 + x * math.tan(al) - d])
+
+    def reset():
+        for n in list(h.keys()):
+            del h[n]
+
+    def far(got, out, al=0.0, up=0.0):
+        """The largest distance of the borders' corners from the calculated ones, in mm in the scene."""
+        inv, worst = dh.STATE["inverse"], 0.0
+        for q, a in deg.items():
+            C = got["borders"][q]["corners"]
+            if any(c is None for c in C):
+                return 1e9
+            for c, s in zip(C, (-1, 1)):
+                p = want(a, al, {"LEGAL": 0.0, "OUT": up, "IN": -up}[q]) * [1, s, 1]
+                worst = max(worst, np.linalg.norm(dh.moved(inv, c[None])[0] - out(p)[0]) / k)
+        return worst
+
+    def named(obs, role="SKIN"):
+        for o in obs:
+            o[dh.ROLE] = role
+    try:
+        reset()
+        check("Design Helper: off as it comes; the addition outwards, one border inside, no height tolerance", not h.side and not h.ped and h.direction == "OUT"
+              and not h.inner_legal and dh.tolerance(h) == 0.0 and [q[:3] for q in dh.kinds(h)] == [("LEGAL", 45.0, 0.0), ("OUT", 43.0, 0.0)], str(dh.kinds(h)))
+        h.skin, h.side, h.direction = "NAMED", True, "BOTH"          # (the full run's other objects are visible, too)
+        for turn in ("XN", "XP", "YN", "YP"):
+            obs, out = _car_front("dh", rad(6.0), turn=turn)
+            named(obs)
+            h.front = turn
+            e = far(dh.update_now(scene), out, rad(6.0))
+            check(f"Design Helper: the border's six corners on a car facing {'-' if turn[1] == 'N' else '+'}{turn[0]}", e < 0.01, f"{e:.5f} mm")
+            clear()
+        # the data tilted and raised: with the same attitude in Car Setup the same lines
+        p, up = rad(1.5), 35.0
+        T = np.array([[math.cos(p), 0, math.sin(p), 0], [0, 1.0, 0, 0], [-math.sin(p), 0, math.cos(p), 0], [0, 0, 0, 1.0]]) @ np.array(
+            [[1.0, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, up], [0, 0, 0, 1]])
+        obs, out = _car_front("dh", tilt=T)
+        named(obs)
+        # (the setup turns about the ground at the origin, then raises: T the other way round)
+        h.front, h.normal_pitch, h.normal_height = "XN", p, 0.0
+        h.ground = 0.0
+        e0 = dh.moved(dh.frame(scene), T[:3, :3] @ np.array([1000.0, 0, 0 + up]) * k)
+        h.normal_height = -float(e0[2]) * k
+        e = far(dh.update_now(scene), out)
+        check("Design Helper: data tilted by 1.5 degrees and raised by 35 mm, the attitude set: the same corners", e < 0.01, f"{e:.5f} mm")
+        h.normal_pitch, h.normal_height, h.ground_from = 0.0, 0.0, "WHEELS"
+        for text, sizes in (("the tilted car", (300.0, 300.0)), ("two sizes", (280.0, 350.0))):
+            for n, x, z in (("front", 400.0, sizes[0]), ("rear", 2400.0, sizes[1])):
+                q = T @ np.array([x, 0, z, 1.0])
+                setattr(h, n + "_x", q[0] * k), setattr(h, n + "_z", q[2] * k), setattr(h, n + "_r", z * k)
+            e = far(dh.update_now(scene), out)
+            check(f"Design Helper: the ground under wheels ({text}): the same corners", e < 0.01, f"{e:.5f} mm")
+        h.ground_from = "HEIGHT"
+        clear()
+
+        obs, out = _car_front("dh")
+        named(obs)
+        h.inner_legal = True
+        # the ride height tolerance: against the calculated border, and against the car really standing higher / lower (another ground)
+        for tol in (10.0, 25.0):
+            h.height_tolerance = tol * k
+            got = dh.update_now(scene)
+            e = far(got, out, up=tol)
+            fronts = {q: np.concatenate(got["borders"][q]["front"])[20:-20, 0] for q in deg}
+            h.height_tolerance, real = 0.0, {}
+            for q, up in (("OUT", tol), ("IN", -tol)):
+                h.ground = -up * k
+                real[q] = np.concatenate(dh.update_now(scene)["borders"]["LEGAL"]["front"])[20:-20, 0]
+            h.ground = 0.0
+            check(f"Design Helper: ride height tolerance {tol:g} mm: the front border for the car standing higher lies further forward, as on the lowered ground", e < 0.01
+                  and all(abs(np.median(fronts[q]) - np.median(real[q])) < 1e-3 for q in real) and np.median(fronts["OUT"]) < np.median(fronts["LEGAL"]) < np.median(fronts["IN"]),
+                  f"{e:.5f} mm {[round(float(np.median(v)), 4) for v in fronts.values()]}")
+        got = dh.update_now(scene)
+        worst = 0.0                                          # the border inside: 82.5 mm along the circle, then the flat top
+        for q, a in deg.items():
+            g = rad(a) + 82.5 / r
+            y = y0 + r * math.cos(g) if g < math.pi / 2 else y0 - (82.5 - r * (math.pi / 2 - rad(a)))
+            for key in ("left", "right"):
+                P = np.concatenate(got["inner"][q][key])
+                worst = max(worst, np.abs(np.abs(P[:, 1]) - y).max(), np.abs(P[:, 2] - (700.0 - r * (1.0 - math.sin(min(g, math.pi / 2))))).max())
+            F = np.concatenate(got["inner"][q]["front"])
+            G = np.where(np.abs(F[:, 1]) > y0, r - np.sqrt(np.maximum(r * r - (np.abs(F[:, 1]) - y0) ** 2, 0.0)), 0.0)
+            worst = max(worst, np.abs(F[:, 0] - 300.0 - G).max())
+        check("Design Helper: the border inside, 82.5 mm by the tape over the circle (three lines)", worst < 0.02, f"{worst:.5f} mm")
+        F = {q: np.concatenate(got["borders"][q]["front"]) for q in deg}
+        places = {q: {tuple(p) for p in f} for q, f in F.items()}
+        check("Design Helper: the 2 degrees are for the side lines only: the whole 1000 mm line with them is the one without",
+              all({tuple(p) for p in F[a][1:-1]} <= places[b] for a, b in (("LEGAL", "OUT"), ("IN", "LEGAL"))) and min(map(len, F.values())) > 90, str([len(f) for f in F.values()]))
+        n = {}
+        for d in ("IN", "OUT", "BOTH"):
+            h.direction = d
+            n[d] = [q[1] for q in dh.kinds(h)[1:]]
+        check("Design Helper: outwards the edge stands at 43 degrees from the vertical, inwards at 47", n == {"IN": [47.0], "OUT": [43.0], "BOTH": [43.0, 47.0]}, str(n))
+        # a rolled car: its side lines, seen on the car, against the line with the addition outwards
+        most = lambda a: y0 + r * math.cos(rad(a))
+        rows = []
+        h.direction = "OUT"
+        res = dh.update_now(scene)
+        plus = [np.abs(np.concatenate(res["borders"]["OUT"][q])[:, 1]).mean() for q in ("left", "right")]
+        for roll in (-2.0, -1.0, 0.0, 1.0, 2.0):
+            h.normal_roll = rad(roll)
+            res = dh.update_now(scene)
+            inv = dh.STATE["inverse"]
+            rows.append((roll, *[np.abs(dh.moved(inv, np.concatenate(res["borders"]["LEGAL"][q]))[:, 1]).mean() / k for q in ("left", "right")]))
+        h.normal_roll = 0.0
+        # (the right side down by a: its edge leans 45 + a from the vertical on the car)
+        e = max(max(abs(lf - most(45.0 - a)), abs(rt - most(45.0 + a))) for a, lf, rt in rows)
+        check("Design Helper: a rolled car: the side that goes down has its line further in, the other further out, both inside the line outwards", e < 0.01
+              and all(max(lf, rt) <= min(plus) + 0.01 for _a, lf, rt in rows) and abs(plus[0] - most(43.0)) < 0.01, f"{e:.5f} {plus} {rows}")
+
+        # curves of the borders: joined, on the skin
+        h.direction = "BOTH"
+        before = {o.name for o in bpy.data.objects}
+        res = bpy.ops.surfcore.helper_curves('EXEC_DEFAULT', others=False)
+        new = [o for o in bpy.data.objects if o.name not in before and "sc_curve" in o]
+        groups, off, join = {o.parent.name for o in new}, 0.0, []
+        for g in groups:
+            E = []
+            for o in new:
+                if o.parent.name == g:
+                    C = cu.curve_tuple(o, world=True)
+                    P = np.array([sc.curve_eval(C, float(t), 0)[0] for t in np.linspace(C[1][0], C[1][-1], 41)]) / k
+                    E += [P[0], P[-1]]
+                    y, z = np.abs(P[:, 1]), P[:, 2]
+                    off = max(off, np.abs(np.where(y > y0, r - np.hypot(y - y0, z - 500.0), 700.0 - z)).max())
+            D = np.linalg.norm(np.array(E)[:, None] - np.array(E)[None], axis=2) + 1e9 * np.eye(len(E))
+            join.append(int((D.min(1) > 1e-3).sum()))
+        check("Design Helper: Create Helper Curves: six connected runs, only the two rear ends of each are open, on the skin", res == {'FINISHED'} and len(groups) == 6
+              and join == [2] * 6 and off < 0.06, f"{len(new)} curves, open ends {join}, {off:.4f} mm off")
+        for o in [o for o in bpy.data.objects if o.name not in before]:
+            bpy.data.objects.remove(o, do_unlink=True)
+
+        # a moved CV: the lines follow in the timer's steps
+        o, se = obs[-2], importlib.import_module(M + ".surfedit")           # the right side of the top
+        S = se.sworld(o)
+        se.replace_surface(o, (*S[:6], [(x, y, z + 20.0 * k) for x, y, z in S[6]], S[7]))
+        ctx.view_layer.update()
+        check("Design Helper: a changed surface is noticed", dh.STATE["dirty"] and bpy.app.timers.is_registered(dh._tick), str(dh.STATE["changed"]))
+        dh.STATE["took"], turns = 0.0, 0
+        while dh._tick() is not None and turns < 5000:
+            turns += 1
+        c = np.concatenate(dh.STATE["result"]["sides"]["LEGAL"][1])[:, 2]
+        check("Design Helper: a surface raised by 20 mm: the side line follows", np.abs(c - want(45)[2] - 20.0).max() < 0.01, f"{c[0]} {turns}")
+        key = dh.STATE["result"]
+        dh.look_again()
+        while dh._tick() is not None:
+            pass
+        check("Design Helper: nothing changed: nothing is worked out again", dh.STATE["result"] is key)
+        clear()
+
+        obs, out = _car_front("dh")                          # only one half modelled
+        half = [o for o in obs if o.name[-1] == "2"]
+        for o in obs:
+            if o not in half:
+                bpy.data.objects.remove(o, do_unlink=True)
+        named(half)
+        C = dh.update_now(scene)["borders"]["LEGAL"]["corners"]
+        check("Design Helper: half a model is mirrored", all(c is not None for c in C) and np.allclose(C[1], want(45), atol=0.01) and np.allclose(C[0], want(45) * [1, -1, 1], atol=0.01), str(C))
+        clear()
+
+        obs, out = _car_front("dh", long=1230.0)
+        named(obs)
+        g, y1 = rad(30.0), 700.0                             # a windscreen: a plane at 30 degrees from (1200, 680) on
+        P = out([(1200.0 + v * math.cos(g), y, 680.0 + v * math.sin(g)) for v in (0.0, 1200.0) for y in (-y1, y1)])
+        w = root.create_cage("SMOKE_dh_glass", (1, 1, [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 1.0, 1.0], 2, 2, [tuple(p) for p in P], None), [ctx.collection])
+        root.rebuild_display(w)
+        named([w], "WINDSCREEN")
+        ctx.view_layer.update()
+        h.ped, h.height_tolerance = True, 25.0 * k
+        got = dh.update_now(scene)
+        x = 1200.0 + (20.0 + 82.5) / math.tan(g) - 82.5 / math.sin(g)       # the sphere's middle 82.5 above the top and 82.5 from the glass
+        P = np.concatenate(got["rear"]) if got["rear"] else np.zeros((1, 3))
+        P = P[np.abs(P[:, 1]) < y0 - 1.0]
+        e = np.abs(P[:, [0, 2]] - [x, 700.0]).max()
+        check("Design Helper: bonnet rear line, the 165 mm sphere", len(P) > 50 and e < 0.01, f"{len(P)} {e:.5f} mm {P[np.argmax(np.abs(P[:, 0] - x))]} {x}")
+        mid = lambda F: float(np.median(np.concatenate(F)[:, 0])) if F else 1e9
+        W, W2 = got["wads"], got["wads_moved"]
+        # (taut: from the wall's upper edge straight to the glass, over the hollow in front of it)
+        tight = lambda L: next(1200.0 + v * math.cos(g) for v in np.linspace(40.0, 1200.0, 200001)
+                               if 700.0 + math.hypot(1200.0 + v * math.cos(g), v * math.sin(g) - 20.0) >= L)
+        e = max(abs(mid(W[1000.0]) - 300.0), abs(mid(W[1700.0]) - 1000.0), abs(mid(W[2100.0]) - tight(2100.0)), abs(mid(W[2500.0]) - tight(2500.0)))
+        check("Design Helper: wrap around distances 1000, 1700 and on the windscreen 2100, 2500", e < 0.02, f"{e:.5f} {[mid(v) for v in W.values()]}")
+        e = max(abs(mid(W2[1000.0]) - 275.0), abs(mid(W2[1700.0]) - 1025.0), abs(mid(W2[2100.0]) - tight(2125.0)), abs(mid(W2[2500.0]) - tight(2525.0)))
+        check("Design Helper: with 25 mm ride height tolerance the front one further forward, the rear ones further to the rear", e < 0.02, f"{e:.5f} {[mid(v) for v in W2.values()]}")
+        check("Design Helper: leading edge on the sharp edge, not moved by the height; corners of bumper, both head areas", np.abs(np.concatenate(got["ble"])[8:-8, 0]).max() < 0.05
+              and not got["ble_higher"] and len(got["corners"]) == 2 and len(got["areas"].get("CHILD", ())) > 100 and len(got["areas"].get("ADULT", ())) > 100,
+              f"{len(got['ble'])} {len(got['ble_higher'])} {got['corners']} {[(q, len(t)) for q, t in got['areas'].items()]}")
+        T, I = got["areas"]["ADULT"].reshape(-1, 3), got["inner"]["OUT"]
+        check("Design Helper: the areas end at the border inside", abs(np.abs(T[:, 1]).max() - np.abs(I["right"][0][:, 1]).max()) < 10.1
+              and abs(T[:, 0].min() - 975.0) < 0.05 and abs(T[:, 0].max() - (x - 82.5)) < 0.05, f"{T.min(0)} {T.max(0)}")
+
+        h.angle, h.inside, h.use_wad3 = rad(50.0), 90.0 * k, False
+        bpy.ops.surfcore.helper_reset()
+        check("Design Helper: Reset to Legal Values", abs(h.angle - rad(45.0)) < 1e-6 and abs(h.inside / k - 82.5) < 1e-3 and h.use_wad3 and h.direction == "OUT"
+              and abs(h.wad4 / k - 2500.0) < 1e-2 and h.height_tolerance == 0.0, f"{h.angle} {h.inside / k}")
+        bpy.ops.surfcore.helper_remove()
+        check("Design Helper: Remove Helpers switches everything off", not (h.side or h.ped or h.show_setup) and dh.STATE["result"] is None)
+    finally:
+        reset()
+        dh.STATE["cache"].clear()
+        clear()
+
+
+def t_unify_object():
+    """Unify Object Normals (Surfcore's own): one picked surface takes its object, all its normals agree and point outside; measured on the
+    CVs (du x dv) and on the display mesh as Blender evaluates it."""
+    uo, vis, se, gr, cs = (importlib.import_module(M + "." + m) for m in ("unifyobject", "visual", "surfedit", "grouping", "cadshare"))
+    have, run = {o.name for o in bpy.data.objects}, bpy.ops.surfcore.unify_object
+    rng = np.random.default_rng(7)
+    rand = lambda n: [bool(b) for b in rng.permutation(np.arange(n) % 2)]
+    kept = sys.modules[M + ".surftools"]
+
+    def srf(name, P, back=False, loops=None, group=None):
+        """A surface through a net of CVs in mm (degree 1 for two in a row, else 3), back: U reversed; the trims with it."""
+        P = np.asarray(P, float) * k
+        if back:
+            P = P[::-1]
+            loops = loops and [[[1.0 - u, v] for u, v in lp] for lp in loops]
+        nu, nv = P.shape[:2]
+        kn = lambda n: [0.0] * min(n, 4) + [1.0] * min(n, 4)
+        ob = root.create_cage("SMOKE_uo_" + name, (min(nu, 4) - 1, min(nv, 4) - 1, kn(nu), kn(nv), nu, nv, [tuple(p) for p in P.reshape(-1, 3)], None),
+                              [ctx.collection])
+        if loops:
+            ob["sc_trim"] = json.dumps({"loops": loops})
+        root.rebuild_display(ob)
+        if group is not None:
+            ob.parent = group
+        return ob
+
+    def node(name, parent=None, file=False):
+        e = bpy.data.objects.new("SMOKE_uo_" + name, None)
+        ctx.collection.objects.link(e)
+        e[cs.GROUP_KEY] = True
+        if file:
+            e[cs.FILE_KEY] = True
+        e.parent = parent
+        return e
+
+    def quad(p, a, b):
+        p, a, b = (np.array(x, float) for x in (p, a, b))
+        return [[p, p + b], [p + a, p + a + b]]
+
+    def box(name, at, size, flips, group=None, hole=False):
+        """Six faces, each with its normal outside unless flipped; the top with a round hole and a tube down to the bottom's."""
+        at, s = np.array(at, float), np.array(size, float)
+        x, y, z = (np.eye(3)[i] * s[i] for i in range(3))
+        circle = lambda w: [[0.5 + 0.2 * math.cos(w * a), 0.5 + 0.2 * math.sin(w * a)] for a in np.linspace(0, 2 * math.pi, 49)[:-1]]
+        sq = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+        lp = [sq, circle(-1)] if hole else None
+        nets = [(at + z, x, y), (at, y, x), (at, z, y), (at + x, y, z), (at, x, z), (at + y, z, x)]
+        return [srf(f"{name}{i}", quad(*q), f, lp if i < 2 else None, group) for i, (q, f) in enumerate(zip(nets, flips))]
+
+    def sides(ob):
+        """(middle point, geometric normal du x dv there from the CVs, normal of the shaded display there), world, in mm."""
+        S = se.sworld(ob)
+        (p,), (a,), (b,) = _der(S)
+        n = np.cross(a, b)
+        d = root.display_child(ob)
+        me = d.evaluated_get(ctx.evaluated_depsgraph_get()).data
+        R, t = np.array(d.matrix_world)[:3, :3], np.array(d.matrix_world)[:3, 3]
+        c = np.array([R @ np.array(f.center) + t for f in me.polygons])
+        f = me.polygons[int(np.argmin(np.linalg.norm(c - p, axis=1)))]
+        q = np.linalg.inv(R).T @ np.array(me.corner_normals[f.loop_start].vector)
+        w = np.linalg.inv(R).T @ np.array(f.normal)
+        return p / k, n / np.linalg.norm(n), q / np.linalg.norm(q), w / np.linalg.norm(w)
+
+    def _der(S, at=(0.12, 0.13)):
+        h = 1e-4
+        P = np.array(sc.surface_eval(S, [at, (at[0] + h, at[1]), (at[0], at[1] + h)])[0])
+        return P[:1], P[1:2] - P[:1], P[2:] - P[:1]
+
+    def out(obs, way):
+        """How many of the surfaces face as way(middle point) says: (by the CVs, by the shading normals, by the faces' winding)."""
+        ctx.view_layer.update()
+        n = [0, 0, 0]
+        for o in obs:
+            p, *N = sides(o)
+            for i, v in enumerate(N):
+                n[i] += float(v @ np.asarray(way(p), float)) > 0.0
+        return tuple(n)
+
+    def nets(obs):
+        return [np.array(sorted(map(tuple, np.round(np.array(se.sworld(o)[6]) / k, 6)))) for o in obs]
+
+    def info(obs):
+        return uo.analyse(obs, 1.0 / k)
+    try:
+        # ---- a closed box, one face picked
+        g = node("g1")
+        mid = lambda c: (lambda p: p - np.array(c, float))
+        b = box("box", (0, 0, 0), (100, 60, 40), [True, False, True, True, False, True], g)
+        was = nets(b)
+        ctx.view_layer.update()
+        before = out(b, mid((50, 30, 20)))
+        pick([b[2]])
+        r = run()
+        after = out(b, mid((50, 30, 20)))
+        sel = {o.name for o in ctx.selected_objects if root.is_surface(o) and not o.get("sc_display")}
+        check("Unify Object Normals: a box with four faces turned, one click: all six outside, the shape stays, the object is picked",
+              r == {'FINISHED'} and before == (2, 2, 2) and after == (6, 6, 6) and sel == {o.name for o in b}
+              and all(np.allclose(x, y, atol=1e-5) for x, y in zip(was, nets(b))), f"{before} {after} {sorted(sel)}")
+        run()
+        again = out(b, mid((50, 30, 20)))
+        run()
+        check("Unify Object Normals: started again on the same object it turns everything, and back", again == (0, 0, 0) and out(b, mid((50, 30, 20))) == (6, 6, 6),
+              str(again))
+        uo._last["state"] = None
+        pick([b[0]])
+        run(flip_all=True)
+        n1 = out(b, mid((50, 30, 20)))
+        uo._last["state"] = None
+        pick([b[0]])
+        run(unify_type="VISUAL")
+        n2 = out(b, mid((50, 30, 20)))
+        check("Unify Object Normals: Flip All; Visual turns only what is shown", n1 == (0, 0, 0) and n2 == (0, 6, 6), f"{n1} {n2}")
+        uo._last["state"] = None
+        pick([b[0]])
+        run()
+        n3 = out(b, mid((50, 30, 20)))
+        check("Unify Object Normals: Visual And Geometric after Visual: the flags are gone", n3 == (6, 6, 6) and not any(map(vis.opposite, b)), str(n3))
+
+        # ---- trimmed faces with a tube through: the tube's normals point to its axis
+        g = node("g2")
+        b = box("holes", (200, 0, 0), (100, 100, 50), rand(6), g, hole=True)
+        a = [2 * math.pi * i / 4 for i in range(5)]
+        tube = []
+        for i, f in zip(range(4), rand(4)):
+            t = np.linspace(a[i], a[i + 1], 4)
+            h = 4.0 / 3.0 * math.tan(math.pi / 8)
+            p0, p3 = np.array([math.cos(a[i]), math.sin(a[i])]), np.array([math.cos(a[i + 1]), math.sin(a[i + 1])])
+            d0, d3 = np.array([-p0[1], p0[0]]), np.array([-p3[1], p3[0]])
+            row = [np.r_[np.array([250.0, 50.0]) + 20.0 * q, z] for z in (0.0,) for q in (p0, p0 + h * d0, p3 - h * d3, p3)]
+            net = [[q, q + np.array([0, 0, 50.0])] for q in row]
+            tube.append(srf(f"tube{i}", net, f, None, g))
+        r = info(b + tube)
+        pick([tube[0]])
+        run()
+        n1, n2 = out(b, mid((250, 50, 25))), out(tube, lambda p: np.array([250 - p[0], 50 - p[1], 0.0]))
+        check("Unify Object Normals: trimmed faces with a tube through them: outside, the tube to its axis",
+              n1 == (6, 6, 6) and n2 == (4, 4, 4) and (r.sets, r.unclear, r.conflicts) == (1, 0, []), f"{n1} {n2} {r.sets} {r.unclear} {r.conflicts}")
+        trimmed = b[:2]
+        S, lp = se.sworld(b[0]), json.loads(b[0]["sc_trim"])["loops"][1]
+        R = np.linalg.norm(np.array(sc.surface_eval(S, [tuple(q) for q in lp])[0]) / k - np.array([250.0, 50.0, 50.0]), axis=1)
+        check("Unify Object Normals: the trims stay where they were", np.allclose(R, 20.0, atol=1e-6), f"{R.min():.6f} {R.max():.6f}")
+
+        # ---- an open curved panel, 3 x 3 patches; and two of them with a gap, the second nearly flat and hollow
+        def panel(name, x0, z, flips, group):
+            made = []
+            for i in range(9):
+                u, v = np.meshgrid(np.linspace(0, 1, 4) + i // 3, np.linspace(0, 1, 4) + i % 3, indexing="ij")
+                x, y = x0 + 100 * u, 100 * v
+                made.append(srf(f"{name}{i}", np.stack([x, y, z(x, y)], -1), flips[i], None, group))
+            return made
+        p = panel("dome", 400, lambda x, y: 60 - ((x - 550) ** 2 + (y - 150) ** 2) / 900, rand(9), None)
+        single = srf("single", quad((400, 400, 0), (0, 50, 0), (50, 0, 0)), False)
+        s0 = np.array(se.sworld(single)[6])
+        pick([p[4]])
+        run()
+        n1 = out(p, lambda p: (0, 0, 1))
+        check("Unify Object Normals: nine joined patches in no group from one click: all to the bulging side, a surface apart stays",
+              n1 == (9, 9, 9) and np.array_equal(s0, np.array(se.sworld(single)[6])) and not single.select_get(), str(n1))
+        g = node("g3")
+        a = panel("hood", 1000, lambda x, y: 60 - ((x - 1150) ** 2 + (y - 150) ** 2) / 900, rand(9), g)
+        z1 = 60 - (150.0 ** 2 + 0) / 900
+        c = panel("wing", 1304, lambda x, y: z1 - 0.33 * (x - 1300) + (x - 1454) ** 2 / 9000 - 2.6 - (y - 150) ** 2 / 900, rand(9), g)
+        r = info(a + c)
+        pick([c[0]])
+        run()
+        n1, n2 = out(a, lambda p: (0, 0, 1)), out(c, lambda p: (0, 0, 1))
+        check("Unify Object Normals: two panels with a 4 mm gap agree", n1 == n2 == (9, 9, 9) and r.sets == 2 and r.unclear == 0, f"{n1} {n2} {r.sets} {r.unclear}")
+
+        # ---- a bent sheet 2 mm thick: closed, then without its rim
+        def sheet(name, at, rim, group):
+            def skin(h):
+                t = np.linspace(-0.6, 0.6, 4)
+                return np.array([[[at + (200 + h) * math.sin(q) * 1.0, y, (200 + h) * math.cos(q)] for y in np.linspace(0, 150, 4)] for q in t])
+            A, B = skin(2.0), skin(0.0)
+            f = rand(6)
+            made = [srf(name + "A", A, f[0], None, group), srf(name + "B", B, f[1], None, group)]
+            if rim:
+                made += [srf(name + str(i), np.stack(e, 1), f[2 + i], None, group)
+                         for i, e in enumerate(((A[0], B[0]), (A[-1], B[-1]), (A[:, 0], B[:, 0]), (A[:, -1], B[:, -1])))]
+            return made
+        for rim in (True, False):
+            g = node(f"g4{rim}")
+            s = sheet(f"sheet{rim}", 2000 + 600 * rim, rim, g)
+            r = info(s)
+            pick([s[1]])
+            run()
+            up, down = (lambda p: (0, 0, 1)), (lambda p: (0, 0, -1))
+            n = [out(s[:1], up), out(s[1:2], down)]
+            if rim:
+                n += [out(s[2:3], lambda p: (-1, 0, 0)), out(s[3:4], lambda p: (1, 0, 0)), out(s[4:5], lambda p: (0, -1, 0)), out(s[5:6], lambda p: (0, 1, 0))]
+            check(f"Unify Object Normals: a sheet 2 mm thick, {'with' if rim else 'without'} its rim: away from the material on both skins",
+                  n == [(1, 1, 1)] * len(n) and r.unclear == 0 and r.sets == (1 if rim else 2), f"{n} {r.sets} {r.unclear}")
+
+        # ---- a group in an imported file: the group, never the file; two bolts (closed sets) that touch nothing
+        f = node("file", file=True)
+        g, h = node("part", f), node("other", f)
+        b1, b2 = box("bolt", (0, 300, 0), (10, 10, 30), rand(6), g), box("nut", (30, 300, 0), (12, 12, 6), rand(6), g)
+        o1, loose = box("else", (60, 300, 0), (10, 10, 10), rand(6), h), srf("loose", quad((90, 300, 0), (0, 10, 0), (10, 0, 0)), False, None, f)
+        was = [np.array(se.sworld(o)[6]) for o in [*o1, loose]]
+        pick([b1[0]])
+        run()
+        n1, n2 = out(b1, mid((5, 305, 15))), out(b2, mid((36, 306, 3)))
+        check("Unify Object Normals: in an imported file only the group the surface sits in, its two closed sets both outside",
+              n1 == n2 == (6, 6, 6) and all(np.array_equal(x, np.array(se.sworld(o)[6])) for x, o in zip(was, [*o1, loose])), f"{n1} {n2}")
+        pick([b1[0], o1[0]])
+        got = uo.members(ctx, [b1[0], o1[0]])
+        check("Unify Object Normals: several picks take the objects of all of them", {o.name for o in got} == {o.name for o in b1 + b2 + o1}, str(len(got)))
+        # mirrored by its object's scale: the sides are those seen
+        m = box("mir", (0, 400, 0), (20, 30, 40), rand(6), node("g5"))
+        for o in m:
+            o.scale.x = -1.0
+        ctx.view_layer.update()
+        pick([m[0]])
+        run()
+        n1 = out(m, mid((-10, 415, 20)))
+        check("Unify Object Normals: objects mirrored by a negative scale", n1[0] == 6, str(n1))
+
+        # ---- no outside, no agreement
+        flat = [srf(f"flat{i}", quad((100 * i, 600, 0), (100, 0, 0), (0, 100, 0)), f) for i, f in enumerate((False, True, False))]
+        r = info(flat)
+        pick([flat[1]])
+        run()
+        n1 = out(flat, lambda p: (0, 0, 1))
+        check("Unify Object Normals: a flat strip agrees, keeps the side most of it had and is reported as unclear", n1 == (3, 3, 3) and r.unclear == 1, f"{n1} {r.unclear}")
+        tee = [srf(f"tee{i}", quad((0, 800, 0), a, (0, 100, 0))) for i, a in enumerate(((100, 0, 0), (-100, 0, 0), (0, 0, 100)))]
+        r = info(tee)
+        turned = [(-1.0 if t else 1.0) * float(np.array(sides(o)[1])[2]) for o, t in zip(tee[:2], r.turn)]
+        check("Unify Object Normals: three surfaces at one edge: the smooth pair agrees, one place reported", len(r.conflicts) == 1 and turned[0] * turned[1] > 0,
+              f"{r.conflicts} {turned}")
+        d = [srf(f"dup{i}", quad((300, 800, 0), (100, 0, 0), (0, 100, 0)), i == 1) for i in range(2)]
+        r = info(d)
+        check("Unify Object Normals: two surfaces on one place get the same side", r.turn[0] != r.turn[1] and not r.conflicts, str(r.turn))
+
+        # ---- bodies of one object that touch: one on the other face to face, one beside them along an edge only
+        g = node("g7")
+        at, s = ((900, 600, 0), (900, 600, 40), (1000, 660, 0)), ((100, 60, 40), (100, 60, 25), (30, 30, 40))
+        b = [box(f"touch{i}", at[i], s[i], rand(6), g) for i in range(3)]
+        r = info(sum(b, []))
+        pick([b[1][3]])
+        run()
+        n1 = [out(o, mid(np.array(p, float) + np.array(q) / 2)) for o, p, q in zip(b, at, s)]
+        check("Unify Object Normals: three boxes that share a face and an edge: each to its own outside",
+              n1 == [(6, 6, 6)] * 3 and (r.sets, r.unclear, r.conflicts) == (1, 0, []), f"{n1} {r.sets} {r.unclear} {r.conflicts}")
+        thin = box("thin", (1100, 600, 0), (40, 30, 0.15), rand(6), node("g8"))
+        r = info(thin)
+        pick([thin[2]])
+        run()
+        n1 = out(thin, mid((1120, 615, 0.075)))
+        check("Unify Object Normals: a plate thinner than the distance edges are looked for in", n1 == (6, 6, 6) and not r.conflicts and not r.unclear,
+              f"{n1} {r.unclear} {r.conflicts}")
+        # a plate with a pocket and a block with a recess that lie on each other with their rims; then with blind holes in the plate's rim; then
+        # with the block's rim waving 0.03 mm through the plate's between the same edges
+        def rimmed(name, at, h, depth, up, flips, group, wave=0.0, holes=False):
+            """[(surface, a direction outside)]: a block with a pocket of `depth` in its upper (lower) side: rim 4, its walls 4, sides 4, two floors, holes."""
+            at, s = np.array(at, float), 1.0 if up else -1.0
+            ring = lambda d, z: at + np.array([(d, d, z), (100 - d, d, z), (100 - d, 60 - d, z), (d, 60 - d, z)], float)
+            o, i, low, far = ring(0, 0), ring(8, 0), ring(8, -s * depth), ring(0, -s * h)
+            nets = [[[p[q], p[(q + 1) % 4]], [r[q], r[(q + 1) % 4]]] for p, r in ((o, i), (i, low), (far, o)) for q in range(4)]
+            nets += [[[e[0], e[1]], [e[3], e[2]]] for e in (low, far)]
+            want = [np.array((0, 0, s)) if j < 4 or j == 12 else np.array((0, 0, -s)) for j in range(14)]
+            for j in range(4, 12):
+                m = np.array(nets[j]).reshape(-1, 3).mean(0) - at - (50, 30, 0)
+                want[j] = m * (1, 1, 0) * (-1.0 if j < 8 else 1.0)
+            loops = [None] * 14
+            if holes:                                    # (3 mm deep, a wall to each side and the floor)
+                for q in range(4):
+                    loops[q] = [[[0, 0], [1, 0], [1, 1], [0, 1]], [[0.4, 0.45], [0.4, 0.55], [0.6, 0.55], [0.6, 0.45]]]
+                    c = [((1 - v) * ((1 - u) * o[q] + u * i[q]) + v * ((1 - u) * o[(q + 1) % 4] + u * i[(q + 1) % 4])) for u, v in loops[q][1]]
+                    d, m = np.array((0, 0, -3.0 * s)), sum(c) / 4
+                    for e in range(4):
+                        nets.append([[c[e], c[(e + 1) % 4]], [c[e] + d, c[(e + 1) % 4] + d]])
+                        want.append(m - (c[e] + c[(e + 1) % 4]) / 2)
+                    nets.append([[c[0] + d, c[1] + d], [c[3] + d, c[2] + d]])
+                    want.append(np.array((0, 0, s)))
+            made = []
+            for j, (net, w, f) in enumerate(zip(nets, want, flips)):
+                net = np.array(net)
+                f ^= float(np.cross(net[1, 0] - net[0, 0], net[0, 1] - net[0, 0]) @ w) < 0.0
+                if wave and j < 4:
+                    u = np.linspace(0, 1, 4)[:, None, None]
+                    v = np.linspace(0, 1, 4)[None, :, None]
+                    net = (1 - u) * (1 - v) * net[0, 0] + u * (1 - v) * net[1, 0] + (1 - u) * v * net[0, 1] + u * v * net[1, 1]
+                    net[1:3, 1] += (0, 0, wave)
+                    net[1:3, 2] -= (0, 0, wave)
+                made.append((srf(f"{name}{j}", net, f, loops[j] if j < 14 else None, group), w))
+            return made
+        n1, n2, n3 = [], [], []
+        for t, (wave, holes) in enumerate(((0.0, False), (0.0, True), (0.2, False), (0.2, True), (0.2, True), (0.2, True))):
+            g, at = node(f"g9{t}"), (1300 + 150 * t, 1000, 0)
+            q = rimmed(f"plate{t}", at, 10, 6, True, rand(34 if holes else 14), g, 0.0, holes)
+            m = len(q)
+            q += rimmed(f"block{t}", at, 80, 30, False, rand(14), g, wave)
+            r = info([o for o, _w in q])
+            good = [float(np.array(sides(o)[1]) @ w) * (-1.0 if x else 1.0) > 0.0 for (o, w), x in zip(q, r.turn)]
+            n1.append(len(good) - 8 - sum(good[4:m] + good[m + 4:]))
+            n2.append(sum(good[i] == good[m + i] for i in range(4)))          # (two on one place: which of them is whose cannot be seen)
+            n3.append(len(r.conflicts))
+        check("Unify Object Normals: two bodies on each other with their rims: the rims away from each other, the rest outside",
+              n1 == [0] * 6 and n2 == [4] * 6 and n3 == [0] * 6, f"{n1} {n2} {n3}")
+        # a frame round a panel, 2 mm away from it; one tab lies on the panel and ends at its edge for 10 mm: the long gap says the side
+        ring = [(-50, 0), (98, 0), (98, 302), (302, 302), (302, 300), (290, 300), (290, 200), (302, 200), (302, 190), (350, 190), (350, 350), (-50, 350)]
+        lp = [[[(x + 50) / 400.0, y / 350.0] for x, y in ring]]
+        for back in (False, True):
+            q = [srf(f"panel{back}", quad((1300, 600, 0), (200, 0, 0), (0, 300, 0)), back),
+                 srf(f"frame{back}", quad((1150, 600, 0), (400, 0, 0), (0, 350, 0)), False, lp)]
+            r = info(q)
+            check(f"Unify Object Normals: a short touch folded back does not outvote a long gap ({'turned' if back else 'alike'})",
+                  (r.turn[0] != r.turn[1]) == back and not r.conflicts, f"{r.turn} {r.conflicts}")
+        # strips that overlap for 12 mm like shingles, nothing else beside them
+        for back in (False, True):
+            q = [srf(f"slat{back}", quad((1300, 1300, 0), (200, 0, 0), (0, 40, 0)), back), srf(f"over{back}", quad((1488, 1300, 0.02), (200, 0, 0), (0, 40, 0)))]
+            r = info(q)
+            check(f"Unify Object Normals: strips that overlap for a short way get the same side ({'turned' if back else 'alike'})",
+                  (r.turn[0] != r.turn[1]) == back and not r.conflicts, f"{r.turn} {r.conflicts}")
+
+        # ---- history: an offset built on a wrong face keeps its place; a curve on surface stays
+        g = node("g6")
+        b = box("hist", (600, 600, 0), (100, 100, 40), [False] * 6, g)
+        pick([b[0]])
+        bpy.ops.surfcore.surface_offset(distance=5 * k)
+        off = next(o for o in ctx.view_layer.objects if o.name not in have and "sc_build" in o and '"OFFSET"' in o["sc_build"])
+        uo._last["state"] = None
+        se.reverse_surface(b[1])
+        se.reverse_surface(b[4])
+        net = nets([off])[0]
+        curve = se._make_cos(ctx, "SMOKE_uo_cos", sc.surface_eval(se.sworld(b[1]), [(0.1, 0.2), (0.4, 0.3)])[0], [(0.1, 0.2), (0.4, 0.3)], b[1], line=True)
+        c0 = np.array(sc.surface_eval(se.sworld(b[1]), [tuple(q) for q in json.loads(curve["sc_cos"])["uv"]])[0])
+        pick([b[2]])
+        run(flip_all=True)                       # the face with the offset has to turn
+        n1 = out(b, mid((650, 650, 20)))
+        c1 = np.array(sc.surface_eval(se.sworld(b[1]), [tuple(q) for q in json.loads(curve["sc_cos"])["uv"]])[0])
+        same = np.abs(nets([off])[0] - net).max()
+        kept.update_builds_using([b[0].name], force=True)
+        check("Unify Object Normals: a face something is built from is only shown from the other side, the offset stays, also built again",
+              n1 == (1, 0, 0) and vis.opposite(b[0]) and same < 1e-6 and np.abs(nets([off])[0] - net).max() < 1e-6 and "sc_build" in off, f"{n1} {same}")
+        check("Unify Object Normals: curves on a turned surface stay in place", np.abs(c1 - c0).max() < 1e-9 * k, f"{np.abs(c1 - c0).max()}")
+        uo._last["state"] = None
+        pick([b[2]])
+        run(flip_all=True, delete_history=True)
+        n1 = out(b, mid((650, 650, 20)))
+        check("Unify Object Normals: Delete History turns the geometry of all", n1 == (0, 0, 0) and "sc_build" not in off and np.abs(nets([off])[0] - net).max() < 1e-6, f"{n1}")
+        # picked edges follow their surface
+        ed = importlib.import_module(M + ".edges")
+        e0 = np.array(ed.edge_points(se.sworld(b[3]), "U0", 9))
+        ed.set_picked(ctx.scene, [(b[3].name, "U0")])
+        uo.turn_all([b[3]])
+        n, e = ed.picked(ctx.scene)[0]
+        e1 = np.array(ed.edge_points(se.sworld(b[3]), e, 9))
+        ed.set_picked(ctx.scene, [])
+        check("Unify Object Normals: a picked edge stays the same edge", e == "U1" and np.abs(e0 - e1).max() < 1e-9, e)
+        # the quick way of turning the display is the display a rebuild gives
+        worst, again, build = 0.0, [], root.rebuild_display
+        for o in (b[3], a[4], b[0], *trimmed):
+            def data():
+                me = root.display_child(o).data
+                v = np.empty(3 * len(me.vertices), np.float32), np.empty(3 * len(me.vertices), np.float32), np.empty(2 * len(me.vertices), np.float32)
+                me.vertices.foreach_get("co", v[0])
+                me.attributes["custom_normal"].data.foreach_get("vector", v[1])
+                me.attributes["sc_uv"].data.foreach_get("vector", v[2])
+                return [*v, np.array([p.normal[:] for p in me.polygons], np.float32).ravel()]
+            for flag in (False, True):
+                vis.set_opposite(o, flag)
+                root.rebuild_display = lambda ob, *a, **kw: again.append(ob.name) or build(ob, *a, **kw)
+                try:
+                    uo.turn_all([o])
+                finally:
+                    root.rebuild_display = build
+            x = data()
+            build(o)
+            worst = max(worst, *(float(np.abs(p - q).max()) for p, q in zip(x, data())))
+        check("Unify Object Normals: the display turned is the display built again", worst < 1e-4 and not again and not any(vis.opposite(o) for o in trimmed),
+              f"{worst:.2e} {again}")
+    finally:
+        uo.hide()
+        ctx.scene["surfcore_edges"] = "[]"
+        for o in [o for o in bpy.data.objects if o.name not in have]:
+            bpy.data.objects.remove(o)
 
 
 def t_unify_alias():
@@ -63890,7 +65072,12 @@ for name, fn in (               # (one check a line: lines of several working co
     ("COS COS trim", t_cos_cos_trim),
     ("Pick Chain far part", t_pick_chain_far_part),
     ("Pick Chain large cylinder", t_pick_chain_large_cylinder),
+    ("Pick B-Side parts", t_bside_parts),
+    ("Pick B-Side touching parts", t_bside_touching),
+    ("Pick B-Side tool", t_bside_pick),
+    ("Delete many", t_delete_many),
     ("Unify Alias", t_unify_alias),
+    ("Design Helper", t_design_helper), ("Unify Object", t_unify_object),
     ("Shell Stitch Alias", t_shell_stitch_alias),
     ("Duplicate Mirror Alias", t_duplicate_mirror_alias),
     ("NURBS to Bezier Alias", t_nurbs_to_bezier_alias),
@@ -63934,6 +65121,9 @@ for name, fn in (               # (one check a line: lines of several working co
     ("Curve Curvature Surface Relative", t_curve_curvature_relative),
     ("Check Model", t_check_model),
     ("Check Model PDQ", t_check_model_pdq),
+    ("Surface Checker", t_surface_checker),
+    ("Surface Checker, inaccurate trims", t_surface_checker_trims),
+    ("Surface Checker, inversions", t_surface_checker_inversions),
     ("Deviation Map", t_deviation_map),
     ("Contact Analysis", t_contact_analysis),
     ("Contact Analysis as Alias", t_contact_analysis_alias),

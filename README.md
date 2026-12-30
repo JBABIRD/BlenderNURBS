@@ -5,7 +5,7 @@ names, option defaults, picking and mouse behaviour, so that Class-A style model
 like in Alias. Alias is used only as a reference (results compared side by side); no Alias code or
 files are part of this project.
 
-Status: v0.494.0, Windows x64 and macOS (Apple silicon, built on Windows; a user reports that it works on a Mac). Many tools are compared with Alias 2027.1 result by result (CVs,
+Status: v0.495.0, Windows x64 and macOS (Apple silicon, built on Windows; a user reports that it works on a Mac). Many tools are compared with Alias 2027.1 result by result (CVs,
 knots, degrees and spans read from both programs; the reference values are in `alias_check/`).
 
 - **Curves:** CV / EP, keypoint curves (lines, arcs, circles, rectangles ...), sketch, text, curve
@@ -25,6 +25,10 @@ knots, degrees and spans read from both programs; the reference values are in `a
   deviation, deviation table, cross section editor, contour / horizon / highlight / curvature curves.
 - **Advanced switches and variants:** flip between versions of a part or whole models, and connect several switches to one
   button or key ([more below](#advanced-switches-and-variants)). **Shader Library:** 78 automotive materials to click or drag onto surfaces.
+- **Finished parts:** pick the whole B-side of a part with one click, unify all normals of an object, and check it for gaps,
+  kinks and curvature (G0 to G3), mini edges, duplicates and inversions (shallow hollows) against the limits of a phase.
+- **Design Helper:** the lines of the pedestrian rules on a car's front, live on the model: bonnet side line, wrap around distances,
+  bumper lines and head areas. A design aid, no proof of approval.
 - **Mesh palette:** NURBS to mesh, cut, merge, project, collar, patch, bridge, edge
   reconstruction, positioning, cloud to mesh.
 - **Exchange:** IGES and STEP import and export with layers, groups, names, colours and shells. STEP (AP242 / AP214) keeps
@@ -97,7 +101,7 @@ bumper with 20 inch wheels.
 
 The add-on has no network access, runs no code from data, and checks imported files (the IGES / STEP
 readers are fuzz-tested). See [SECURITY.md](SECURITY.md) and the
-[security review](docs/security_review_2026-11-25.md). Please report vulnerabilities privately through
+[security review](docs/security_review_2026-12-30.md). Please report vulnerabilities privately through
 GitHub's "Report a vulnerability".
 
 ## Contributing

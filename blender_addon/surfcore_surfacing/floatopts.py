@@ -52,8 +52,8 @@ CONTROL_TOOLS = set("""accelerated_surface align angular_deviation array_tool ba
                     mesh_smooth mesh_stitch mesh_subset mesh_theoretical multi_blend nurbs_to_subdiv object_offset object_to_plane panel_gap
                     path_array planarize_hull profile profile_blend project prop_mod rail refit_surfaces revolve round shell_stitch skin
                     smooth_hull soft_mod square stitch_seam subdiv_align_curve subdiv_align_surface surface_array surface_fillet
-                    surface_from_mesh surface_offset surface_rebuild symmetric_fillet_line symmetric_modeling text to_bezier transform_cv
-                    transformer_rig trim trim_convert tube tube_flange twist_rig unify_normals variable_offset visual_clip""".split())
+                    surface_checker surface_from_mesh surface_offset surface_rebuild symmetric_fillet_line symmetric_modeling text to_bezier transform_cv
+                    transformer_rig trim trim_convert tube tube_flange twist_rig unify_normals unify_object variable_offset visual_clip""".split())
 HIDE_PROPS = {"rna_type", "sc_options_only", "sc_inputs", "sc_input_edges", "sc_reopen", "sc_repick", "sc_again", "sc_next"}
 
 _st = {"win": None,          # as_pointer() of the floating window

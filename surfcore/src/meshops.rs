@@ -476,6 +476,51 @@ impl Bvh {
         }
         false
     }
+    /// The items whose boxes the ray from o along d passes within `far` (in lengths of d), the nearer boxes first; `look` returns the new `far`.
+    pub(crate) fn ray_near(&self, o: P, d: P, mut far: f64, mut look: impl FnMut(u32) -> f64) {
+        let inv = d.map(|x| 1.0 / x);
+        let enter = |i: u32, far: f64| {
+            let (lo, hi, _, _) = &self.nodes[i as usize];
+            let (mut t0, mut t1) = (0.0f64, far);
+            for k in 0..3 {
+                if d[k] == 0.0 {
+                    if o[k] < lo[k] || o[k] > hi[k] {
+                        return f64::INFINITY;
+                    }
+                    continue;
+                }
+                let (x, y) = ((lo[k] - o[k]) * inv[k], (hi[k] - o[k]) * inv[k]);
+                t0 = t0.max(x.min(y));
+                t1 = t1.min(x.max(y));
+            }
+            if t0 > t1 * (1.0 + 1e-12) { f64::INFINITY } else { t0 }
+        };
+        let mut stack = [(0.0f64, 0u32); 64];
+        let mut n = 0;
+        if !self.nodes.is_empty() {
+            stack[0] = (enter(0, far), 0);
+            n = 1;
+        }
+        while n > 0 {
+            n -= 1;
+            let (t, i) = stack[n];
+            if t == f64::INFINITY || t > far {
+                continue;
+            }
+            let (_, _, a, c) = &self.nodes[i as usize];
+            if c & LEAF != 0 {
+                for &j in &self.order[*a as usize..(*a + (c & !LEAF)) as usize] {
+                    far = look(j);
+                }
+            } else {
+                let (x, y) = ((enter(*a, far), *a), (enter(*c, far), *c));
+                let (near, later) = if x.0 <= y.0 { (x, y) } else { (y, x) };
+                stack[n] = later;
+                stack[n + 1] = near;
+                n += 2;
+            }
+        }
+    }
     /// Every item whose box is nearer to p than what `look` returned last (a squared distance), the nearer boxes first.
     fn nearest(&self, p: P, mut look: impl FnMut(u32) -> f64) {
         if self.nodes.is_empty() {
@@ -509,7 +554,7 @@ impl Bvh {
             }
         }
     }
-    fn query(&self, b: &(P, P), out: &mut Vec<u32>) {
+    pub(crate) fn query(&self, b: &(P, P), out: &mut Vec<u32>) {
         if self.nodes.is_empty() {
             return;
         }

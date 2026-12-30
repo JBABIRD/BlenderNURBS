@@ -77,7 +77,7 @@ class EVENTS_PT_tool(bpy.types.Panel):
 
 def entry(label):
     for name in ("CURVES", "CURVE_EDIT", "KEYPOINT", "BLEND_CURVE", "OBJECT_EDIT", "SYMMETRY_DISPLAY", "SURFACES", "SURFACE_EDIT", "SUBDIVISION", "MESH",
-                 "LOCATORS", "EVALUATE", "TRANSFORM", "CONSTRUCTION", "VISUALIZATION", "PICK"):
+                 "LOCATORS", "EVALUATE", "QCHECK", "DESIGN_HELPER", "TRANSFORM", "CONSTRUCTION", "VISUALIZATION", "PICK"):
         for e in getattr(palette, name):
             if e[0] == label:
                 return name, e

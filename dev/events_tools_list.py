@@ -378,6 +378,7 @@ CASES = [
     {"tool": "Planarize Hull", "make": patch_wavy, "picks": ["A"], "enter": True, "new": (0,), "change": [("kind", "ALL_V")], "skip": NOHIST},
     {"tool": "Rebuild Surface", "make": patch_wavy, "picks": ["A"], "enter": True, "new": (0,), "change": [("rebuild_type", "UNIFORM", 0), ("change_cvs", True, 0), ("su", 5)], "skip": NOHIST},
     {"tool": "Unify Surface Orientation", "make": gap_pair, "picks": ["A", "B"], "enter": True, "new": 0, "skip": NOHIST, "still": True},
+    {"tool": "Unify Object Normals", "make": gap_pair, "picks": ["A"], "new": 0, "skip": NOHIST, "still": True},
     {"tool": "Reverse Visual Surface Orientation", "make": one_surface, "picks": ["A"], "enter": True, "new": 0, "skip": NOHIST},
     {"tool": "Reverse Surface UV", "make": one_surface, "picks": ["A"], "enter": True, "new": 0, "change": [("mode", "SWAP_UV")], "skip": NOHIST},
     {"tool": "NURBS to Bezier", "eats": True, "make": two_spans, "picks": ["A"], "enter": True, "new": (1,), "skip": NOHIST},
