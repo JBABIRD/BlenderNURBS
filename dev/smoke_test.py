@@ -12738,6 +12738,24 @@ def t_palette_ui():
              fo._label_of("SURFCORE_OT_align"))
     check("Tool Options window: tool names from the palette (first entry that runs the operator: Offset, "
           "Join Curves, Align)", names == ("Offset", "Join Curves", "Align"), str(names))
+    # the two buttons that are always at the very top of the sidebar (user request 2026-12-31)
+    wm, was = bpy.context.window_manager, (bpy.context.window_manager.surfcore_shader_panel, bpy.context.window_manager.surfcore_variants_panel)
+    drawn = []
+
+    class Row:
+        def row(self, **_kw):
+            return self
+
+        def operator(self, idname, text="", depress=False, **_kw):
+            drawn.append((idname, text, depress))
+    try:
+        for wm.surfcore_shader_panel, wm.surfcore_variants_panel in ((False, False), (True, False), (False, True)):
+            root.windows_row(Row(), bpy.context)
+    finally:
+        wm.surfcore_shader_panel, wm.surfcore_variants_panel = was
+    want = [x for on in ((False, False), (True, False), (False, True))
+            for x in (("surfcore.shader_library", "Shaders", on[0]), ("surfcore.variants", "Variants", on[1]))]
+    check("Sidebar: the buttons Shaders and Variants, pressed while their panel is open", drawn == want, str(drawn))
 
 
 def t_palette_groups():

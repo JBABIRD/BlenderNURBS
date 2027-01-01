@@ -1,20 +1,20 @@
 {
  "bomFormat": "CycloneDX",
  "specVersion": "1.6",
- "serialNumber": "urn:uuid:bdc6b35f-7658-5058-a6e2-f6cd0681a358",
+ "serialNumber": "urn:uuid:c69683ff-8cd8-54f8-9280-0d0664f70ad1",
  "version": 1,
  "metadata": {
-  "timestamp": "2026-12-30T22:47:46Z",
+  "timestamp": "2027-01-01T12:45:35Z",
   "component": {
    "type": "application",
    "bom-ref": "package",
    "name": "Surfcore Exchange",
-   "version": "0.497.0",
-   "description": "Blender extension, package for macos-arm64: surfcore_exchange-0.497.0-macos-arm64.zip",
+   "version": "0.498.0",
+   "description": "Blender extension, package for macos-arm64: surfcore_exchange-0.498.0-macos-arm64.zip",
    "hashes": [
     {
      "alg": "SHA-256",
-     "content": "1b02d39a6c0712018835f81778f25f0005231596f5f3d23c652d4dfae1f2d6e5"
+     "content": "039168fa3f2dd5fb35a87bf3cfbd957327f17575cbf44ec71f9569af7856baf8"
     }
    ],
    "licenses": [

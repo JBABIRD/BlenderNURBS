@@ -161,7 +161,7 @@ def steps():
     ok("the library is open", wm.surfcore_shader_panel)
     # ---- the sidebar's swatches
     pick("P0", "P1")
-    xs, ys = (70,), range(side.height - 158, side.height // 2, -11)      # (below the category and the search)
+    xs, ys = (70,), range(side.height - 194, side.height // 2, -11)      # (below the category and the search)
     yield from find("metallic_silver", side, xs, ys)
     silver = here["at"]
     ok("a swatch in the sidebar can be dragged", silver is not None)

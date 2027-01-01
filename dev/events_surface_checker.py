@@ -121,7 +121,7 @@ def steps():
     up = area.y + area.height
     scale = bpy.context.preferences.system.ui_scale / 1.5
     at = lambda x, y: (int(area.x + area.width - (1394 - x) * scale), int(up - (y - 39) * scale))
-    row = lambda i: at(1110, 557 + 29 * i)
+    row = lambda i: at(1110, 593 + 29 * i)
     rows = [r.text for r in wm.surfcore_surface_rows]
     i = next(i for i, t in enumerate(rows) if t.startswith("Kinks"))
     seen = tuple(rv.view_location)
@@ -130,12 +130,12 @@ def steps():
     ok(tuple(rv.view_location) != seen and rv.view_distance < 500 * k, "   and brings the place into view", round(rv.view_distance / k))
     yield 0.4
     shot("2_finding")
-    yield from press(*at(1047, 793))
+    yield from press(*at(1047, 829))
     ok(wm.surfcore_surface_index == i + 1, "Next", rows[i + 1])
     n = len(faults())
-    yield from press(*at(1265, 793))
+    yield from press(*at(1265, 829))
     ok(len(faults()) == n - 1 and sum(f["accepted"] for f in SC.STATE["findings"]) == 1, "Accept: it no longer counts", len(faults()))
-    yield from press(*at(1265, 793))
+    yield from press(*at(1265, 829))
     ok(len(faults()) == n, "   again: it counts")
     ui(bpy.ops.surfcore.surface_phase, name="Concept")
     yield 0.4
@@ -154,7 +154,7 @@ def steps():
         root.rebuild_display(o)
     bpy.context.view_layer.update()
     ui(bpy.ops.ed.undo_push, message="corrected")
-    yield from press(*at(1262, 323))
+    yield from press(*at(1262, 359))
     yield 0.5
     gone = sorted({f["check"] for f in SC.STATE["fixed"] or []})
     ok(gone == ["dup", "g0"] and not any(f["state"] == "NEW" for f in SC.STATE["findings"]), "Check Again: the copy and the gaps are fixed, nothing new", SC._since())
@@ -165,7 +165,7 @@ def steps():
     ok(True, "Ctrl+Z after a check: no error", len(faults()))
     same = {o.name: (list(o["sc_cv"]), sorted(o.keys())) for o in bpy.data.objects if o.name in was and o.name != "p01"}
     ok(all(was[n_] == v for n_, v in same.items()), "the checker has changed nothing in the model", len(same))
-    yield from press(*at(1319, 186))
+    yield from press(*at(1319, 222))
     ok(SC.STATE["part"] is None and not wm.surfcore_surface_shown, "Close: panel and marks are gone")
 
     # Esc while a large model is checked. The tool asks Windows for the key and the window in front; this window never takes the focus, so Windows' two answers

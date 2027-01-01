@@ -135,14 +135,26 @@ def steps():
 
     def tyres():
         return [n for n in ("5", "10") if D(f"wheel {n} L").visible_get() and D(f"wheel {n} R").visible_get()]
-    NEXT, B1, B2, W2, DEFAULTS, NEW_SET = at(1290, 268), at(1160, 297), at(1160, 326), at(1160, 425), at(1250, 466), at(1085, 507)
+    NEXT, B1, B2, W2, DEFAULTS, NEW_SET = at(1290, 304), at(1160, 333), at(1160, 362), at(1160, 461), at(1250, 502), at(1085, 543)
     ok("start", seen() == V1 and tyres() == ["5"], seen(), tyres())
+    # ---- the two buttons at the very top of the sidebar
+    SHADERS, VARIANTS = at(1083, 179), at(1267, 179)
+    yield from click(VARIANTS)
+    ok("button Variants: closed", not wm.surfcore_variants_panel and not wm.surfcore_shader_panel)
+    shot("0_closed")
+    yield from click(SHADERS)
+    ok("button Shaders: open", wm.surfcore_shader_panel and not wm.surfcore_variants_panel)
+    shot("0_shaders")
+    yield from click(SHADERS)
+    ok("button Shaders: closed", not wm.surfcore_shader_panel)
+    yield from click(VARIANTS)
+    ok("button Variants: open", wm.surfcore_variants_panel and seen() == V1, seen())
     # ---- clicks on states
     yield from click(B2)
     ok("a click on a state", seen() == V2 and tyres() == ["5"], seen())
     yield from click(B2)
     ok("again: it stays", seen() == V2, seen())
-    yield from click(at(1261, 268))
+    yield from click(at(1261, 304))
     ok("previous", seen() == V1, seen())
     yield from click(NEXT)
     yield from click(NEXT)
@@ -167,7 +179,7 @@ def steps():
     side.tag_redraw()
     yield 0.4
     shot("2_sets")
-    S1, S2 = at(1150, 548), at(1150, 577)
+    S1, S2 = at(1150, 584), at(1150, 613)
     yield from click(S1)
     ok("a click on a set", seen() == V2 and tyres() == ["10"], seen(), tyres())
     yield from click(S2)
@@ -246,12 +258,12 @@ def steps():
     yield from step(lambda: bpy.ops.object.select_all(action='DESELECT'))
     P.apply_pick(bpy.context, [D(V2[0])], "REPLACE")
     yield 0.3
-    yield from click(at(1255, 227))
+    yield from click(at(1255, 263))
     new = sorted(o.name for o in D("Bumper V3").children if root.is_surface(o)) if "Bumper V3" in bpy.data.objects else []
     ok("New Version", len(new) == len(V2) and seen() == new, seen(), new)
-    yield from click(at(1319, 355))
+    yield from click(at(1319, 391))
     shot("4_menu")
-    yield from key('ESC', at(1319, 355))
+    yield from key('ESC', at(1319, 391))
     for menu, node in (("switch", {"surfcore_switch_node": D("Bumper")}), ("global_keys", {"surfcore_switch_node": D("Bumper")}),
                        ("entry", {"surfcore_switch_node": D("Wheels")}), ("set", {"surfcore_variant_set": bpy.context.scene.surfcore_variants.sets[0]}),
                        ("group", {"surfcore_variant_group": None})):              # (each drawn once: an error would be printed)

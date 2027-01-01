@@ -5,7 +5,7 @@ names, option defaults, picking and mouse behaviour, so that Class-A style model
 like in Alias. Alias is used only as a reference (results compared side by side); no Alias code or
 files are part of this project.
 
-Status: v0.497.0, Windows x64 and macOS (Apple silicon, built on Windows; a user reports that it works on a Mac). Many tools are compared with Alias 2027.1 result by result (CVs,
+Status: v0.498.0, Windows x64 and macOS (Apple silicon, built on Windows; a user reports that it works on a Mac). Many tools are compared with Alias 2027.1 result by result (CVs,
 knots, degrees and spans read from both programs; the reference values are in `alias_check/`).
 
 - **Curves:** CV / EP, keypoint curves (lines, arcs, circles, rectangles ...), sketch, text, curve
@@ -59,6 +59,9 @@ An advanced switch solution for versions and variants of a model, more than show
 - everything is stored in the .blend file.
 
 In Surfcore Surfacing and in Surfcore Exchange.
+
+In Surfcore Surfacing the button **Variants** at the top of the sidebar tab Surfacing opens the panel (**Shaders** beside it the Shader Library).
+A version of several surfaces is grouped first (Edit > Group): each picked object or group becomes one state.
 
 | Command | What it does |
 |---|---|

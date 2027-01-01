@@ -3,6 +3,16 @@
 What changed in each published version, newest first. More detail, tool by tool: [alias-tool-catalogue.md](alias-tool-catalogue.md).
 A fixed security problem is named in the notes of the version that fixes it.
 
+## v0.498.0 (2027-01-01)
+
+**Buttons for the Shader Library and the Variants**
+
+- Two buttons at the very top of the sidebar tab Surfacing, always there: Shaders opens and closes the Shader Library, Variants the switches and Variant Sets. A button is pressed while its panel is open.
+- The entries in the menus Visualization and Windows and in the palette stay.
+- README: group the surfaces of one version first, then Create Switch.
+
+- Tested on Blender 5.3 and 5.2: 0 failed.
+
 ## v0.497.0 (2026-12-30)
 
 **Fill Surface**

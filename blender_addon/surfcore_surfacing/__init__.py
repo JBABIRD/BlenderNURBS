@@ -2910,6 +2910,14 @@ def mm_per_unit(scene):
 
 # --------------------------------------------------------------------------- UI
 
+def windows_row(layout, context):
+    """Always at the very top of the sidebar: the Shader Library and the Variants panel, opened and closed (user request 2026-12-31: closed, nobody found them)."""
+    wm = context.window_manager
+    row = layout.row(align=True)
+    row.operator("surfcore.shader_library", text="Shaders", icon='MATERIAL', depress=wm.surfcore_shader_panel)
+    row.operator("surfcore.variants", text="Variants", icon='RADIOBUT_ON', depress=wm.surfcore_variants_panel)
+
+
 class SURFCORE_PT_panel(bpy.types.Panel):
     bl_label = "Surfacing"
     bl_space_type = 'VIEW_3D'
@@ -2918,6 +2926,7 @@ class SURFCORE_PT_panel(bpy.types.Panel):
 
     def draw(self, context):
         lay = self.layout
+        windows_row(lay, context)
         surfacecheck.draw_control(lay, context)          # (a result, no options: also beside the options window)
         if not floatopts.shown(context):
             trimtool.draw_control(lay, context)      # the running tool's option window first (Alias)
