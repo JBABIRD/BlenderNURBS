@@ -94,6 +94,10 @@ def write_surface(ob, s):
     ob[CV_KEY] = [c for p in pts for c in p]
     ob[CONTROLS_KEY] = show
     me = ob.data
+    if ob.mode == 'EDIT':
+        from . import editbuild
+        editbuild.write(ob, [tuple(p) for p in pts], nu, nv)
+        return
     me.clear_geometry()
     if show:
         me.from_pydata([tuple(p) for p in pts], hull_edges(nu, nv), [])

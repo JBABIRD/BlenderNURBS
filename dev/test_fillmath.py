@@ -156,6 +156,92 @@ def t_flip():
         ok(f"normal {'with' if way > 0 else 'against'}: turned over where needed", all((n @ (way * B[0].N[0])) > 0) and d < 1e-3 and abs(F.measure()["G2"] - m["G2"]) < 1e-6, f"{d:.2g}")
 
 
+def t_guide_ends():
+    """A guide that leaves a side at an angle to the surface beside it is named with its side; one that leaves along it, ends inside the hole or ends on a
+    G0 side is not."""
+    R, h = 60.0, np.radians(8)
+
+    def ball(a, b):
+        return R * np.array([np.cos(b) * np.cos(a), np.cos(b) * np.sin(a), np.sin(b)])
+
+    def sides(level=1):
+        return [border(ball, lambda t, i=i: ((i + t) * np.pi / 2, h), level=level) for i in range(4)]
+    A = np.linspace(h, np.pi - h, 161)
+    for tilt in (0.0, 3.0):
+        # the arc over the top; tilted: it starts on the rim at y = 30 and leaves it at so many degrees to the ball
+        on = ball(np.pi / 4, h)
+        n, up = on / R, np.cross(np.cross(on / R, (0, 0, 1.0)), on / R)
+        up /= np.linalg.norm(up)
+        d = np.cos(np.radians(tilt)) * up + np.sin(np.radians(tilt)) * n
+        g = np.stack([on + d * x for x in np.linspace(0.0, 40.0, 81)])                # (straight; its other end is free)
+        e = fm.guide_ends(sides(), [g])
+        ok(f"a guide leaves a side at {tilt:g} degrees: told with its side", len(e) == 1 and abs(e[0][0] - tilt) < 0.02 and e[0][1] == 0, e)
+        ok("   not beside a G0 side", fm.guide_ends(sides(0), [g]) == [])
+    arc = np.stack([R * np.cos(A), 0 * A, R * np.sin(A)], 1)
+    e = fm.guide_ends(sides(), [arc])
+    ok("both ends of an arc over the ball: along it", len(e) == 2 and max(x for x, _i in e) < 0.05, e)
+    ok("a guide that ends inside the hole: nothing to tell", fm.guide_ends(sides(), [arc[20:-20]]) == [])
+
+
+def t_ring():
+    """Edges that run on past the hole: only their pieces round it."""
+    line = lambda *p: np.concatenate([np.linspace(a, b, 60)[:-1] for a, b in zip(p, p[1:])] + [[p[-1]]]).astype(float)
+    a, b = line((-20, 0, 0), (120, 0, 0)), line((110, 50, 0), (-5, 50, 0))
+    c, d = line((100, 0, 0), (100, 50, 0)), line((0, 70, 0), (0, -30, 0))
+    way = fm.ring([a, b, c, d], 0.02)
+    size = {i: abs(y - x) for i, x, y in way or ()}
+    ok("four edges, three of them too long: the 100 x 50 mm between them", way and all(abs(size[i] - v) < 0.05 for i, v in enumerate((100, 50, 50, 50)) if i in (2, 3))
+       and abs(size[0] - 100) < 0.05 and abs(size[1] - 100) < 0.05, size)
+    ok("   one of them missing: no way round", fm.ring([a, b, d], 0.02) is None)
+    short = line((100, 0, 0), (100, 6, 0))
+    strip = [line((-20, 0, 0), (100, 0, 0)), line((100, 6, 0), (-20, 6, 0)), line((0, 0, 0), (0, 6, 0))]
+    ok("a narrow strip with an open end: closed there", fm.ring(strip, 0.02) is None and len(fm.ring(strip, 0.02, 1) or ()) == 3 and len(fm.ring(strip + [short], 0.02) or ()) == 4)
+    T = np.linspace(0, 2 * np.pi, 361)
+    disc = np.stack([10 * np.cos(T), 10 * np.sin(T), 0 * T], 1)
+    chord = line((0, 10, 0), (0, -10, 0))
+    for sign in (1.0, -1.0):
+        way = fm.ring([disc, chord], 0.02, 0, lambda i, s: None if i == 0 else np.array([sign, 0.0, 0.0]))
+        mid = None
+        for i, x, y in way or ():
+            if i == 0:
+                mid = 10 * np.cos(0.5 * (x + y) / 10)
+        ok(f"half a circle: the half away from the surface beside the chord ({sign:+.0f})", mid is not None and abs(mid - 10 * sign) < 0.1, mid)
+
+
+def t_give_way():
+    """A quarter tube: along its two straight sides tangent, its ends on faces square to it in position only."""
+    R = 10.0
+    tube = lambda s, y: np.array([R * np.sin(s / R), y, R - R * np.cos(s / R)])
+    L = R * np.pi / 2
+    sides = [border(tube, p) for p in (lambda t: (L * t, 0.0), lambda t: (L, 60.0 * t), lambda t: (L - L * t, 60.0), lambda t: (0.0, 60.0 - 60.0 * t))]
+    ok("sides that fit together: none gives way", fm.give_way(sides) == {}, fm.give_way(sides))
+    for i in (0, 2):
+        sides[i].N = np.tile((0.0, 1.0, 0.0), (len(sides[i].P), 1))
+    got = fm.give_way(sides)
+    ok("its ends on faces square to it: those two, by 90 degrees", sorted(got) == [0, 2] and all(abs(x - 90) < 1 for x in got.values()), got)
+    ok("   one of them set by hand: it stays", sorted(fm.give_way(sides, (0,))) == [2], fm.give_way(sides, (0,)))
+
+
+def t_bends():
+    """A strip, straight for 140 mm, then round a 5 mm bend: the spans go into the bend, and the edges are met better with as many CVs."""
+    def strip(s, w):
+        r = 5.0
+        if s <= 140:
+            return np.array([s, w, 0.0])
+        a = (s - 140) / r
+        return np.array([140 + r * np.sin(a), w, r - r * np.cos(a)])
+    L = 140 + 5 * np.pi / 2
+    sides = [border(strip, p, 81, 1) for p in (lambda t: (L * t, 0.0), lambda t: (L, 4.0 * t), lambda t: (L - L * t, 4.0), lambda t: (0.0, 4.0 - 4.0 * t))]
+    got = {}
+    for uneven in (False, True):
+        F = fm.Fill(sides, tol=(0.01, 0.1, 0.05), untrimmed=True, uneven=uneven)
+        F.solve(5, 5, 8, 1)
+        got[uneven] = F.measure()["G0"]
+    ok("spans in the bend: at least five times nearer to the edges", got[True] < 0.2 * got[False], got)
+    even = [border(lambda a, b: np.array([a, b, 0.0]), p) for p in (lambda t: (50 * t, 0), lambda t: (50, 50 * t), lambda t: (50 - 50 * t, 50), lambda t: (0, 50 - 50 * t))]
+    ok("   a hole without bends: even spans", fm.bends(even, fm.Layout(even, True).uv) == [None, None])
+
+
 if __name__ == "__main__":
     for t in [v for k, v in list(globals().items()) if k.startswith("t_")]:
         if len(sys.argv) < 2 or sys.argv[1] in t.__name__:

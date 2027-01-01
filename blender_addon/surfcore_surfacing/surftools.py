@@ -14,7 +14,7 @@ import math
 import re
 
 import bpy
-from . import dense, filletcheck, handchange
+from . import dense, editbuild, filletcheck, handchange
 from .chainrun import chain_props, draw_props
 from .filletflow import FlowOptions, core_args, for_core, noted
 from .borders import scene_ray_cast      # also meets surfaces drawn as their border
@@ -4511,9 +4511,10 @@ def make_or_update(ob, spec, name, collections):
     if ob is None:
         ob = create_cage(name, surf, collections)
     else:
-        if ob.mode == 'EDIT':
-            return ob
+        editbuild.remember(ob)
         surf, change, kept = handchange.adapt(ob, surf, spec)       # what was changed on it by hand stays
+        if ob.mode == 'EDIT' and not editbuild.can_write(ob, len(surf[6])):
+            return ob                                               # (built when Edit Mode is left)
         write_surface(ob, (*surf[:6], to_local(ob, surf[6]), surf[7]))
         note = "; ".join(x for x in (note, kept) if x)
     handchange.note(ob, spec, change)
@@ -4529,6 +4530,7 @@ def make_or_update(ob, spec, name, collections):
     elif loops is not None:
         ob[TRIM_KEY] = json.dumps({"loops": loops})
     rebuild_display(ob)
+    editbuild.remember(ob)
     contacts = res[3] if len(res) > 3 else None
     if updating and contacts and spec.get("retrim"):
         retrim_inputs(ob, spec["retrim"], contacts)

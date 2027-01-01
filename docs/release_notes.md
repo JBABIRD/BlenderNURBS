@@ -3,6 +3,20 @@
 What changed in each published version, newest first. More detail, tool by tool: [alias-tool-catalogue.md](alias-tool-catalogue.md).
 A fixed security problem is named in the notes of the version that fixes it.
 
+## v0.499.0 (2027-01-01)
+
+**Fill Surface for the holes of removed fillets; fillets follow while their own CVs are shown**
+
+- Fill Surface: the picked edges may be longer than the hole, only the pieces round it are used (before, such edges were refused or gave a surface far off).
+- A small open end, e.g. the end edge of a fillet that was not picked, is closed with a curve and told. For a larger gap the message names the two edges beside it.
+- Sides the hole does not leave tangentially, as the faces at a fillet's ends, are met in position only and named; a continuity set for a side by hand stays.
+- Where G2 makes the surface fold, G1 and then G0 is built, and the note says so. Spans go where the edges bend.
+- History: fillets, blends and other built surfaces follow their inputs at once while their own CVs are shown in Pick CV. Before, they waited until that mode was left. Changes made by hand, undo and redo are kept.
+
+- Known: one surface cannot follow a hole that crosses a sharp edge; fill it in two pieces.
+
+- Tested on Blender 5.3 and 5.2: 0 failed.
+
 ## v0.498.0 (2027-01-01)
 
 **Buttons for the Shader Library and the Variants**

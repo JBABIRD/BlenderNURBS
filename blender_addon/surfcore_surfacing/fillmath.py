@@ -11,6 +11,7 @@ derivatives), or bending (second derivatives) as far as Tension asks for it.
 
 The places: the border seen along its own middle normal (so a flat hole gives plain, evenly spread CVs), or, when it folds over itself seen like that,
 a polygon with the sides' lengths and corners. Untrimmed: the four sides are the surface's own edges."""
+from copy import copy
 from math import comb
 
 import numpy as np
@@ -24,6 +25,7 @@ else:
 LADDER = (1, 2, 3, 4, 6, 8, 11, 15, 20)            # spans tried, one after the other, when no single span will do
 RUN_ON = 10.0                                     # sides that meet at less than this angle (degrees) run on into each other
 FINE = 321                                        # points along a side for the trim; every fourth one is a condition
+OPEN_END = 0.12                                    # a gap up to this share of all picked lengths is closed with a curve (a fillet's end), not a whole side
 CORNER, SMALL = 0.08, 0.03                         # the share of a side near a corner where the surroundings disagree, the conditions' weight there
 OUTSIDE = 0.03                                    # weight of the energy beyond the hole (it only keeps the CVs there calm)
 PULL = 1e-3                                       # the energy's weight against the conditions at their tolerances
@@ -150,9 +152,266 @@ def in_order(sides):
     return run, max(gap, float(np.linalg.norm(end - first)))
 
 
+# ---------------------------------------------------------------- edges that run on past the hole
+def _near_line(P, Q):
+    """(distance of each point P from the polyline Q, where that is: the segment's number and the share of it)."""
+    a, d = Q[:-1], np.diff(Q, axis=0)
+    t = np.clip(((P[:, None] - a[None]) * d[None]).sum(-1) / np.maximum((d * d).sum(1), 1e-300), 0.0, 1.0)
+    off = np.linalg.norm(a[None] + d[None] * t[..., None] - P[:, None], axis=2)
+    i = off.argmin(1)
+    k = np.arange(len(P))
+    return off[k, i], i + t[k, i]
+
+
+def _two_segments(a, b, c, d):
+    """(distance, share of ab, share of cd) where two segments come nearest inside both, or None (an end is nearer)."""
+    u, v, w = b - a, d - c, a - c
+    A, B, C, D, E = u @ u, u @ v, v @ v, u @ w, v @ w
+    det = A * C - B * B
+    if det <= 1e-12 * A * C:
+        return None
+    s, t = (B * E - C * D) / det, (A * E - B * D) / det
+    return (float(np.linalg.norm(w + u * s - v * t)), s, t) if 0.0 <= s <= 1.0 and 0.0 <= t <= 1.0 else None
+
+
+def _meetings(P, Q, tol):
+    """Where two lines meet within tol: [(place on P, place on Q)] (places as numbers of points, with shares), one per meeting; an end counts first."""
+    d, at = _near_line(P, Q)
+    e, back = _near_line(Q[[0, -1]], P)
+    hits = [(float(d[i]), float(i), float(at[i]), True) for i in (0, len(P) - 1) if d[i] <= tol]
+    hits += [(float(e[i]), float(back[i]), float(j), True) for i, j in ((0, 0), (1, len(Q) - 1)) if e[i] <= tol]
+    step = np.linalg.norm(np.diff(P, axis=0), axis=1)
+    wide = np.maximum(np.append(step, 0.0), np.insert(step, 0, 0.0)) + tol
+    low = (d <= np.append(d[1:], np.inf)) & (d <= np.insert(d[:-1], 0, np.inf)) & (d <= wide)
+    for i in np.nonzero(low)[0]:
+        if d[i] <= tol:
+            hits.append((float(d[i]), float(i), float(at[i]), False))
+        j = int(min(at[i], len(Q) - 2))
+        for a in (i - 1, i):
+            for b in (j - 1, j, j + 1):
+                if 0 <= a < len(P) - 1 and 0 <= b < len(Q) - 1:
+                    x = _two_segments(P[a], P[a + 1], Q[b], Q[b + 1])
+                    if x and x[0] <= tol:
+                        hits.append((x[0], a + x[1], b + x[2], False))
+    hits.sort(key=lambda h: (not h[3], h[0]))
+    sp, sq = (np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(X, axis=0), axis=1))]) for X in (P, Q))
+    out = []
+    for _d, a, b, _end in hits:
+        x, y = float(np.interp(a, np.arange(len(P)), sp)), float(np.interp(b, np.arange(len(Q)), sq))
+        for x1, y1 in out:                                    # (the same meeting: as far as the two lines stay together)
+            if max(abs(x - x1), abs(y - y1)) <= 4.0 * tol:
+                break
+            lo, hi = sorted((x, x1))
+            inner = d[(sp >= lo) & (sp <= hi)]
+            if abs(x - x1) < 0.5 * sp[-1] and len(inner) > 2 and inner.max() <= tol:
+                break
+        else:
+            out.append((x, y))
+    return out
+
+
+def ring(lines, tol, bridges=0, into=None):
+    """The hole's outline from edges that may run on past it: [(the line's index, where it is entered, where it is left)] one after the other (lengths
+    along the line; on a closed line a way through its start ends beyond its length, or before 0), every line used once; the shortest way round. None:
+    there is none. lines: [points]. bridges: so many gaps may be closed from the end of a line to the nearest place on the next one.
+    into(i, place): the unit direction from line i into the hole, square to it, or None: a way that sets out over the surface beside another line is the
+    last choice (two arcs of a circle, say)."""
+    n = len(lines)
+    total = [length(P) for P in lines]
+    shut = [np.linalg.norm(P[0] - P[-1]) <= max(1e-6 * t, 1e-300) for P, t in zip(lines, total)]
+    go = [[] for _ in range(n)]                               # from a line: (place, next line, place there, gap)
+    for i in range(n):
+        for j in range(i):
+            for a, b in _meetings(lines[i], lines[j], tol):
+                go[i].append((a, j, b, 0.0))
+                go[j].append((b, i, a, 0.0))
+    if bridges:
+        run = [_run(P) * t for P, t in zip(lines, total)]
+        for i in range(n):
+            for j in range(n):
+                if i == j or shut[i]:
+                    continue
+                d, at = _near_line(lines[i][[0, -1]], lines[j])
+                for e in (0, 1):
+                    if tol < d[e] <= OPEN_END * sum(total):
+                        a, b = e * total[i], float(np.interp(at[e], np.arange(len(lines[j])), run[j]))
+                        go[i].append((a, j, b, float(d[e])))
+                        go[j].append((b, i, a, float(d[e])))
+    least = [max(3.0 * tol, 1e-4 * t) for t in total]
+    best, tried = [np.inf, None], [0]
+
+    def pieces(i, a, b):
+        if not shut[i]:
+            return [(b, abs(b - a))] if abs(b - a) > least[i] else []
+        d = (b - a) % total[i]
+        if min(d, total[i] - d) <= least[i]:                  # (all round)
+            return [(a + total[i], total[i])]
+        return [(a + d, d), (a + d - total[i], total[i] - d)]
+
+    over = 2.0 * sum(total)
+    at_ = [_run(P) * t for P, t in zip(lines, total)]
+    known = {}
+
+    def side_of(i, x):
+        if (i, x) not in known:
+            known[i, x] = None if into is None else into(i, x)
+        return known[i, x]
+
+    def heading(i, x, sign):
+        """The direction of line i at a place, the way its lengths rise (sign 1) or fall, over a short stretch."""
+        h = sign * 0.01 * total[i]
+        y = np.array([x, x + h])
+        y = y % total[i] if shut[i] else np.clip(y, 0.0, total[i])
+        p, q = (np.array([np.interp(v, at_[i], lines[i][:, k]) for k in range(3)]) for v in y)
+        d = q - p
+        return d / max(np.linalg.norm(d), 1e-300)
+
+    def wrong(i, x, si, j, y, sj):
+        """1 for each of two pieces (from their corner: line, place, direction) that sets out over the other one's surface."""
+        out = 0
+        for a, u, b, v, sb in ((i, x, j, y, sj), (j, y, i, x, si)):
+            n = side_of(a, u)
+            out += n is not None and float(n @ heading(b, v, sb)) < -0.3
+        return out
+
+    def walk(i, a, seen, way, cost, left, start):
+        tried[0] += 1
+        if tried[0] > 60000:
+            return
+        for b, j, c, gap in go[i]:
+            if gap and not left:
+                continue
+            for end, size in pieces(i, a, b):
+                now = cost + size + 4.0 * gap
+                sign = 1.0 if end > a else -1.0
+                if into is not None and way:
+                    k, x, e = way[-1]
+                    now += over * wrong(k, e, 1.0 if x > e else -1.0, i, a, sign)
+                if into is not None and len(seen) == n and j == 0:
+                    k, x, e = way[0]
+                    now += over * wrong(i, end, -sign, k, x, 1.0 if e > x else -1.0)
+                if now >= best[0]:
+                    continue
+                if len(seen) == n:
+                    if j == 0 and abs(c - start) <= 1e-9 * total[0]:
+                        best[:] = [now, way + [(i, a, end)]]
+                elif j not in seen:
+                    walk(j, c, seen | {j}, way + [(i, a, end)], now, left - bool(gap), start)
+    if n > 1:
+        for a in sorted({x[0] for x in go[0]}):
+            walk(0, a, {0}, [], 0.0, bridges, a)
+    return best[1]
+
+
+def bridge(p, t, q, u, n=81):
+    """A curve closing a gap in the outline, as a side met in position only: from p to q, along the surfaces that end there (t, u: into the hole)."""
+    size = float(np.linalg.norm(q - p))
+    a = np.zeros(3) if t is None else t * size
+    b = np.zeros(3) if u is None else -u * size
+    if t is None or u is None:
+        a, b = (q - p if t is None else a), (q - p if u is None else b)
+    x = np.linspace(0.0, 1.0, FINE)[:, None]
+    P = (2 * x ** 3 - 3 * x ** 2 + 1) * p + (x ** 3 - 2 * x ** 2 + x) * a + (3 * x ** 2 - 2 * x ** 3) * q + (x ** 3 - x ** 2) * b
+    return Border(P[np.linspace(0, FINE - 1, n).astype(int)], fine=P)
+
+
+def give_way(sides, fixed=(), limit=15.0):
+    """Sides to be met in position only: {index: degrees}. At a corner the surface holds both lines, so it is tangent to the surface beside a side only
+    when the next side leaves within that one's tangent plane: by more than limit (degrees) out of it, the side gives way (a fillet's end on a face
+    square to it, say). Where the two lines run on into each other and their surroundings still differ, the shorter one does."""
+    out, n = {}, len(sides)
+    for i in range(n if n > 1 else 0):
+        a, b = sides[i - 1], sides[i]
+        ends = ((i - 1) % n, a, -1, _way(b.P)), (i, b, 0, _way(b.P[::-1]) if n == 1 else _way(a.P[::-1]))
+        found = False
+        for k, x, e, t in ends:
+            if x.level >= 1:
+                ang = float(np.degrees(np.arcsin(min(1.0, abs(float(x.N[e] @ t))))))
+                if ang > limit:
+                    found = True
+                    if k not in fixed:
+                        out[k] = max(out.get(k, 0.0), ang)
+        if not found and min(a.level, b.level) >= 1:
+            ang = corner(a, b)[1]
+            k = min((k for k in ((i - 1) % n, i) if k not in fixed), key=lambda k: length(sides[k].P), default=None)
+            if ang > limit and k is not None and (i - 1) % n not in out and i not in out:
+                out[k] = ang
+    return out
+
+
+def _way(P):
+    """The direction (unit) in which a line sets out (its first steps, as a parabola)."""
+    t = P[1] - P[0]
+    if len(P) > 2:
+        h, k = np.linalg.norm(t), np.linalg.norm(P[2] - P[1])
+        if h > 0 and k > 0:
+            t = t / h * (2 * h + k) / (h + k) - (P[2] - P[1]) / k * h / (h + k)
+    return t / max(np.linalg.norm(t), 1e-300)
+
+
 # ---------------------------------------------------------------- B-splines
-def knots(d, spans):
-    return np.concatenate([[0.0] * d, np.linspace(0.0, 1.0, spans + 1), [1.0] * d])
+def guide_ends(sides, guides, near=2e-3):
+    """Where a guide ends on a side that is to be met with its tangent: [(the angle in degrees between the guide's direction there and the surface beside
+    the side, the side's index)]. No surface can keep both when it is not small. near: on the side, as a share of the hole's size."""
+    size = float(np.ptp(np.concatenate([b.P for b in sides]), axis=0).max())
+    out = []
+    for g in guides:
+        g = np.asarray(g, float)
+        if len(g) < 3:
+            continue
+        for x in (g, g[::-1]):
+            far = [np.linalg.norm(b.P - x[0], axis=1) for b in sides]
+            i = min(range(len(sides)), key=lambda j: (_off_line(sides[j].P, x[0]), j))
+            T, b = -3.0 * x[0] + 4.0 * x[1] - x[2], sides[i]
+            if b.level < 1 or b.N is None or _off_line(b.P, x[0]) > near * size or not np.linalg.norm(T) > 0:
+                continue
+            N = b.N[int(far[i].argmin())]
+            out.append((float(np.degrees(np.arcsin(min(1.0, abs(T @ N) / np.linalg.norm(T) / np.linalg.norm(N))))), i))
+    return out
+
+
+def _off_line(P, x):
+    """The distance of a point from a line through points."""
+    a, d = P[:-1], np.diff(P, axis=0)
+    t = np.clip(((x - a) * d).sum(1) / np.maximum((d * d).sum(1), 1e-300), 0.0, 1.0)
+    return float(np.linalg.norm(a + d * t[:, None] - x, axis=1).min())
+
+
+def knots(d, spans, where=None):
+    """Clamped knots; where: (shares, places), both rising from 0 to 1: the spans end at equal shares instead of equal places."""
+    x = np.linspace(0.0, 1.0, spans + 1)
+    if where is not None and spans > 1:
+        x = np.interp(x, *where)
+        x[0], x[-1] = 0.0, 1.0
+    return np.concatenate([[0.0] * d, x, [1.0] * d])
+
+
+def bends(sides, uv, steps=128):
+    """Where spans are needed: per direction None (evenly) or (shares, places) for `knots`, from how much the border and the surroundings' normals turn
+    along u and along v: a long straight side with a tight bend at its end wants most of them in the bend."""
+    out = []
+    for axis in (0, 1):
+        load = np.zeros(steps)
+        for b, q in zip(sides, uv):
+            d = np.diff(b.P, axis=0)
+            d = d / np.maximum(np.linalg.norm(d, axis=1), 1e-300)[:, None]
+            turn = np.zeros(len(b.P))
+            turn[1:-1] = np.linalg.norm(np.diff(d, axis=0), axis=1)
+            if b.N is not None and b.level:
+                n = np.linalg.norm(np.diff(b.N, axis=0), axis=1)
+                turn[1:-1] = np.maximum(turn[1:-1], 0.5 * (n[1:] + n[:-1]))
+            go = np.abs(np.gradient(q, axis=0))
+            turn *= go[:, axis] / np.maximum(go.sum(1), 1e-300)           # (a side across this direction says nothing about it)
+            np.add.at(load, np.clip((q[:, axis] * steps).astype(int), 0, steps - 1), turn)
+        total = load.sum()
+        share = 0.75 * min(1.0, total / 1.5)
+        load = np.convolve(np.pad(load, 2, mode="edge"), np.ones(5) / 5, "valid")
+        load = (1.0 - share) / steps + share * load / max(load.sum(), 1e-300)
+        at = np.concatenate([[0.0], np.cumsum(load)])
+        at /= at[-1]
+        x = np.linspace(0.0, 1.0, steps + 1)
+        out.append((at, x) if np.abs(at - x).max() > 0.12 else None)
+    return out
 
 
 def basis(d, kn, t, der=0):
@@ -177,8 +436,8 @@ class Sheet:
     """The surface's frame: degree, knots, and rows of its CVs for places and derivatives. box: (width, height) of the (u, v) square in units of
     the hole's half size, so that all derivatives are taken per true length."""
 
-    def __init__(self, du, dv, su, sv, box):
-        self.du, self.dv, self.ku, self.kv, self.box = du, dv, knots(du, su), knots(dv, sv), box
+    def __init__(self, du, dv, su, sv, box, where=(None, None)):
+        self.du, self.dv, self.ku, self.kv, self.box = du, dv, knots(du, su, where[0]), knots(dv, sv, where[1]), box
         self.nu, self.nv = du + su, dv + sv
 
     def rows(self, uv, i, j):
@@ -442,9 +701,9 @@ class Layout:
 
 # ---------------------------------------------------------------- the solution
 class Fill:
-    def __init__(self, sides, guides=(), tol=(0.01, 0.1, 0.05), tension=0.0, untrimmed=False, turn=0.0, guide_tol=None):
+    def __init__(self, sides, guides=(), tol=(0.01, 0.1, 0.05), tension=0.0, untrimmed=False, turn=0.0, guide_tol=None, uneven=False):
         """tol: position (length), tangent (degrees), curvature (share of the border's largest)."""
-        self.layout = Layout(sides, untrimmed, turn)
+        self.layout, self.uneven = Layout(sides, untrimmed, turn), uneven
         self.sides, self.tol, self.tension = sides, tol, min(max(tension, 0.0), 1.0)
         self._sized()
         self.P = np.concatenate([b.P for b in sides])
@@ -516,7 +775,7 @@ class Fill:
     def solve(self, du, dv, su, sv, rounds=ROUNDS, warm=False):
         """The CVs (nu * nv, 3) for this degree and these spans. warm: begin with the shape solved last."""
         h, c = self.half, self.layout.centre
-        sh = Sheet(du, dv, su, sv, self.box)
+        sh = Sheet(du, dv, su, sv, self.box, bends(self.sides, self.layout.uv) if self.uneven and max(su, sv) > 1 else (None, None))
         n = sh.nu * sh.nv
         w0, w1, w2 = h / self.tol[0], 1.0 / np.radians(self.tol[1]), 1.0 / max(self.tol[2] * self.bend * h, 1e-9)
         w0, w1, w2 = w0 * self.first[0], w1 * self.first[1], w2 * self.first[2]
@@ -579,6 +838,8 @@ class Fill:
                 b += A.T @ (np.einsum("ki,ki->k", G, gn) * (h / self.guide_tol)) / len(G)
             M[np.diag_indices(3 * n)] += 1e-12 * np.trace(M) / (3 * n)
             new = np.linalg.solve(M, b).reshape(3, n).T
+            if not np.abs(new).max() < 1e30:                  # (half the hole is 1; some come back from 1e4: only what would overflow)
+                raise np.linalg.LinAlgError("gone astray")
             step = np.inf if X is None else float(np.abs(D[0, 0] @ (new - X)).max() + np.abs(D[1, 0] @ (new - X)).max())
             X = new
             slopes = [D[k][two] @ X for k in ((1, 0), (0, 1))]
@@ -723,9 +984,9 @@ def tries(level, max_degree, max_spans, aspect):
     return out
 
 
-def fill(sides, guides=(), tol=(0.01, 0.1, 0.05), max_degree=7, max_spans=8, tension=0.0, untrimmed=False, turn=0.0, explicit=None, guide_tol=None):
+def fill(sides, guides=(), tol=(0.01, 0.1, 0.05), max_degree=7, max_spans=8, tension=0.0, untrimmed=False, turn=0.0, explicit=None, guide_tol=None, uneven=False):
     """(Fill solved, its measures): the fewest CVs that keep the tolerances, else the best that was tried. explicit: (du, dv, su, sv) as given."""
-    F = Fill(sides, guides, tol, tension, untrimmed, turn, guide_tol)
+    F = Fill(sides, guides, tol, tension, untrimmed, turn, guide_tol, uneven)
     level = max(b.level for b in sides)
     best = None
     # What cannot be met gives way: the curvature first, then the tangent; the edges themselves are met as long as any shape can.
@@ -735,11 +996,12 @@ def fill(sides, guides=(), tol=(0.01, 0.1, 0.05), max_degree=7, max_spans=8, ten
             try:
                 F.solve(*t, warm=F.layout.how != "UNROLLED")       # (a strongly curved one may have gone astray with few CVs)
             except np.linalg.LinAlgError:
+                F.X = None                                            # (the next one starts anew)
                 continue
             m = F.measure()
             m["degree"], m["spans"] = t[:2], t[2:]
             off = misses(m, tol, guide_tol, upto)
-            if not np.isfinite(off):
+            if not np.isfinite(off) or m["G0"] > 2.0 * F.half:          # (gone astray)
                 F.X = None
                 continue
             done.append((off, F.X, F.sheet, m))
@@ -760,6 +1022,34 @@ def fill(sides, guides=(), tol=(0.01, 0.1, 0.05), max_degree=7, max_spans=8, ten
     return F, best[3]
 
 
+def fill_any(sides, guides=(), **how):
+    """`fill`, and where no surface meets the sides as asked (the edges missed, folds, far from tangent): the same with G1 at most, then in position
+    only. Its measures also hold "cap": the continuity it came down to, or None."""
+    size = float(np.ptp(np.concatenate([b.P for b in sides]), axis=0).max())
+    tol, best, error = how.get("tol", (0.01, 0.1, 0.05)), None, None
+    top = max(b.level for b in sides)
+    for cap in range(top, -1, -1):
+        now = []
+        for b in sides:
+            b = copy(b)
+            b.level = min(b.level, cap)
+            now.append(b)
+        try:
+            F, m = fill(now, guides, **how)
+        except (ValueError, np.linalg.LinAlgError) as e:
+            error = error or e
+            continue
+        m["cap"] = cap if cap < top else None
+        off = (m["G0"] > max(5.0 * tol[0], 0.002 * size)) + (m["G0"] > 0.02 * size) + 2 * (F.folds() > 0) + (m["G1"] > max(5.0, 10.0 * tol[1]))
+        if best is None or off < best[0]:
+            best = off, F, m
+        if not off or how.get("explicit"):
+            break
+    if best is None:
+        raise error or ValueError("no surface found for these edges")
+    return best[1], best[2]
+
+
 # ---------------------------------------------------------------- borders from surfaces and curves
 def path_border(sc, S, uv, duv, into, level=2, n=0, s=None):
     """A line on a surface as a side: uv (m, 2) its places close together, duv (m, 2) its direction there; into: +1 when the hole lies to the left
@@ -768,6 +1058,8 @@ def path_border(sc, S, uv, duv, into, level=2, n=0, s=None):
     n = min(n or 81, len(uv))
     at = np.unique(np.round(np.linspace(0, len(uv) - 1, n)).astype(int))
     P, N, W, In, gone = [], [], [], [], []
+    fine = np.array(sc.surface_eval(S, [(float(a), float(b)) for a, b in uv])[0], float).reshape(-1, 3)
+    long = length(fine)
     for i in at:
         D = [[np.array(x, float) for x in row] for row in sc.surface_derivs(S, float(uv[i][0]), float(uv[i][1]), 2)]
         Su, Sv = D[1][0], D[0][1]
@@ -775,7 +1067,7 @@ def path_border(sc, S, uv, duv, into, level=2, n=0, s=None):
         f = second_form(Su, Sv, D[2][0], D[1][1], D[0][2])
         T = Su * duv[i][0] + Sv * duv[i][1]
         w = None if f is None else np.cross(f[0], T)          # to the left of the line
-        if f is None or not np.linalg.norm(w) > 0:            # (a pole of the surface: as beside it)
+        if f is None or not np.linalg.norm(w) > 0 or not np.linalg.norm(f[1]) * long < 1e5:        # (a pole of the surface: as beside it)
             gone.append(len(N))
             f, w = (np.zeros(3), np.zeros((3, 3))), np.array([1.0, 0.0, 0.0])
         N.append(f[0]), W.append(f[1]), In.append(w / np.linalg.norm(w) * (into or 1.0))
@@ -785,7 +1077,6 @@ def path_border(sc, S, uv, duv, into, level=2, n=0, s=None):
     for i in gone:
         j = min(good, key=lambda q: abs(q - i))
         N[i], W[i], In[i] = N[j], W[j], In[j]
-    fine = np.array(sc.surface_eval(S, [(float(a), float(b)) for a, b in uv])[0], float).reshape(-1, 3)
     P = np.array(P)
     return Border(P, N, W, _run(P) if s is None else np.asarray(s, float)[at], level, In, into == 0, fine)
 

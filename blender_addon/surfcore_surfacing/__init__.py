@@ -75,7 +75,7 @@ from . import designhelper
 from . import pendulumtool
 from . import lamptool
 from . import radartool
-from . import handchange, softmod, symmodel, wrapcv, conformman, rigrecord, tubeman, draftman
+from . import editbuild, handchange, softmod, symmodel, wrapcv, conformman, rigrecord, tubeman, draftman
 from . import planeman
 from . import vecman
 from . import keepsafe, renames
@@ -233,7 +233,10 @@ def set_cage_points(ob, pts_local):
         return False
     flat = [c for p in pts_local for c in p]
     ob[CV_KEY] = flat
-    if len(ob.data.vertices) == len(pts_local):
+    if ob.mode == 'EDIT':
+        d = surf_def(ob)
+        editbuild.write(ob, [tuple(p) for p in pts_local], d["nu"], d["nv"])
+    elif len(ob.data.vertices) == len(pts_local):
         ob.data.vertices.foreach_set("co", flat)
         ob.data.update()
     return True
@@ -400,6 +403,7 @@ def new_cage_collections(ob):
 @persistent
 def _clear_display_cache(_dummy=None):
     """A loaded file can reuse names and addresses: forget the cages of the file before."""
+    editbuild.forget()
     with objects_by_name(changes=True):
         _file_loaded()
 
@@ -430,6 +434,7 @@ def _file_loaded():
 def _after_undo(*_args):
     switches.forget()
     history.forget_changes()
+    editbuild.undone()
     surftools.undone()
     selsync.forget()
     borders.invalidate()                    # undo and redo can put meshes back at the same addresses
@@ -1315,7 +1320,10 @@ def make_or_update_sblend(ob, link):
         ob = create_cage("Blend Surface", res, a.users_collection)
         handchange.note(ob, link)
     else:
+        editbuild.remember(ob)
         res, change, kept = handchange.adapt(ob, res, link)
+        if ob.mode == 'EDIT' and not editbuild.can_write(ob, len(res[6])):
+            return ob                           # (built when Edit Mode is left)
         if kept:
             notes = [*notes, kept]
         d = surf_def(ob)
@@ -1327,10 +1335,13 @@ def make_or_update_sblend(ob, link):
             edges = [(i * nv + j, i * nv + j + 1) for i in range(nu) for j in range(nv - 1)] + \
                     [(i * nv + j, (i + 1) * nv + j) for i in range(nu - 1) for j in range(nv)]
             local = to_local(ob, res[6])
-            emptied_mesh(ob, ob.data.name).from_pydata(local, edges, [])
+            if ob.mode == 'EDIT':
+                editbuild.write(ob, local, nu, nv)
+            else:
+                emptied_mesh(ob, ob.data.name).from_pydata(local, edges, [])
             ob[SURF_KEY] = json.dumps({"du": res[0], "dv": res[1], "ku": res[2], "kv": res[3], "nu": nu, "nv": nv})
             ob[CV_KEY] = [c for p in local for c in p]
-            if not controls_on(ob):
+            if not controls_on(ob) and ob.mode != 'EDIT':
                 set_controls(ob, False)
         else:
             set_cage_points(ob, to_local(ob, res[6]))
@@ -1346,6 +1357,7 @@ def make_or_update_sblend(ob, link):
     ob[REPORT_KEY] = f"{link['a']}: {ra[0]} (curv {ra[3] * 100:.3f}%)   {link['b']}: {rb[0]} (curv {rb[3] * 100:.3f}%)" \
         + "".join("; " + x for x in notes)
     rebuild_display(ob)
+    editbuild.remember(ob)
     return ob
 
 
@@ -1376,7 +1388,10 @@ def make_or_update_corner(blend_names, quads=None, collections=None):
     else:
         quads = sorted(quads, key=lambda o: json.loads(o[CORNER_KEY])["k"])
         for k, q in enumerate(quads):
+            editbuild.remember(q)
             S, change, kept = handchange.adapt(q, sc.bezier_surface(corner.CV, corner.CV, pts[k]), {"blends": list(blend_names)})
+            if q.mode == 'EDIT' and not editbuild.can_write(q, len(S[6])):
+                continue
             if len(S[6]) == len(cage_points(q)):
                 set_cage_points(q, to_local(q, S[6]))
             else:
@@ -1394,6 +1409,7 @@ def make_or_update_corner(blend_names, quads=None, collections=None):
         q[REPORT_KEY] = (f"blends {o1[0]}/{o2[0]} (curv {max(o1[3], o2[3]) * 100:.3f}%)  "
                          f"seam {inner[0]} (angle {inner[2]:.1e} deg)")
         rebuild_display(q)
+        editbuild.remember(q)
     return quads
 
 

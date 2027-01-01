@@ -220,7 +220,81 @@ def options():
     P = np.array(sc.curve_polyline(st.curve_world(c), 40))
     off = max(sc.surface_closest(st.surface_world(new[0].name), tuple(p))[2] for p in P) / k if new else None
     case("a curve inside as a guide: the surface runs through it (0.1 mm), the sides stay G1", new and off < 0.15 and met(new, obs)[1] < 0.15, (off, new and met(new, obs), told(new)))
+    case("   nothing to say about its ends", new and "a curve inside leaves" not in told(new), told(new))
+    clean(new + [c])
+    # a curve that leaves the first side steeply: it cannot be met there, and the note names the side
+    a, b = np.array(FIVE[0], float), np.array(FIVE[1], float)
+    s0, mid_ = a + 0.5 * (b - a), np.mean(FIVE, axis=0)
+    c = G["mk"]("STRESS_f_steep", [(*q, hill(*q)[2] + 14 * t) for t in np.linspace(0, 1, 7) for q in [tuple(s0 + (mid_ - s0) * t)]], 3)
+    MADE.append(c.name)
+    ctx.view_layer.update()
+    r, new, _t = go(E, [c], continuity="G1")
+    case("a curve that leaves a side steeply: the note names the side", new and "a curve inside leaves side 1 at" in told(new), told(new))
     clean(new + [c] + obs)
+
+
+def overrun():
+    """Edges that run on past the hole (user report 2027-01-01: fillets deleted on a wheel), faces square to its ends, an open end, arcs of a circle."""
+    flat = lambda name, P: made_flat(name, [tuple(c * k for c in p) for p in P])
+
+    def made_flat(name, P, loop=None):
+        ob = root.create_cage("STRESS_f_" + name, (1, 1, [0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 1.0, 1.0], 2, 2, P, None), [ctx.collection])
+        if loop:
+            ob["sc_trim"] = json.dumps({"loops": loop})
+        root.rebuild_display(ob)
+        MADE.append(ob.name)
+        ctx.view_layer.update()
+        return ob
+    BOX = [[0, 0], [1, 0], [1, 1], [0, 1]]
+    floor = flat("floor", [(x, y, 0) for x in (-60, -10) for y in (0, 100)])
+    wall = flat("wall", [(0, y, z) for z in (10, 60) for y in (0, 100)])
+    # two plates square to the fillet's ends, cut round along its arc (centre x -10, z 10)
+    T = np.linspace(0, np.pi / 2, 60)
+    arc = [[(-10 + 10 * np.sin(t) + 20) / 40, (10 - 10 * np.cos(t) + 20) / 40] for t in T]
+    caps = [made_flat(f"cap{y}", [(x * k, y * k, z * k) for x in (-20, 20) for z in (-20, 20)], [arc + [[0.9, 0.75], [0.9, 0.1], [0.25, 0.1]]]) for y in (20, 80)]
+    E = [(floor.name, "U1"), (wall.name, "U0")]
+    for y, c in zip((20, 80), caps):
+        E.append((c.name, min((e for e in te.edges_of(c)), key=lambda e: np.linalg.norm(np.array(te.middle_of(c, e) if hasattr(te, "middle_of") else te.points(c.name, e, 33)[16]) / k
+                                                                                         - (-10 + 10 * np.sin(np.pi / 4), y, 10 - 10 * np.cos(np.pi / 4))))))
+    met_g1 = lambda new: float(told(new).split(" mm, ")[1].split(" degrees")[0])
+    # (G2 between flat sides is no circle: further from the round shape)
+    round_ = lambda P: np.maximum(np.abs(np.hypot(P[:, 0] + 10, P[:, 2] - 10) - 10), np.maximum(0, np.abs(P[:, 1] - 50) - 30.01))
+    for how, lim in (("G1", 0.25), ("G2", 1.5)):
+        r, new, _t = go(E, continuity=how)
+        case(f"a fillet's place between longer edges, {how}: only its 60 mm, the ends in position only", new and inside(new, round_) < lim and "sides 3, 4 in position only" in told(new)
+             and met_g1(new) < 0.15, (new and inside(new, round_), told(new)))
+        clean(new)
+    r, new, _t = go(E, continuity="G1", side_3="G1")
+    case("   a side set by hand keeps what it was set to", new and "side 4 in position only" in told(new), told(new))
+    clean(new)
+    r, new, _t = go(E[:3], continuity="G1")
+    case("   one end edge not picked: closed with a curve, and told", new and "1 open end closed with a curve" in told(new), told(new))
+    clean(new)
+    r, new, _t = go(E, continuity="G1")
+    was = np.array(st.surface_world(new[0].name)[6]) / k
+    floor.location.y += 7 * k
+    ctx.view_layer.update()
+    now = np.array(st.surface_world(new[0].name)[6]) / k
+    case("   history: a longer edge moved along itself, the filling stays", now.shape == was.shape and np.abs(now - was).max() < 0.01, (now.shape, told(new)))
+    for o in (floor, wall, *caps):
+        o.location.z += 3 * k
+    ctx.view_layer.update()
+    now = np.array(st.surface_world(new[0].name)[6]) / k
+    case("   history: all of it 3 mm up, the filling too", now.shape == was.shape and np.abs(now - was - (0, 0, 3)).max() < 0.01, (now.shape, told(new)))
+    clean(new + [floor, wall] + caps)
+    # half a tube between two plates with round holes: of the two equal halves of each circle the one without a surface
+    circle = [[0.5 + 0.25 * np.cos(t), 0.5 + 0.25 * np.sin(t)] for t in np.linspace(0, 2 * np.pi, 181)[:-1]]
+    plates = [made_flat(f"plate{z}", [(x * k, y * k, z * k) for x in (-20, 20) for y in (-20, 20)], [BOX, circle]) for z in (0, 30)]
+    for turn in (0.0, 180.0):
+        half = sheet("half", lambda a, z: (10 * np.cos(np.radians(a + turn)), 10 * np.sin(np.radians(a + turn)), z), (90, 270), (0, 30), spans=6)
+        E = [(p.name, next(e for e in te.edges_of(p) if np.ptp(np.array(te.points(p.name, e, 65)), axis=0).max() < 21 * k)) for p in plates]
+        ends = [e for e in te.NATURAL if np.ptp(np.array(te.points(half.name, e, 9)), axis=0)[:2].max() < 1e-6]
+        r, new, _t = go(E + [(half.name, e) for e in ends])
+        side = 1.0 if turn == 0 else -1.0
+        case(f"half a tube between full circles (turned {turn:.0f}): the open half", new and len(ends) == 2 and inside(new, lambda P: np.maximum(np.abs(np.hypot(P[:, 0], P[:, 1]) - 10),
+             np.maximum(0, -side * P[:, 0]))) < 0.1, (ends, new and inside(new, lambda P: np.hypot(P[:, 0], P[:, 1]) - 10), told(new)))
+        clean(new + [half])
+    clean(plates)
 
 
 def mixed():
@@ -303,7 +377,7 @@ def history():
     clean([o.name for o in list(ctx.view_layer.objects) if o.name.startswith("fill")] + [o.name for o in obs])
 
 
-BLOCKS = {"trims": trims, "rings": rings, "options": options, "mixed": mixed, "hard": hard, "history": history}
+BLOCKS = {"trims": trims, "rings": rings, "options": options, "overrun": overrun, "mixed": mixed, "hard": hard, "history": history}
 for name, b in BLOCKS.items():
     if not os.environ.get("STRESS_ONLY") or name in os.environ["STRESS_ONLY"].split(","):
         t0 = time.time()

@@ -1,20 +1,20 @@
 {
  "bomFormat": "CycloneDX",
  "specVersion": "1.6",
- "serialNumber": "urn:uuid:1832b7e7-d06f-5f13-a45e-67972a045593",
+ "serialNumber": "urn:uuid:1f4b7d84-bc53-5c2e-9874-644e7e6c9ff1",
  "version": 1,
  "metadata": {
-  "timestamp": "2027-01-01T12:45:32Z",
+  "timestamp": "2027-01-01T19:57:58Z",
   "component": {
    "type": "application",
    "bom-ref": "package",
-   "name": "Surfcore Surfacing",
-   "version": "0.498.0",
-   "description": "Blender extension, package for windows-x64: surfcore_surfacing-0.498.0-windows-x64.zip",
+   "name": "Surfcore Exchange",
+   "version": "0.499.0",
+   "description": "Blender extension, package for windows-x64: surfcore_exchange-0.499.0-windows-x64.zip",
    "hashes": [
     {
      "alg": "SHA-256",
-     "content": "8edae8f478a34be3108d769a07dca988a5e0c22347468edf3cf275bf66622ff0"
+     "content": "60a876ded05c32538b13d2dbe2a5f4038afc2c58d4c9a22bff0b6d98ba04958d"
     }
    ],
    "licenses": [

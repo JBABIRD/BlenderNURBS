@@ -1,20 +1,20 @@
 {
  "bomFormat": "CycloneDX",
  "specVersion": "1.6",
- "serialNumber": "urn:uuid:af6bbbd6-0b48-5b0c-b78b-e7998ae99e04",
+ "serialNumber": "urn:uuid:fdde1097-486f-5699-83aa-163123e52a54",
  "version": 1,
  "metadata": {
-  "timestamp": "2027-01-01T12:45:33Z",
+  "timestamp": "2027-01-01T19:57:57Z",
   "component": {
    "type": "application",
    "bom-ref": "package",
    "name": "Surfcore Surfacing",
-   "version": "0.498.0",
-   "description": "Blender extension, package for macos-arm64: surfcore_surfacing-0.498.0-macos-arm64.zip",
+   "version": "0.499.0",
+   "description": "Blender extension, package for macos-arm64: surfcore_surfacing-0.499.0-macos-arm64.zip",
    "hashes": [
     {
      "alg": "SHA-256",
-     "content": "bc9b670fb0fa0efe4c72d0f647dd1ba5b44d4e8cbe44b677e30c76cbd3e37aa5"
+     "content": "7fad5868c4d152bb610fe32ccebd8fbc1c45f2b7d7f56e5859953293a5391585"
     }
    ],
    "licenses": [
